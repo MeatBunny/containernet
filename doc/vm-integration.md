@@ -18,6 +18,7 @@ A test ran each block with the mark "tested" in the same form, with other names 
 
 The switch must be an `OVSSwitch`, for example an `OVSBridge`.
 A call after `net.start()` also adds the port to the running switch.
+To detach a device at run time and allow re-attaching it later, call `net.removeExternal( name )` or `switch.detach( port )`.
 `net.stop()` removes the veth pairs, and the device and the bridge stay.
 
 The method refuses these cases with an error:
