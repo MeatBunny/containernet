@@ -1091,6 +1091,8 @@ class Containernet( Mininet ):
         Mininet.__init__(self, *args, **params)
         # addExternal(): attached device -> ( its ifindex, switch port )
         self.externals = {}
+        # addExternal(): caller name (e.g. Docker network) -> key in externals
+        self._externalNames = {}
 
     def addDocker( self, name, cls=Docker, **params ):
         """
@@ -1175,14 +1177,13 @@ class Containernet( Mininet ):
         oldIndex, old = self.externals.get( dev, ( None, None ) )
         if oldIndex == index:
             raise Exception( 'addExternal: %s is already attached' % dev )
+        prevKey = self._externalNames.get( name )
+        if prevKey and prevKey != dev and prevKey in self.externals:
+            self.externals[ prevKey ][ 1 ].delete()
         if old:
             # The device went away and came back with a new index, for
             # example after docker compose down and up: remove its old port
-            if old.name == dev:
-                old.node.detach( old )
-                old.node.delIntf( old )
-            else:
-                old.delete()  # the veth pair
+            old.delete()
         if bridge:
             with open( '/sys/class/net/%s/mtu' % bridge ) as f:
                 mtu = f.read().strip()
@@ -1201,14 +1202,60 @@ class Containernet( Mininet ):
         intf = Intf( dev, node=switch )
         # The switch must not delete it, see Node.deleteIntfs()
         intf.external = True
-        self.externals[ bridge or dev ] = ( index, intf )
+        key = bridge or dev
+        self.externals[ key ] = ( index, intf )
+        if name != key:
+            self._externalNames[ name ] = key
+        switch._onDetach = (
+            lambda intf, sw=switch: self._detachExternal( sw, intf ) )
         if switch.started:
             switch.attach( intf )
         return intf
 
+    def _detachExternal( self, switch, intf ):
+        """Evict a detached external port from self.externals and remove
+           any veth pair that addExternal() created for a bridge"""
+        name = ( intf if isinstance( intf, str )
+                 else getattr( intf, 'name', None ) )
+        for dev, ( _index, ext ) in list( self.externals.items() ):
+            if ext.node is not switch:
+                continue
+            if ext is intf or ( name and ext.name == name ):
+                del self.externals[ dev ]
+                for alias, key in list( self._externalNames.items() ):
+                    if key == dev:
+                        del self._externalNames[ alias ]
+                if ext.name != dev:
+                    quietRun( 'ip link del ' + ext.name )
+
+    def removeExternal( self, name ):
+        """Detach a host device that addExternal() attached.
+           name: device, bridge or Docker network name, or the switch port"""
+        intf = None
+        if isinstance( name, Intf ):
+            for _dev, ( _index, ext ) in self.externals.items():
+                if ext is name:
+                    intf = ext
+                    break
+        else:
+            key = self._externalNames.get( name, name )
+            entry = self.externals.get( key )
+            if entry is not None:
+                intf = entry[ 1 ]
+            else:
+                for _dev, ( _index, ext ) in self.externals.items():
+                    if ext.name == name:
+                        intf = ext
+                        break
+        if intf is None:
+            raise Exception( 'removeExternal: %s is not attached' % name )
+        intf.delete()
+
     def stop(self):
         super(Containernet, self).stop()
         # One delete removes both ends of a veth pair of addExternal()
-        for dev, ( _index, intf ) in self.externals.items():
+        for dev, ( _index, intf ) in list( self.externals.items() ):
             if intf.name != dev:
                 quietRun( 'ip link del ' + intf.name )
+        self.externals.clear()
+        self._externalNames.clear()

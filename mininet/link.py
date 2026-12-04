@@ -223,21 +223,27 @@ class Intf:
 
     def delete( self ):
         "Delete interface"
-        self.cmd( 'ip link del ' + self.name )
+        if not self.external:
+            self.cmd( 'ip link del ' + self.name )
         # We used to do this, but it slows us down:
         # if self.node.inNamespace:
         # Link may have been dumped into root NS
         # quietRun( 'ip link del ' + self.name )
-        self.node.delIntf( self )
+        node = self.node
+        if node is not None:
+            node.delIntf( self )
         self.link = None
 
         # Remove the port of a running OVS switch. A stopped switch
         # has no bridge.
         # pylint: disable=import-outside-toplevel,cyclic-import
         from mininet.node import OVSSwitch
-        if ( isinstance( self.node, OVSSwitch ) and
-             self.node.started ):
-            self.node.detach(self)
+        if isinstance( node, OVSSwitch ) and node.started:
+            node.detach( self )
+        elif node is not None:
+            onDetach = getattr( node, '_onDetach', None )
+            if onDetach is not None:
+                onDetach( self )
 
     def status( self ):
         "Return intf status as a string"

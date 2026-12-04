@@ -214,7 +214,7 @@ class testAddExternal( unittest.TestCase ):
         self.assertEqual( sorted( veths() ), [ new[ :-1 ] + 'a', new ] )
 
     def testDetachAtRunTime( self ):
-        "switch.detach() removes an external port at run time"
+        "switch.detach() removes an external port, clears state, and allows re-attach"
         self.addD1()
         farEnd( 'cnxt0', '10.9.0.100/24' )
         port = self.net.addExternal( 'cnxt0', self.s1 )
@@ -223,6 +223,94 @@ class testAddExternal( unittest.TestCase ):
         self.s1.detach( port )
         self.assertEqual( self.pingFar(), 100.0 )
         self.assertNotIn( 'cnxt0', self.s1.cmd( 'ovs-vsctl list-ports s1' ) )
+        self.assertNotIn( 'cnxt0', self.s1.nameToIntf )
+        self.assertNotIn( port, self.s1.ports )
+        self.assertNotIn( 'cnxt0', self.net.externals )
+        self.assertTrue( exists( 'cnxt0' ) )
+        # Re-attaching the same device (same ifindex) works cleanly
+        port2 = self.net.addExternal( 'cnxt0', self.s1 )
+        self.assertEqual( self.pingFar(), 0.0 )
+        # Detaching by interface name string also clears state
+        self.s1.detach( 'cnxt0' )
+        self.assertNotIn( 'cnxt0', self.s1.nameToIntf )
+        self.assertNotIn( port2, self.s1.ports )
+        self.assertNotIn( 'cnxt0', self.net.externals )
+        self.assertTrue( exists( 'cnxt0' ) )
+
+    def testDetachBridgeCleansVeth( self ):
+        "Detaching a bridge port deletes its cnxv veth pair and allows re-attach"
+        self.addD1()
+        self.bridge()
+        port = self.net.addExternal( BRIDGE, self.s1 )
+        self.net.start()
+        self.assertEqual( self.pingFar(), 0.0 )
+        self.s1.detach( port )
+        self.assertEqual( veths(), [] )
+        self.assertTrue( exists( BRIDGE ) )
+        self.assertNotIn( port.name, self.s1.nameToIntf )
+        self.assertNotIn( BRIDGE, self.net.externals )
+        self.net.addExternal( BRIDGE, self.s1 )
+        self.assertEqual( self.pingFar(), 0.0 )
+
+    def testDeleteExternalKeepsHostDevice( self ):
+        "port.delete() on a plain external device detaches it without ip link del"
+        self.addD1()
+        farEnd( 'cnxt0', '10.9.0.100/24' )
+        port = self.net.addExternal( 'cnxt0', self.s1 )
+        self.net.start()
+        self.assertEqual( self.pingFar(), 0.0 )
+        port.delete()
+        self.assertTrue( exists( 'cnxt0' ) )
+        self.assertNotIn( 'cnxt0', self.s1.cmd( 'ovs-vsctl list-ports s1' ) )
+        self.assertNotIn( 'cnxt0', self.s1.nameToIntf )
+        self.assertNotIn( 'cnxt0', self.net.externals )
+        self.net.addExternal( 'cnxt0', self.s1 )
+        self.assertEqual( self.pingFar(), 0.0 )
+
+    def testRemoveExternal( self ):
+        "removeExternal() detaches plain, bridge, Docker network and Intf ports"
+        self.addD1()
+        farEnd( 'cnxt0', '10.9.0.100/24' )
+        self.bridge()
+        sh( 'docker network create --subnet 10.9.8.0/24 ' + DNET )
+        sh( 'docker run -d --name %s --network %s --ip 10.9.8.100 %s '
+            'sleep infinity' % ( DPEER, DNET, IMAGE ) )
+        # Removal before start() clears state cleanly
+        p0 = self.net.addExternal( 'cnxt0', self.s1 )
+        self.net.removeExternal( p0 )
+        self.assertTrue( exists( 'cnxt0' ) )
+        self.assertNotIn( 'cnxt0', self.s1.nameToIntf )
+        self.assertNotIn( 'cnxt0', self.net.externals )
+        # Attach all three kinds, start(), and remove each by name
+        self.net.addExternal( 'cnxt0', self.s1 )
+        self.net.addExternal( BRIDGE, self.s1 )
+        self.net.addExternal( DNET, self.s1 )
+        self.net.start()
+        self.net.removeExternal( 'cnxt0' )
+        self.assertTrue( exists( 'cnxt0' ) )
+        self.net.removeExternal( BRIDGE )
+        self.assertTrue( exists( BRIDGE ) )
+        self.net.removeExternal( DNET )
+        self.assertEqual( veths(), [] )
+        self.assertEqual( self.net.externals, {} )
+        with self.assertRaisesRegex( Exception, 'not attached' ):
+            self.net.removeExternal( 'cnxt0' )
+
+    def testDetachOtherSwitchDoesNotEvict( self ):
+        "s1.detach() cannot evict or delete an external port owned by s2"
+        self.bridge()
+        farEnd( 'cnxt0', '10.9.0.100/24' )
+        s2 = self.net.addSwitch( 's2' )
+        self.net.addExternal( 'cnxt0', self.s1 )
+        port2 = self.net.addExternal( BRIDGE, s2 )
+        self.net.start()
+        self.s1.detach( port2.name )
+        self.s1.detach( port2 )
+        self.assertIn( BRIDGE, self.net.externals )
+        self.assertIn( port2.name, s2.nameToIntf )
+        self.assertIn( port2.name, veths() )
+        self.net.removeExternal( BRIDGE )
+        self.assertEqual( veths(), [] )
 
     def testCleanupAfterKill( self ):
         "mn -c removes the veth pair of a killed lab and keeps the bridge"

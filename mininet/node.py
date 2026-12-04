@@ -1622,6 +1622,13 @@ class OVSSwitch( Switch ):
     def detach( self, intf ):
         "Disconnect a data port"
         self.vsctl( 'del-port', self.deployed_name, intf )
+        intfObj = ( self.nameToIntf.get( intf )
+                    if isinstance( intf, str ) else intf )
+        if intfObj is not None and intfObj.node is self:
+            self.delIntf( intfObj )
+        onDetach = getattr( self, '_onDetach', None )
+        if onDetach is not None:
+            onDetach( intfObj if intfObj is not None else intf )
 
     def controllerUUIDs( self, update=False ):
         """Return ovsdb UUIDs for our controllers

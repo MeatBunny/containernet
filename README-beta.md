@@ -318,7 +318,7 @@ Version 4 can attach network devices of the machine to a lab. It also removes pa
 net.addExternal( 'virbr5', s1 )
 ```
 
-If you call it after `net.start()`, it also adds the port to the running switch. The method refuses a plain interface that has an IPv4 address. This protects the network connection of the machine: you cannot attach it to a lab by mistake.
+If you call it after `net.start()`, it also adds the port to the running switch. The method refuses a plain interface that has an IPv4 address. This protects the network connection of the machine: you cannot attach it to a lab by mistake. To detach an external device at run time and allow re-attaching it later, call `net.removeExternal( name )` or `switch.detach( port )`.
 
 The example `examples/vmnet.py` attaches lab network cards, tap devices and bridges, and it can serve DHCP and DNS to them. [doc/vm-integration.md](doc/vm-integration.md) shows how to connect VMs to a lab, with Containernet inside a VM or on the machine that runs the VMs.
 
@@ -448,7 +448,7 @@ Some scripts and commands for version 3 need changes for version 4. If you use a
 | The terminal `gterm` in the CLI | `xterm` |
 | `addExtSAP()` | A node in the root namespace with a link and an address: `Node( 'root', inNamespace=False )` |
 | `addSAPNAT()`, `removeSAPNAT()` | `net.addNAT()`. `net.stop()` removes its rules. |
-| `removeExtSAP()` | `switch.detach( intf )` |
+| `removeExtSAP()` | `net.removeExternal( name )` or `switch.detach( intf )` |
 | The parameter `flush` of `NAT` | None. The `NAT` node adds and removes only its own rules. |
 | `addCleanupCallback()` and `killprocs()` of `mininet.clean` | None. `mn -c` kills the node shells with their processes. |
 | `NullCodec` and the `Pexpect` wrapper of `mininet.util` | `bytes.decode()`, `str.encode()` and `import pexpect` |
@@ -488,6 +488,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - A node with a long name gets a short default interface name, see [Interface names](#interface-names). Version 3 failed with an error of `ip link`.
 - `addSwitch()` refuses a switch name of more than 15 characters. Version 3 created a switch without its network device.
 - Two switches of a network never get the same datapath id, see [Datapath ids](#datapath-ids). Version 3 gave `sw-lan10` and `sw-dmz10` the same id and raised an exception for a name without a number.
+- `OVSSwitch.detach( intf )` removes `intf` from the switch's interface maps (`delIntf()`) when the switch owns it, matching `net.removeExternal()` and `intf.delete()`. Pass `switch.addIntf( intf )` before `switch.attach( intf )` if re-attaching a detached port.
 
 ### Known limits
 

@@ -31,13 +31,6 @@ from mininet.util import canonicalIntfName
 class MobilitySwitch( OVSSwitch ):
     "Switch that can reattach and rename interfaces"
 
-    def delIntf( self, intf ):
-        "Remove (and detach) an interface"
-        port = self.ports[ intf ]
-        del self.ports[ intf ]
-        del self.intfs[ port ]
-        del self.nameToIntf[ intf.name ]
-
     # pylint: disable=arguments-differ
     def addIntf( self, intf, rename=False, **kwargs ):
         "Add (and reparent) an interface"
@@ -77,7 +70,6 @@ class MobilitySwitch( OVSSwitch ):
     def moveIntf( self, intf, switch, port=None, rename=True ):
         "Move one of our interfaces to another switch"
         self.detach( intf )
-        self.delIntf( intf )
         switch.addIntf( intf, port=port, rename=rename )
         switch.attach( intf )
 
