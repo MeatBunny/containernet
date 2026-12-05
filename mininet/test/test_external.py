@@ -23,6 +23,8 @@ BRIDGE = 'cnxtbr'    # Linux bridge
 DNET = 'cnxtnet'     # Docker network
 DPEER = 'cnxt-peer'  # container on the Docker network
 DMV = 'cnxtmv'       # Docker network with the driver macvlan
+# A Docker network and testRefusals give the host an address. The test range
+# 198.18.0.0/15 keeps it apart from the networks of the host.
 
 
 def sh( cmd ):
@@ -69,7 +71,7 @@ class testAddExternal( unittest.TestCase ):
 
     def addD1( self ):
         "Add the lab container d1 on s1, for the tests that ping from it"
-        self.d1 = self.net.addDocker( 'd1', dimage=IMAGE, ip='10.9.0.1/24',
+        self.d1 = self.net.addDocker( 'd1', dimage=IMAGE, ip='198.18.8.1/24',
                                       network_mode='none' )
         self.net.addLink( self.d1, self.s1 )
 
@@ -95,7 +97,7 @@ class testAddExternal( unittest.TestCase ):
         quiet( 'docker rm -f ' + DPEER )
         quiet( 'docker network rm %s %s' % ( DNET, DMV ) )
 
-    def pingFar( self, ip='10.9.0.100' ):
+    def pingFar( self, ip='198.18.8.100' ):
         "Packet loss of a ping from d1 to ip"
         return self.net.ping( [ self.d1 ], manualdestip=ip, timeout=2 )
 
@@ -103,13 +105,13 @@ class testAddExternal( unittest.TestCase ):
         "Make the Linux bridge with the far end on cnxt1"
         sh( 'ip link add %s type bridge' % BRIDGE )
         sh( 'ip link set %s up' % BRIDGE )
-        farEnd( 'cnxt1', '10.9.0.100/24' )
+        farEnd( 'cnxt1', '198.18.8.100/24' )
         sh( 'ip link set cnxt1 master ' + BRIDGE )
 
     def testPlainDevice( self ):
         "A plain interface becomes a switch port and stays after the stop"
         self.addD1()
-        farEnd( 'cnxt0', '10.9.0.100/24' )
+        farEnd( 'cnxt0', '198.18.8.100/24' )
         port = self.net.addExternal( 'cnxt0', self.s1 )
         self.assertEqual( port.name, 'cnxt0' )
         self.net.start()
@@ -150,16 +152,16 @@ class testAddExternal( unittest.TestCase ):
     def testDockerNetwork( self ):
         "A Docker network: the lab container and its container meet"
         self.addD1()
-        sh( 'docker network create --subnet 10.9.0.0/24 --gateway 10.9.0.254 '
-            + DNET )
-        sh( 'docker run -d --name %s --network %s --ip 10.9.0.100 %s '
+        sh( 'docker network create --subnet 198.18.8.0/24 '
+            '--gateway 198.18.8.254 ' + DNET )
+        sh( 'docker run -d --name %s --network %s --ip 198.18.8.100 %s '
             'sleep infinity' % ( DPEER, DNET, IMAGE ) )
         self.net.addExternal( DNET, self.s1 )
         self.net.start()
         self.assertEqual( self.pingFar(), 0.0 )
         out = subprocess.check_output(
             [ 'docker', 'exec', DPEER, 'ping', '-c', '1', '-W', '2',
-              '10.9.0.1' ], universal_newlines=True )
+              '198.18.8.1' ], universal_newlines=True )
         self.assertIn( ' 0% packet loss', out )
         self.stop()
         self.assertEqual( veths(), [] )
@@ -167,7 +169,7 @@ class testAddExternal( unittest.TestCase ):
     def testDockerNetworkWithoutContainer( self ):
         """A Docker network without a container: Docker has its bridge,
            Podman makes it with the first container of the network"""
-        sh( 'docker network create --subnet 10.9.0.0/24 ' + DNET )
+        sh( 'docker network create --subnet 198.18.8.0/24 ' + DNET )
         engine = subprocess.check_output( [ 'docker', '--version' ],
                                           universal_newlines=True )
         if engine.startswith( 'podman' ):
@@ -192,9 +194,9 @@ class testAddExternal( unittest.TestCase ):
         self.addD1()
         net, s1 = self.net, self.s1
         self.bridge()
-        # In NS, 10.9.0.101 would also answer through the bridge
+        # In NS, 198.18.8.101 would also answer through the bridge
         sh( 'ip netns add ' + NS2 )
-        farEnd( 'cnxt0', '10.9.0.101/24', NS2 )
+        farEnd( 'cnxt0', '198.18.8.101/24', NS2 )
         net.start()
         net.addExternal( BRIDGE, s1 )
         net.addExternal( 'cnxt0', s1 )
@@ -202,11 +204,11 @@ class testAddExternal( unittest.TestCase ):
         sh( 'ip link add %s type bridge' % BRIDGE )
         sh( 'ip link set %s up' % BRIDGE )
         sh( 'ip link set cnxt1 master ' + BRIDGE )
-        farEnd( 'cnxt0', '10.9.0.101/24', NS2 )
+        farEnd( 'cnxt0', '198.18.8.101/24', NS2 )
         new = net.addExternal( BRIDGE, s1 ).name
         net.addExternal( 'cnxt0', s1 )
         self.assertEqual( self.pingFar(), 0.0 )
-        self.assertEqual( self.pingFar( '10.9.0.101' ), 0.0 )
+        self.assertEqual( self.pingFar( '198.18.8.101' ), 0.0 )
         ports = s1.cmd( 'ovs-vsctl list-ports s1' ).split()
         self.assertEqual( sorted( ports ), sorted( [ 's1-eth1', new,
                                                      'cnxt0' ] ) )
@@ -216,7 +218,7 @@ class testAddExternal( unittest.TestCase ):
     def testDetachAtRunTime( self ):
         "switch.detach() removes an external port, clears state, and allows re-attach"
         self.addD1()
-        farEnd( 'cnxt0', '10.9.0.100/24' )
+        farEnd( 'cnxt0', '198.18.8.100/24' )
         port = self.net.addExternal( 'cnxt0', self.s1 )
         self.net.start()
         self.assertEqual( self.pingFar(), 0.0 )
@@ -255,7 +257,7 @@ class testAddExternal( unittest.TestCase ):
     def testDeleteExternalKeepsHostDevice( self ):
         "port.delete() on a plain external device detaches it without ip link del"
         self.addD1()
-        farEnd( 'cnxt0', '10.9.0.100/24' )
+        farEnd( 'cnxt0', '198.18.8.100/24' )
         port = self.net.addExternal( 'cnxt0', self.s1 )
         self.net.start()
         self.assertEqual( self.pingFar(), 0.0 )
@@ -270,10 +272,10 @@ class testAddExternal( unittest.TestCase ):
     def testRemoveExternal( self ):
         "removeExternal() detaches plain, bridge, Docker network and Intf ports"
         self.addD1()
-        farEnd( 'cnxt0', '10.9.0.100/24' )
+        farEnd( 'cnxt0', '198.18.8.100/24' )
         self.bridge()
-        sh( 'docker network create --subnet 10.9.8.0/24 ' + DNET )
-        sh( 'docker run -d --name %s --network %s --ip 10.9.8.100 %s '
+        sh( 'docker network create --subnet 198.18.9.0/24 ' + DNET )
+        sh( 'docker run -d --name %s --network %s --ip 198.18.9.100 %s '
             'sleep infinity' % ( DPEER, DNET, IMAGE ) )
         # Removal before start() clears state cleanly
         p0 = self.net.addExternal( 'cnxt0', self.s1 )
@@ -299,7 +301,7 @@ class testAddExternal( unittest.TestCase ):
     def testDetachOtherSwitchDoesNotEvict( self ):
         "s1.detach() cannot evict or delete an external port owned by s2"
         self.bridge()
-        farEnd( 'cnxt0', '10.9.0.100/24' )
+        farEnd( 'cnxt0', '198.18.8.100/24' )
         s2 = self.net.addSwitch( 's2' )
         self.net.addExternal( 'cnxt0', self.s1 )
         port2 = self.net.addExternal( BRIDGE, s2 )
@@ -348,7 +350,7 @@ class testAddExternal( unittest.TestCase ):
         net, s1 = self.net, self.s1
         self.bridge()
         sh( 'ip link add cnxt0 type veth peer name cnxt2' )
-        sh( 'ip address add 10.9.9.1/24 dev cnxt0' )
+        sh( 'ip address add 198.18.10.1/24 dev cnxt0' )
         sh( 'ip link add cnxt3 type dummy' )
         # Docker has the network host, Podman has no network of another
         # driver by default

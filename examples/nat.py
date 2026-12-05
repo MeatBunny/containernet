@@ -12,7 +12,11 @@ from mininet.topolib import TreeNet
 
 if __name__ == '__main__':
     lg.setLogLevel( 'info')
-    net = TreeNet( depth=1, fanout=4, waitConnected=True )
+    # The NAT runs in the root namespace and gets an address of the net.
+    # The test range 198.18.0.0/15 keeps it apart from the networks of the
+    # machine.
+    net = TreeNet( depth=1, fanout=4, ipBase='198.18.3.0/24',
+                   waitConnected=True )
     # Add NAT connectivity
     net.addNAT().configDefault()
     net.start()
