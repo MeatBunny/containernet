@@ -2,6 +2,7 @@
 
 "This example doesn't use OpenFlow, but attempts to run sshd in a namespace."
 
+import os
 import sys
 
 from mininet.node import Host
@@ -32,6 +33,9 @@ f.write( 'Welcome to %s at %s\n' % ( h1.name, h1.IP() ) )
 f.close()
 
 info( "*** Running sshd\n" )
+# sshd needs its privilege separation directory. Only the ssh service of
+# the system creates it, and with socket activation it may not have run.
+os.makedirs( '/run/sshd', mode=0o755, exist_ok=True )
 cmd = '/usr/sbin/sshd -o UseDNS=no -u0 -o "Banner /tmp/%s.banner"' % h1.name
 # add arguments from the command line
 if len( sys.argv ) > 1:

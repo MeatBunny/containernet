@@ -16,6 +16,7 @@ demonstrates:
 - running server processes (sshd in this case) on hosts
 """
 
+import os
 import sys
 
 from mininet.net import Mininet
@@ -59,6 +60,9 @@ def sshd( network, cmd='/usr/sbin/sshd', opts='-D',
     if not routes:
         routes = [ '10.0.0.0/24' ]
     connectToRootNS( network, switch, ip, routes )
+    # sshd needs its privilege separation directory. Only the ssh service of
+    # the system creates it, and with socket activation it may not have run.
+    os.makedirs( '/run/sshd', mode=0o755, exist_ok=True )
     for host in network.hosts:
         host.cmd( cmd + ' ' + opts + '&' )
     info( "*** Waiting for ssh daemons to start\n" )
