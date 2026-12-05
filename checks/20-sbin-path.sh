@@ -8,8 +8,10 @@ echo "PATH without sbin: $P"
 got=$(cd / && sudo env PATH="$P" python3 -c 'import mininet, os; print( os.environ[ "PATH" ] )')
 echo "PATH after import mininet: $got"
 [ "$got" = "$P:/usr/local/sbin:/usr/sbin:/sbin" ] || fail "PATH after the import is not '$P:/usr/local/sbin:/usr/sbin:/sbin'"
-# ip, tc, iptables and sysctl are in sbin directories
-out=$(sudo env PATH="$P" timeout 180 mn --nat --link tc,bw=10 --test pingall 2>&1); rc=$?
+# ip, tc, iptables and sysctl are in sbin directories. The NAT gives the
+# machine an address of the net, and the test range keeps it apart from the
+# networks of the machine.
+out=$(sudo env PATH="$P" timeout 180 mn --ipbase 198.18.4.0/24 --nat --link tc,bw=10 --test pingall 2>&1); rc=$?
 echo "$out" | grep -E 'Cannot find|not found|dropped|rror' | head
 [ $rc = 0 ] && echo "$out" | grep -q 'Results: 0% dropped' || fail "mn --nat --link tc with a PATH without sbin (exit code $rc)"
 echo "$out" | grep -qE 'Cannot find|not found' && fail "a program was not found (above)"

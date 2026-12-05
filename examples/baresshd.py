@@ -24,8 +24,10 @@ h1.linkTo( root )
 info( h1 )
 
 info( "*** Configuring nodes\n" )
-h1.setIP( '10.0.0.1', 8 )
-root.setIP( '10.0.0.2', 8 )
+# root is the machine itself. The test range 198.18.0.0/15 keeps the link
+# apart from the networks of the machine.
+h1.setIP( '198.18.2.1', 24 )
+root.setIP( '198.18.2.2', 24 )
 
 info( "*** Creating banner file\n" )
 f = open( '/tmp/%s.banner' % h1.name, 'w' )

@@ -743,9 +743,8 @@ class testCustomTopologies( unittest.TestCase ):
         # In order to test the NAT we spin up another network on the host which
         # is only accessible through a NAT in the Mininet network.
         dockerClient = docker.from_env()
-        # A Mininet host reaches the subnet 10.0.0.0/8 directly, not through
-        # the NAT. So the network needs a subnet outside of it. Podman would
-        # take 10.89.0.0/24.
+        # A Mininet host reaches the subnet of ipBase directly, not through
+        # the NAT. So the network needs a subnet outside of it.
         network = dict(
             name="test-nat-network",
             driver="bridge",
@@ -778,7 +777,10 @@ class testCustomTopologies( unittest.TestCase ):
         otherContainer.reload()
         otherContainerIp = otherContainer.attrs['NetworkSettings']['Networks']['test-nat-network']['IPAddress']
 
-        net = TreeContainerNet(2, 2, dimage="containernet_example:debian13")
+        # The NAT gives the host an address in ipBase. The test range
+        # 198.18.0.0/15 keeps it apart from the networks of the host.
+        net = TreeContainerNet(2, 2, dimage="containernet_example:debian13",
+                               ipBase="198.18.7.0/24")
         net.addNAT().configDefault()
         net.start()
 

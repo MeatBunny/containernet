@@ -50,15 +50,15 @@ def connectToRootNS( network, switch, ip, routes ):
 
 # pylint: disable=too-many-arguments
 def sshd( network, cmd='/usr/sbin/sshd', opts='-D',
-          ip='10.123.123.1/32', routes=None, switch=None ):
+          ip='198.18.1.254/32', routes=None, switch=None ):
     """Start a network, connect it to root ns, and run sshd on all hosts.
-       ip: root-eth0 IP address in root namespace (10.123.123.1/32)
-       routes: Mininet host networks to route to (10.0/24)
+       ip: root-eth0 IP address in root namespace (198.18.1.254/32)
+       routes: Mininet host networks to route to (198.18.1.0/24)
        switch: Mininet switch to connect to root namespace (s1)"""
     if not switch:
         switch = network[ 's1' ]  # switch to use
     if not routes:
-        routes = [ '10.0.0.0/24' ]
+        routes = [ '198.18.1.0/24' ]
     connectToRootNS( network, switch, ip, routes )
     # sshd needs its privilege separation directory. Only the ssh service of
     # the system creates it, and with socket activation it may not have run.
@@ -81,7 +81,9 @@ def sshd( network, cmd='/usr/sbin/sshd', opts='-D',
 
 if __name__ == '__main__':
     lg.setLogLevel( 'info')
-    net = TreeNet( depth=1, fanout=4 )
+    # The root namespace gets a route to the hosts. The test range
+    # 198.18.0.0/15 keeps them apart from the networks of the machine.
+    net = TreeNet( depth=1, fanout=4, ipBase='198.18.1.0/24' )
     # get sshd args from the command line or use default args
     # useDNS=no -u0 to avoid reverse DNS lookup timeout
     argvopts = ' '.join( sys.argv[ 1: ] ) if len( sys.argv ) > 1 else (

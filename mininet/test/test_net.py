@@ -45,7 +45,10 @@ class testNet( unittest.TestCase ):
 
     def testNatBeforeStart( self ):
         "addNAT() before start() gives the hosts the NAT as default route"
-        net = Mininet( switch=OVSBridge, controller=None )
+        # The NAT gives the host an address in ipBase. The test range
+        # 198.18.0.0/15 keeps it apart from the networks of the host.
+        net = Mininet( switch=OVSBridge, controller=None,
+                       ipBase='198.18.6.0/24' )
         h1 = net.addHost( 'h1' )
         s1 = net.addSwitch( 's1' )
         net.addLink( h1, s1 )

@@ -48,7 +48,7 @@ class testSSHD( unittest.TestCase ):
     def testSSH( self ):
         "Verify that we can ssh into all hosts (h1 to h4)"
         for h in range( 1, 5 ):
-            self.assertTrue( self.connected( '10.0.0.%d' % h ) )
+            self.assertTrue( self.connected( '198.18.1.%d' % h ) )
 
     def tearDown( self ):
         self.net.sendline( 'exit' )

@@ -15,7 +15,7 @@ class testBareSSHD( unittest.TestCase ):
 
     def connected( self ):
         "Log into ssh server, check banner, then exit"
-        p = pexpect.spawn( 'ssh 10.0.0.1 -o ConnectTimeout=1 '
+        p = pexpect.spawn( 'ssh 198.18.2.1 -o ConnectTimeout=1 '
                            '-o StrictHostKeyChecking=no '
                            '-i /tmp/ssh/test_rsa exit', encoding='utf-8' )
         while True:
@@ -39,7 +39,7 @@ class testBareSSHD( unittest.TestCase ):
                 '-o AuthorizedKeysFile=/tmp/ssh/authorized_keys '
                 '-o StrictModes=no' )
         p = pexpect.spawn( cmd, encoding='utf-8' )
-        runOpts = [ 'You may now ssh into h1 at 10.0.0.1',
+        runOpts = [ 'You may now ssh into h1 at 198.18.2.1',
                     'after 5 seconds, h1 is not listening on port 22',
                     pexpect.EOF, pexpect.TIMEOUT ]
         while True:
