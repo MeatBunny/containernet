@@ -1,0 +1,5 @@
+KVM: entry failed
+KVM internal error
+kvm run failed
+Unexpected exit reason on vcpu run
+VCPU generated error: VcpuRun

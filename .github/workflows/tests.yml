@@ -1,0 +1,26 @@
+name: Tests
+
+# A branch test/... tries a change before it goes to 4.x-beta.
+on:
+  push:
+    branches: [4.x-beta, "test/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push makes the run of the older commit useless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    uses: ./.github/workflows/direct.yml
+    with:
+      os: ${{ matrix.os }}
