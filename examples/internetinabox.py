@@ -7,11 +7,13 @@ Containernet 4.x
 The lab makes two libvirt networks: cnet-home (192.168.148.0/24 behind
 the NAT of a home gateway) and cnet-dmz (203.0.113.0/24). VMs can attach
 to both. 12 FRR routers in five autonomous systems connect them, with
-eBGP between the systems and IS-IS and iBGP inside them. The Compose
-project of compose_network/ joins the lab on 198.51.100.0/24. Each
-network also has IPv6 from 2001:db8::/32. The router internet holds the
-exit to the real internet, IPv4 only and behind two NAT steps. NAT64
-and DNS64 inside the lab give the IPv6 of the lab the outside.
+eBGP between the systems and IS-IS and iBGP inside them. The carriers
+have addresses from 198.18.0.0/15, the hosting provider from
+192.0.2.0/24. The Compose project of compose_network/ joins the lab on
+198.51.100.0/24. Each network also has IPv6 from 2001:db8::/32. The
+router internet holds the exit to the real internet, IPv4 only and
+behind two NAT steps. NAT64 and DNS64 inside the lab give the IPv6 of
+the lab the outside.
 
 The example needs libvirt (virsh) and Docker Compose. It builds the
 router image containernet_example:frr at its first start.
@@ -57,21 +59,22 @@ LIBVIRT = ( ( 'cnet-home', 'cnet-home0', 's1' ),
 # The Docker network of the Compose project, on switch s5
 APP, APPSWITCH = 'internetinabox_default', 's5'
 
-# The routers: AS number, IPv4 and IPv6 loopback. homegw runs only static
-# routes, as a home router does.
+# The routers: AS number, IPv4 and IPv6 loopback. Each system has its
+# own block of 198.18.0.0/15 or 192.0.2.0/24, and of 2001:db8::/32.
+# homegw runs only static routes, as a home router does.
 ROUTERS = {
     'homegw': ( None, None, None ),
-    'accedge': ( 64496, '100.114.185.11', '2001:db8:4cbd:ff::1' ),
-    'accborder': ( 64496, '100.114.185.12', '2001:db8:4cbd:ff::2' ),
-    't1aedge': ( 64497, '100.114.185.21', '2001:db8:e102:ff::1' ),
-    't1apeer': ( 64497, '100.114.185.22', '2001:db8:e102:ff::2' ),
-    't1acore': ( 64497, '100.114.185.23', '2001:db8:e102:ff::3' ),
-    't1bpeer': ( 64499, '100.114.185.31', '2001:db8:b964:ff::1' ),
-    't1bedge': ( 64499, '100.114.185.32', '2001:db8:b964:ff::2' ),
-    't1bcore': ( 64499, '100.114.185.33', '2001:db8:b964:ff::3' ),
-    'hostborder': ( 64498, '100.114.185.41', '2001:db8:9ec3:ff::1' ),
-    'servergw': ( 64498, '100.114.185.42', '2001:db8:9ec3:ff::2' ),
-    'internet': ( 64500, '100.114.185.51', '2001:db8:3380:ff::1' ),
+    'accedge': ( 64496, '198.18.64.1', '2001:db8:4cbd:ff::1' ),
+    'accborder': ( 64496, '198.18.64.8', '2001:db8:4cbd:ff::2' ),
+    't1aedge': ( 64497, '198.18.80.1', '2001:db8:e102:ff::1' ),
+    't1apeer': ( 64497, '198.18.80.2', '2001:db8:e102:ff::2' ),
+    't1acore': ( 64497, '198.18.80.4', '2001:db8:e102:ff::3' ),
+    't1bpeer': ( 64499, '198.18.96.1', '2001:db8:b964:ff::1' ),
+    't1bedge': ( 64499, '198.18.96.2', '2001:db8:b964:ff::2' ),
+    't1bcore': ( 64499, '198.18.96.4', '2001:db8:b964:ff::3' ),
+    'hostborder': ( 64498, '192.0.2.1', '2001:db8:9ec3:ff::1' ),
+    'servergw': ( 64498, '192.0.2.4', '2001:db8:9ec3:ff::2' ),
+    'internet': ( 64500, '198.18.128.1', '2001:db8:3380:ff::1' ),
 }
 
 # The links in the order of addLink(). Toward a switch: the IPv4 and IPv6
@@ -79,30 +82,29 @@ ROUTERS = {
 # node gets .1 and ::1, the second .2 and ::2.
 LINKS = (
     ( 'homegw', 's1', '192.168.148.1/24', '2001:db8:4cbd:1::1/64' ),
-    ( 'accedge', 'homegw', '100.81.101.204/30', '2001:db8:4cbd:3::/64' ),
-    ( 'accedge', 'accborder', '100.79.67.140/30', '2001:db8:4cbd:4::/64' ),
-    ( 'accedge', 's2', '100.120.191.1/24', '2001:db8:4cbd:2::1/64' ),
-    ( 't1aedge', 'accborder', '100.94.203.16/30', '2001:db8:e102:1::/64' ),
-    ( 't1aedge', 't1apeer', '100.125.247.96/30', '2001:db8:e102:2::/64' ),
-    ( 't1aedge', 't1acore', '100.105.116.212/30', '2001:db8:e102:4::/64' ),
-    ( 't1apeer', 't1acore', '100.86.124.116/30', '2001:db8:e102:3::/64' ),
-    ( 't1apeer', 's3', '100.113.111.1/24', '2001:db8:e102:10::1/64' ),
-    ( 't1apeer', 't1bpeer', '100.102.87.240/30', '2001:db8:e102:5::/64' ),
-    ( 't1bpeer', 't1bedge', '100.125.255.196/30', '2001:db8:b964:1::/64' ),
-    ( 't1bpeer', 't1bcore', '100.113.212.228/30', '2001:db8:b964:3::/64' ),
-    ( 't1bedge', 't1bcore', '100.111.225.152/30', '2001:db8:b964:2::/64' ),
-    ( 't1bedge', 'hostborder', '100.81.106.8/30', '2001:db8:b964:4::/64' ),
-    ( 'hostborder', 'servergw', '100.103.71.176/30',
-      '2001:db8:9ec3:3::/64' ),
+    ( 'accedge', 'homegw', '198.18.65.0/30', '2001:db8:4cbd:3::/64' ),
+    ( 'accedge', 'accborder', '198.18.65.4/30', '2001:db8:4cbd:4::/64' ),
+    ( 'accedge', 's2', '198.18.66.1/24', '2001:db8:4cbd:2::1/64' ),
+    ( 't1aedge', 'accborder', '198.18.81.0/30', '2001:db8:e102:1::/64' ),
+    ( 't1aedge', 't1apeer', '198.18.81.4/30', '2001:db8:e102:2::/64' ),
+    ( 't1aedge', 't1acore', '198.18.81.8/30', '2001:db8:e102:4::/64' ),
+    ( 't1apeer', 't1acore', '198.18.81.12/30', '2001:db8:e102:3::/64' ),
+    ( 't1apeer', 's3', '198.18.82.1/24', '2001:db8:e102:10::1/64' ),
+    ( 't1apeer', 't1bpeer', '198.18.81.36/30', '2001:db8:e102:5::/64' ),
+    ( 't1bpeer', 't1bedge', '198.18.97.0/30', '2001:db8:b964:1::/64' ),
+    ( 't1bpeer', 't1bcore', '198.18.97.4/30', '2001:db8:b964:3::/64' ),
+    ( 't1bedge', 't1bcore', '198.18.97.8/30', '2001:db8:b964:2::/64' ),
+    ( 't1bedge', 'hostborder', '198.18.97.32/30', '2001:db8:b964:4::/64' ),
+    ( 'hostborder', 'servergw', '192.0.2.64/30', '2001:db8:9ec3:3::/64' ),
     ( 'servergw', 's4', '203.0.113.1/24', '2001:db8:9ec3:1::1/64' ),
     ( 'servergw', 's5', '198.51.100.1/24', '2001:db8:9ec3:2::1/64' ),
-    ( 'internet', 't1acore', '100.104.51.84/30', '2001:db8:3380:1::/64' ),
-    ( 'internet', 't1bcore', '100.94.95.40/30', '2001:db8:3380:2::/64' ),
-    ( 'uplinknat', 'internet', '100.86.66.48/30', '2001:db8:3380:3::/64' ),
+    ( 'internet', 't1acore', '198.18.81.48/30', '2001:db8:3380:1::/64' ),
+    ( 'internet', 't1bcore', '198.18.97.44/30', '2001:db8:3380:2::/64' ),
+    ( 'uplinknat', 'internet', '198.18.129.8/30', '2001:db8:3380:3::/64' ),
     ( 'dhcpdns', 's1', '192.168.148.2/24', '2001:db8:4cbd:1::2/64' ),
     ( 'dhcpdns', 's4', '203.0.113.2/24', '2001:db8:9ec3:1::2/64' ),
-    ( 'cpulimited', 's2', '100.120.191.10/24', '2001:db8:4cbd:2::10/64' ),
-    ( 'notools', 's3', '100.113.111.10/24', '2001:db8:e102:10::10/64' ),
+    ( 'cpulimited', 's2', '198.18.66.10/24', '2001:db8:4cbd:2::10/64' ),
+    ( 'notools', 's3', '198.18.82.10/24', '2001:db8:e102:10::10/64' ),
 )
 
 # Static routes: node, prefix, next hop. The next hop is the address of
@@ -122,7 +124,7 @@ ROUTES = (
 
 # NAT64 in the router internet: the address of tayga, its IPv4 pool and
 # the IPv6 prefix of the IPv4 internet
-NAT64 = ( '100.79.112.1', '100.79.112.0/24', '2001:db8:3380:64::/96' )
+NAT64 = ( '198.18.130.1', '198.18.130.0/24', '2001:db8:3380:64::/96' )
 
 # The Compose service web: its fixed IPv4 address from the override file,
 # and the IPv6 address that SLAAC makes from its fixed MAC address

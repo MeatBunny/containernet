@@ -269,14 +269,14 @@ class testInternetinabox( unittest.TestCase ):
         for name, qtype, addr in ( ( 'web.example', 1, WEB[ 0 ] ),
                                    ( 'web.example', 28, WEB[ 1 ] ),
                                    ( 't1apeer.example', 1,
-                                     '100.114.185.22' ) ):
+                                     '198.18.80.2' ) ):
             self.assertEqual( until( lambda: dns( name, qtype ), 10 ),
                               [ addr ] )
         # 9 routers from home to dmz. The NAT of homegw: the dmz stand-in
         # sees the address of homegw at its provider, and the home network
         # has no route from the outside.
         ipt = 'ip netns exec %s iptables ' % VMS[ 1 ]
-        sh( ipt + '-A INPUT -s 100.81.101.206 -p icmp --icmp-type '
+        sh( ipt + '-A INPUT -s 198.18.65.2 -p icmp --icmp-type '
             'echo-request' )
         for v in 0, 1:
             self.assertEqual( until( lambda: ping( VMS[ 0 ], dmz[ v ] ), 10 ),
@@ -284,7 +284,7 @@ class testInternetinabox( unittest.TestCase ):
             self.assertEqual( until( lambda: ping( VMS[ 1 ], home[ 1 ] ),
                                      10 ), 55 )
         self.assertRegex( quietRun( ipt + '-v -x -n -L INPUT' ),
-                          r'(?m)^\s*[1-9]\d*\s+\d+\s.*100\.81\.101\.206' )
+                          r'(?m)^\s*[1-9]\d*\s+\d+\s.*198\.18\.65\.2 ' )
         self.assertIsNone( ping( VMS[ 1 ], home[ 0 ] ) )
         # The Compose network: IPv4 only for Docker, IPv6 from servergw
         self.assertEqual( quietRun( 'docker network inspect -f '
@@ -319,7 +319,7 @@ class testInternetinabox( unittest.TestCase ):
             'web', 'ping -6 -c 1 -W 2 ' + dmz[ 1 ] ), 10 ) )
         self.assertRegex( quietRun( ip6t + '-v -x -n -L INPUT' ),
                           r'(?m)^\s*[1-9]\d*\s+\d+\s.*%s' % WEB[ 1 ] )
-        self.assertTrue( until( lambda: '100.113.111.10' in service(
+        self.assertTrue( until( lambda: '198.18.82.10' in service(
             'web', 'getent ahostsv4 notools.example' ), 10 ) )
         compose( 'restart', 'web', src=SRC )
         start = time.time()
@@ -372,7 +372,7 @@ class testInternetinabox( unittest.TestCase ):
         self.assertEqual( net[ 'notools' ].cmd( 'command -v ip' ).strip(),
                           '' )
         for ns in VMS:
-            for addr in '100.113.111.10', '2001:db8:e102:10::10':
+            for addr in '198.18.82.10', '2001:db8:e102:10::10':
                 self.assertTrue( until( lambda: ping( ns, addr ), 10 ) )
         rules = [ l for l in quietRun( 'iptables-save' ).splitlines()
                   if 'mininet-nat:uplinknat' in l ]
