@@ -8,6 +8,8 @@
 import os
 import re
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -28,6 +30,11 @@ from mininet.topo import LinearTopo
 from mininet.util import errRun
 
 IMAGE = 'containernet_example:debian13'
+
+
+def hang( _signum, _frame ):
+    "Stop a call that hangs"
+    raise Exception( 'the call did not return within the time limit' )
 
 
 class testNodes( unittest.TestCase ):
@@ -268,6 +275,101 @@ class testNodes( unittest.TestCase ):
                 self.assertNotIn( node, Node.outToNode.values() )
             self.assertEqual( ptys(), before )
 
+    def testDockerShellWithoutClient( self ):
+        """The shell of a Docker host runs in the container with no client
+           process on this machine. It runs commands, also in the
+           background, lives on after Ctrl-C, and starts again after an
+           exit and after cleanup(), which closes its socket."""
+        net = Containernet( controller=None )
+        d1 = net.addDocker( 'd1', dimage=IMAGE )
+        try:
+            net.start()
+            children = errRun( 'pgrep -a -P %d' % os.getpid() )[ 0 ]
+            self.assertNotIn( 'mininet:d1', children )
+            self.assertEqual( d1.cmd( 'echo hi' ), 'hi\r\n' )
+            # The job and PID of bash do not show, the PID is taken
+            self.assertEqual( d1.cmd( 'sleep 60 &' ), '' )
+            self.assertIsNotNone( d1.lastPid )
+            pid = d1.cmd( 'echo $$' )
+            d1.sendCmd( 'sleep 60' )
+            start = time.monotonic()
+            time.sleep( 1 )
+            d1.sendInt()
+            d1.waitOutput()
+            self.assertLess( time.monotonic() - start, 10 )
+            self.assertEqual( d1.cmd( 'echo $$' ), pid )
+            # exit ends the command, the next command gets a new shell
+            d1.cmd( 'exit' )
+            self.assertNotEqual( d1.cmd( 'echo $$' ), pid )
+            fd = d1.stdout.fileno()
+            d1.cleanup()
+            self.assertRaises( OSError, os.fstat, fd )
+            d1.startShell()
+            self.assertEqual( d1.cmd( 'echo hi' ), 'hi\r\n' )
+        finally:
+            net.stop()
+
+    def testDockerCleanupClosesSocket( self ):
+        """The shell of a Docker host is a plain socket of its own, which
+           no object of the library holds: cleanup() alone frees it"""
+        net = Containernet( controller=None )
+        d1 = net.addDocker( 'd1', dimage=IMAGE )
+        try:
+            net.start()
+            shell = d1.shell
+            self.assertIs( type( shell ), socket.socket )
+            fd = shell.fileno()
+            d1.cleanup()
+            self.assertIsNone( d1.shell )
+            self.assertNotIn( fd, Node.outToNode )
+            self.assertRaises( OSError, os.fstat, fd )
+            self.assertEqual( d1.cmd( 'echo hi' ), 'hi\r\n' )
+        finally:
+            net.stop()
+
+    def testDockerShellNeedsLocalEngine( self ):
+        """The shell of a Docker host fails at its start with a clear
+           error when the client reaches the engine by no unix socket"""
+        net = Containernet( controller=None )
+        d1 = net.addDocker( 'd1', dimage=IMAGE )
+        try:
+            net.start()
+            d1.cleanup()
+            # The adapter of a TCP, TLS or SSH engine has no socket_path
+            with mock.patch.object( d1.dcli, 'get_adapter',
+                                    return_value=object() ):
+                self.assertRaisesRegex( Exception, 'local engine socket',
+                                        d1.startShell )
+            self.assertIsNone( d1.shell )
+            self.assertEqual( d1.cmd( 'echo hi' ), 'hi\r\n' )
+        finally:
+            net.stop()
+
+    def testDockerShellFreed( self ):
+        """cleanup() of a Docker host frees the connection of its shell:
+           no file descriptor of it stays open here, also after 20 rounds
+           of a new shell and cleanup()"""
+        net = Containernet( controller=None )
+        d1 = net.addDocker( 'd1', dimage=IMAGE )
+
+        def fds():
+            "The count of open file descriptors of this process"
+            return len( os.listdir( '/proc/self/fd' ) )
+
+        try:
+            net.start()
+            self.assertEqual( d1.cmd( 'echo hi' ), 'hi\r\n' )
+            before = fds()
+            d1.cleanup()
+            self.assertLessEqual( fds(), before - 1 )
+            for _ in range( 20 ):
+                d1.startShell()
+                self.assertEqual( d1.cmd( 'echo hi' ), 'hi\r\n' )
+                d1.cleanup()
+            self.assertLessEqual( fds(), before - 1 )
+        finally:
+            net.stop()
+
     def testServicesOutliveScript( self ):
         """A service of cmdDetached() and a service of cmd() keep running
            after the script exits without net.stop(), also after
@@ -416,6 +518,32 @@ class testNodes( unittest.TestCase ):
             subprocess.call( [ 'ip', 'link', 'del', 'cnxtcol0' ],
                              stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL )
+
+    def testBackgroundWithoutMarker( self ):
+        """cmd() of a command that ends in & returns also when its PID
+           never comes: a syntax error, a left side of && that fails, and
+           an interrupt before the &. On a host and a Docker host, and
+           the shell runs the next command."""
+        net = Containernet( controller=None )
+        nodes = [ net.addHost( 'h1' ), net.addDocker( 'd1', dimage=IMAGE ) ]
+        signal.signal( signal.SIGALRM, hang )
+        try:
+            net.start()
+            for node in nodes:
+                with self.subTest( node=node.name ):
+                    signal.alarm( 30 )
+                    self.assertIn( 'syntax error',
+                                   node.cmd( 'echo hi; &' ).lower() )
+                    self.assertEqual( node.cmd( 'false &&' ), '' )
+                    node.sendCmd( 'sleep 100; echo x &' )
+                    time.sleep( 1 )
+                    node.sendInt()
+                    node.waitOutput()
+                    self.assertEqual( node.cmd( 'echo hi' ), 'hi\r\n' )
+                    signal.alarm( 0 )
+        finally:
+            signal.alarm( 0 )
+            net.stop()
 
 
 if __name__ == '__main__':

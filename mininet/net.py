@@ -686,22 +686,45 @@ class Mininet:
 
     def monitor( self, hosts=None, timeoutms=-1 ):
         """Monitor a set of hosts (or all hosts by default),
-           and return their output, a line at a time.
+           and return their output, a line at a time. When the output of
+           a host ends (the shell of a Docker host ends with its exec),
+           the rest of it comes, also without a newline, and the host
+           leaves. The iterator ends when no host is left.
            hosts: (optional) set of hosts to monitor
            timeoutms: (optional) timeout value in ms
            returns: iterator which returns host, line"""
         if hosts is None:
             hosts = self.hosts
         poller = select.poll()
-        h1 = hosts[ 0 ]  # so we can call class method fdToNode
+        fdToHost = {}
         for host in hosts:
-            # Only input: the pty of a host is always ready for output
-            poller.register( host.stdout, select.POLLIN )
-        while True:
+            # Only input: the pty of a host is always ready for output.
+            # The engine can close only its own side of the socket of a
+            # Docker shell, which poll() reports as POLLRDHUP.
+            poller.register( host.stdout, select.POLLIN | select.POLLRDHUP )
+            fdToHost[ host.stdout.fileno() ] = host
+        ended = ( select.POLLHUP | select.POLLRDHUP | select.POLLERR |
+                  select.POLLNVAL )
+        while fdToHost:
             ready = poller.poll( timeoutms )
             for fd, event in ready:
-                host = h1.fdToNode( fd )
-                if event & select.POLLIN:
+                host = fdToHost[ fd ]
+                if event & ended:
+                    poller.unregister( fd )
+                    del fdToHost[ fd ]
+                    # The rest of the output waits in the socket. A closed
+                    # shell (POLLNVAL) has none.
+                    rest = ''
+                    data = '' if event & select.POLLNVAL else host.read()
+                    while data:
+                        rest += data
+                        data = host.read()
+                    lines = rest.split( '\n' )
+                    if not lines[ -1 ]:
+                        lines.pop()
+                    for line in lines:
+                        yield host, line
+                elif event & select.POLLIN:
                     line = host.readline()
                     if line is not None:
                         yield host, line

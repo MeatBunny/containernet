@@ -37,12 +37,14 @@ RemoteController: a remote controller node, which may use any
 """
 import errno
 import hashlib
+import json
 import os
 import pty
 import re
 import signal
 import select
 import shlex
+import socket
 import docker
 from functools import wraps
 from re import findall
@@ -249,6 +251,10 @@ class Node:
         count = len( self.readbuf )
         if count < size:
             data = os.read( self.stdout.fileno(), size - count )  # This line blocks if you try to reuse the shell
+            if not data:
+                # A pty does not end. The socket of a Docker shell ends
+                # with its exec, and so does the command that waits.
+                self.waiting = False
             self.readbuf += self.decoder.decode( data )
         if size >= len( self.readbuf ):
             result = self.readbuf
@@ -261,7 +267,8 @@ class Node:
     def readline( self ):
         """Buffered readline from node, potentially blocking.
            returns: line (minus newline) or None"""
-        self.readbuf += self.read( 1024 )
+        # read() returns the buffer with the new data and empties it
+        self.readbuf = self.read( 1024 + len( self.readbuf ) )
         if '\n' not in self.readbuf:
             return None
         pos = self.readbuf.find( '\n' )
@@ -357,13 +364,19 @@ class Node:
         pidre = r'\[\d+\] \d+\r\n'
         # Look for PID
         marker = chr( 1 ) + r'\d+\r\n'
-        if findPid and chr( 1 ) in data:
-            # suppress the job and PID of a backgrounded command
-            if re.findall( pidre, data ):
-                data = re.sub( pidre, '', data )
-            # Marker can be read in chunks; continue until all of it is read
-            while not re.findall( marker, data ):
+        # The job and PID of a backgrounded command can come in an
+        # earlier read than its marker
+        background = ( self.lastCmd and self.lastCmd[ -1 ] == '&'
+                       and self.lastPid is None )
+        if findPid and ( chr( 1 ) in data or background ):
+            # Marker can be read in chunks; continue until all of it is read.
+            # It comes before the prompt: a command whose printf did not
+            # run, for example after a syntax error, has none.
+            while ( not re.findall( marker, data ) and self.waiting
+                    and chr( 127 ) not in data ):
                 data += self.read( 1024 )
+            # suppress the job and PID of a backgrounded command
+            data = re.sub( pidre, '', data )
             markers = re.findall( marker, data )
             if markers:
                 self.lastPid = int( markers[ 0 ][ 1: ] )
@@ -1038,33 +1051,24 @@ class Docker ( Host ):
 
     # Command support via shell process in namespace
     def startShell( self, *args, **kwargs ):
-        "Start a shell process for running commands"
+        """Start the shell for running commands: an exec of bash with a
+           pty in the container, held through the API of the engine. The
+           shell is the socket of the exec, no client process runs here."""
         if self.shell:
             error( "%s: shell is already running\n" % self.name )
             return
-        # mnexec: (c)lose descriptors, (d)etach from tty,
-        # (p)rint pid, and run in (n)amespace
-        # opts = '-cd' if mnopts is None else mnopts
-        # if self.inNamespace:
-        #     opts += 'n'
         # bash -i: force interactive
         # -s: pass $* to shell, and make process easy to find in ps
         # prompt is set to sentinel chr( 127 )
         # NO_COLOR: ip and tc print no color codes on the pty
-        cmd = [ 'docker', 'exec', '-it', '%s.%s' % ( self.dnameprefix, self.name ), 'env', 'PS1=' + chr( 127 ),
-                'NO_COLOR=1', 'bash', '--norc', '--noediting', '-is', 'mininet:' + self.name ]
-        # Spawn a shell subprocess in a pseudo-tty, to disable buffering
-        # in the subprocess and insulate it from signals (e.g. SIGINT)
-        # received by the parent
-        self.master, self.slave = pty.openpty()
-        self.shell = self._popen( cmd, stdin=self.slave, stdout=self.slave, stderr=self.slave,
-                                  close_fds=False )
-        self.stdin = os.fdopen( self.master, 'r' )
-        self.stdout = self.stdin
+        cmd = [ 'env', 'PS1=' + chr( 127 ), 'NO_COLOR=1', 'bash', '--norc',
+                '--noediting', '-is', 'mininet:' + self.name ]
+        self.shell, early = self._startExec( cmd )
+        self.stdin = self.stdout = self.shell
         self.pid = self._get_pid()
         self.pollOut = select.poll()
-        # Only input: the pty is always ready for output
-        self.pollOut.register( self.stdout, select.POLLIN )
+        # The engine ends the socket for writing when the exec ends
+        self.pollOut.register( self.stdout, select.POLLIN | select.POLLRDHUP )
         # Maintain mapping between file descriptors and nodes
         # This is useful for monitoring multiple nodes
         # using select.poll()
@@ -1074,15 +1078,79 @@ class Docker ( Host ):
         self.lastCmd = None
         self.lastPid = None
         self.readbuf = ''
-        # Wait for prompt
-        while True:
-            data = self.read( 1024 )
-            if data[ -1 ] == chr( 127 ):
-                break
-            self.pollOut.poll()
+        # Wait for the prompt, also in the output that came with the reply
+        # of the engine. read() ends the wait at the end of the socket.
+        self.waiting = True
+        out = self.decoder.decode( early )
+        while self.waiting and not out.endswith( chr( 127 ) ):
+            out += self.read( 1024 )
+        if not self.waiting:
+            self.cleanup()
+            raise Exception( '%s: the shell ended at its start: %s'
+                             % ( self.name, out ) )
         self.waiting = False
         # +m: disable job control notification
         self.cmd( 'unset HISTFILE; stty -echo; set +m' )
+
+    def cleanup( self ):
+        """Close the shell. The container keeps running, and so does the
+           bash of the exec with the commands that it started: the engine
+           keeps the pty of an exec open when its connection closes."""
+        if self.shell:
+            # The fd leaves the maps before a new socket can reuse it
+            self.inToNode.pop( self.stdin.fileno(), None )
+            self.outToNode.pop( self.stdout.fileno(), None )
+            self.shell.close()
+        self.shell = self.stdin = self.stdout = None
+
+    def _startExec( self, cmd ):
+        """Run cmd in the container as an exec with stdin and a pty, on a
+           connection of our own to the engine, hijacked as the Engine API
+           documents it. The socket is the shell, and no object of the
+           library holds it.
+           returns: the socket, the bytes that came after the reply"""
+        # Containernet needs a local engine: it enters the namespaces of
+        # each container by its PID. The client reaches a local engine
+        # through the unix socket of its adapter.
+        api = self.dcli
+        path = getattr( api.get_adapter( api.base_url ), 'socket_path', None )
+        if not path:
+            raise Exception( '%s: the shell needs a local engine socket '
+                             '(unix://), the Docker client uses %s'
+                             % ( self.name, api.base_url ) )
+        execId = api.exec_create( self.dc, cmd, stdin=True, tty=True )[ 'Id' ]
+        body = json.dumps( { 'Detach': False, 'Tty': True } ).encode()
+        request = ( 'POST /v%s/exec/%s/start HTTP/1.1\r\n'
+                    'Host: localhost\r\n'
+                    'Content-Type: application/json\r\n'
+                    'Content-Length: %d\r\n'
+                    'Connection: Upgrade\r\n'
+                    'Upgrade: tcp\r\n\r\n'
+                    % ( api.api_version, execId, len( body ) ) )
+        sock = socket.socket( socket.AF_UNIX )
+        try:
+            sock.settimeout( api.timeout )
+            sock.connect( path )
+            sock.sendall( request.encode() + body )
+            reply = b''
+            while b'\r\n\r\n' not in reply:
+                data = sock.recv( 4096 )
+                if not data:
+                    break
+                reply += data
+            head, _, rest = reply.partition( b'\r\n\r\n' )
+            status = head.split( b'\r\n' )[ 0 ]
+            # 101 UPGRADED, or 200 OK from an engine without the upgrade:
+            # the raw stream follows the header
+            if status.split()[ 1:2 ] not in ( [ b'101' ], [ b'200' ] ):
+                raise Exception( '%s: the engine did not start the shell: %s'
+                                 % ( self.name, reply.decode( errors='replace' ) ) )
+            # read() and write() expect a blocking file, as the pty was
+            sock.settimeout( None )
+        except BaseException:
+            sock.close()
+            raise
+        return sock, rest
 
     def _get_volume_mount_name(self, volume_str):
         """ Helper to extract mount names from volume specification strings """
@@ -1184,8 +1252,9 @@ class Docker ( Host ):
            try to restart if needed"""
         if self._is_container_running():
             if self.shell:
-                self.shell.poll()
-                if self.shell.returncode is not None:
+                # The engine ended the socket: the exec has ended
+                if any( ev & ( select.POLLRDHUP | select.POLLHUP )
+                        for _, ev in self.pollOut.poll( 0 ) ):
                     debug("*** Shell died for docker host \'%s\'!\n" % self.name )
                     self.cleanup()
                     debug("*** Restarting Shell of docker host \'%s\'!\n" % self.name )
