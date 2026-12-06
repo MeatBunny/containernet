@@ -74,6 +74,10 @@ class Node:
         """name: name of node
            inNamespace: in network namespace?
            privateDirs: list of private directory strings or tuples
+           privatePids: own PID, UTS and IPC namespaces? (False) The node
+             sees only its own processes and IPC objects, has its name
+             as host name, and its stop ends all its processes. A
+             Docker host has them anyway and ignores it.
            params: Node parameters (see config() for details)"""
 
         # Make sure class actually works
@@ -82,6 +86,7 @@ class Node:
         self.name = params.get( 'name', name )
         self.privateDirs = params.get( 'privateDirs', [] )
         self.inNamespace = params.get( 'inNamespace', inNamespace )
+        self.privatePids = params.get( 'privatePids', False )
 
         # Python 3 complains if we don't wait for shell exit
         self.waitExited = params.get( 'waitExited', True )
@@ -138,13 +143,21 @@ class Node:
         opts = '-cd' if mnopts is None else mnopts
         if self.inNamespace:
             opts += 'n'
+        cmd = [ 'mnexec', opts ]
+        if self.privatePids:
+            if not self.inNamespace:
+                raise Exception( '%s: privatePids needs inNamespace'
+                                 % self.name )
+            # (i)solate: the shell is PID 1 of new PID, UTS and IPC
+            # namespaces and mnexec waits outside for it
+            cmd += [ '-i', self.name ]
         # bash -i: force interactive
         # -s: pass $* to shell, and make process easy to find in ps
         # prompt is set to sentinel chr( 127 )
         # NO_COLOR: ip and tc print no color codes on the pty
-        cmd = [ 'mnexec', opts, 'env', 'PS1=' + chr( 127 ), 'NO_COLOR=1',
-                'bash', '--norc', '--noediting',
-                '-is', 'mininet:' + self.name ]
+        cmd += [ 'env', 'PS1=' + chr( 127 ), 'NO_COLOR=1',
+                 'bash', '--norc', '--noediting',
+                 '-is', 'mininet:' + self.name ]
 
         # Spawn a shell subprocess in a pseudo-tty, to disable buffering
         # in the subprocess and insulate it from signals (e.g. SIGINT)
@@ -170,11 +183,17 @@ class Node:
         self.lastPid = None
         self.readbuf = ''
         # Wait for prompt
+        out = ''
         while True:
             data = self.read( 1024 )
+            out += data
             if data[ -1 ] == chr( 127 ):
                 break
             self.pollOut.poll()
+        if self.privatePids:
+            # The pid of the shell outside its PID namespace, from
+            # mnexec -i: it holds the namespaces of the node
+            self.pid = int( re.search( chr( 1 ) + r'(\d+)', out ).group( 1 ) )
         self.waiting = False
         # +m: disable job control notification
         self.cmd( 'unset HISTFILE; stty -echo; set +m' )

@@ -442,18 +442,20 @@ class testNodes( unittest.TestCase ):
             net.stop()
 
     def testShellOutputHasNoColor( self ):
-        """cmd() of a host, a node in the root namespace and a Docker host
-           returns ip output without color codes, although the shell of
-           each runs on a pty"""
+        """cmd() of a host, a host with privatePids, a node in the root
+           namespace and a Docker host returns ip output without color
+           codes, although the shell of each runs on a pty"""
         net = Containernet( controller=None )
         h1 = net.addHost( 'h1', ip='10.0.0.1/24' )
+        h2 = net.addHost( 'h2', ip='10.0.0.3/24', privatePids=True )
         d1 = net.addDocker( 'd1', ip='10.0.0.2/24', dimage=IMAGE )
         s1 = net.addSwitch( 's1', cls=OVSBridge )
         net.addLink( h1, s1 )
+        net.addLink( h2, s1 )
         net.addLink( d1, s1 )
         try:
             net.start()
-            for node in h1, s1, d1:
+            for node in h1, h2, s1, d1:
                 self.assertEqual( node.cmd( 'test -t 1 && echo pty' ).strip(),
                                   'pty', node )
                 for cmd in 'ip -o address', 'ip -o link', 'ip route':
