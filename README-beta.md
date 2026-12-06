@@ -280,6 +280,8 @@ from mininet.link import TCLink
 net.addLink(s1, s2, cls=TCLink, delay='100ms', bw=1)
 ```
 
+A lab takes the addresses of its hosts from `10.0.0.0/8` by default. If the network of the machine also uses addresses from `10.0.0.0/8`, the two can clash, for example on a cloud machine whose name server is `10.0.0.2`. The machine or the lab then sends packets for such an address to the wrong side, so name resolution or other connections fail while the lab runs. `ip route` shows the networks of the machine, and `resolvectl dns` or the file `/etc/resolv.conf` its name servers. Give the lab a range that the machine does not use: `Containernet(ipBase='198.18.0.0/24')` in a script, or `sudo venv/bin/mn --ipbase 198.18.0.0/24`. The range `198.18.0.0/15` is reserved for network tests. `ipBase` changes only the addresses that Containernet chooses. Change the addresses that a script gives with `ip=` too, for example `ip='198.18.0.251'`.
+
 [examples/README.md](examples/README.md) describes the examples of Mininet and the Containernet examples `internetinabox.py` and `vmnet.py`. The `examples/` directory also has other Containernet examples, for example `containernet_volume_example.py` and `dockerhosts.py`.
 
 ### Clean up a stopped lab
