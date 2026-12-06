@@ -4,12 +4,29 @@
    a bridge without a controller."""
 
 import signal
+import sys
 import unittest
 
 from mininet.clean import cleanup
 from mininet.net import Mininet
 from mininet.node import OVSBridge
 from mininet.topo import SingleSwitchTopo
+
+# A TCP reset from argv[1] to port 80 of argv[2], for a connection that
+# nobody knows. conntrack marks it INVALID.
+RST = r'''
+import socket, struct, sys
+src, dst = sys.argv[ 1: ]
+tcp = struct.pack( '>HHIIBBHHH', 40000, 80, 1, 0, 5 << 4, 4, 0, 0, 0 )
+pseudo = ( socket.inet_aton( src ) + socket.inet_aton( dst ) +
+           struct.pack( '>HH', 6, 20 ) )
+c = sum( struct.unpack( '>16H', pseudo + tcp ) )
+c = ( c & 0xffff ) + ( c >> 16 )
+c = ( c & 0xffff ) + ( c >> 16 )
+tcp = tcp[ :16 ] + struct.pack( '>H', ~c & 0xffff ) + tcp[ 18: ]
+socket.socket( socket.AF_INET, socket.SOCK_RAW,
+               socket.IPPROTO_TCP ).sendto( tcp, ( dst, 0 ) )
+'''
 
 
 def timeout( _signum, _frame ):
@@ -58,6 +75,31 @@ class testNet( unittest.TestCase ):
         natIP = nat.IP()
         net.stop()
         self.assertIn( 'default via %s ' % natIP, route )
+
+    def testNatDropsInvalid( self ):
+        """The NAT drops a packet from the lab that conntrack marks
+           INVALID, a TCP reset of an unknown connection, so that it does
+           not leave with its lab address. The NAT is in a namespace, and
+           its uplink goes to h2, which counts the packets with a lab
+           address before its reverse path filter can drop them"""
+        net = Mininet( switch=OVSBridge, controller=None )
+        h1 = net.addHost( 'h1' )
+        s1 = net.addSwitch( 's1' )
+        net.addLink( h1, s1 )
+        nat = net.addNAT( inNamespace=True )
+        h2 = net.addHost( 'h2', ip='192.0.2.2/24' )
+        net.addLink( nat, h2, params1={ 'ip': '192.0.2.1/24' } )
+        net.start()
+        h2.cmd( 'iptables -t raw -A PREROUTING -s 10.0.0.0/8' )
+        _out, err, code = h1.pexec( sys.executable, '-c', RST, h1.IP(),
+                                    h2.IP() )
+        # The ping takes the path of the reset after it
+        ping = h1.cmd( 'ping -c1 -W2', h2.IP() )
+        counts = h2.cmd( 'iptables-save -c -t raw' )
+        net.stop()
+        self.assertEqual( code, 0, err )
+        self.assertIn( ' 0% packet loss', ping )
+        self.assertIn( '[0:0] -A PREROUTING -s 10.0.0.0/8', counts )
 
     def testLinkNotFast( self ):
         "addLink() with fast=False makes a link that works"

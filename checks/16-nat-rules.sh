@@ -19,7 +19,7 @@ EOF
 )
 echo "$out" | grep -E 'CHK|packet loss|Adding|interfaces|rror'
 running=$(echo "$out" | sed -n 's/^.*CHK rules //p')
-[ "$running" = 4 ] || fail "while mn --nat runs: $running NAT rules of nat0, want 4"
+[ "$running" = 5 ] || fail "while mn --nat runs: $running NAT rules of nat0, want 5"
 echo "$out" | grep -q ' 0% packet loss' || fail "h1 did not reach the gateway $GW through the NAT"
 [ "$(natrules nat0)" = 0 ] || fail "NAT rules of nat0 left after mn --nat"
 root iptables "${OWN[@]:0:2}" -C "${OWN[@]:2}" || fail "mn --nat deleted the own MASQUERADE rule"
@@ -53,10 +53,10 @@ EOF
 out=$(root timeout 180 python3 "$CHECK_DIR/nat.py" 2>&1)
 echo "$out" | grep CHK
 v() { echo "$out" | sed -n "s/^CHK $1 //p"; }
-[ "$(v started)" = "4 4" ] || fail "after start (config() twice): rules of nat0 nat1 '$(v started)', want '4 4'"
-[ "$(v delhost)" = "0 4" ] || fail "after delHost(nat0): '$(v delhost)', want '0 4'"
+[ "$(v started)" = "5 5" ] || fail "after start (config() twice): rules of nat0 nat1 '$(v started)', want '5 5'"
+[ "$(v delhost)" = "0 5" ] || fail "after delHost(nat0): '$(v delhost)', want '0 5'"
 [ "$(v stopped)" = "0 0" ] || fail "after stop: '$(v stopped)', want '0 0'"
 after=$(ifsum)
 echo "/etc/network/interfaces after: $after"
 [ "$after" = "$before" ] || fail "/etc/network/interfaces changed"
-pass "4 rules per NAT node while running, own rule kept, none after stop, interfaces file unchanged"
+pass "5 rules per NAT node while running, own rule kept, none after stop, interfaces file unchanged"

@@ -491,6 +491,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - `addSwitch()` refuses a switch name of more than 15 characters. Version 3 created a switch without its network device.
 - Two switches of a network never get the same datapath id, see [Datapath ids](#datapath-ids). Version 3 gave `sw-lan10` and `sw-dmz10` the same id and raised an exception for a name without a number.
 - `OVSSwitch.detach( intf )` removes `intf` from the switch's interface maps (`delIntf()`) when the switch owns it, matching `net.removeExternal()` and `intf.delete()`. Pass `switch.addIntf( intf )` before `switch.attach( intf )` if re-attaching a detached port.
+- The `NAT` node drops a packet from the lab that the connection tracking of Linux marks as invalid, for example a TCP reset for an unknown connection. Version 3 forwarded such a packet without address translation, so it left the machine with its lab address.
 - `Docker.popen()` and `Docker.pexec()` run `docker exec` without a pty by default (`tty=False`), keeping `stdout` and `stderr` separate and avoiding `SIGHUP` on backgrounded commands. Pass `tty=True` for the old behavior.
 
 ### Known limits
