@@ -111,7 +111,7 @@ The build also stops if `frr` does not come from the repository of the FRR proje
 | `cnet-cgn` | 192.168.217.0/24 | 2001:db8:4cbd:100::/64, from the delegated prefix 2001:db8:4cbd:100::/56 | libvirt network, bridge `cnet-cgn0`, behind the NAT of `cgnhomegw` and the CG-NAT of `acccgn` |
 | `cnet-dmz` | 203.0.113.0/24 | 2001:db8:9ec3:1::/64 | libvirt network, bridge `cnet-dmz0` |
 | Compose | 198.51.100.0/24 | 2001:db8:9ec3:2::/64 | Docker network `internetinabox_default`, bridge `cnet-inetbox0` |
-| Loopbacks, links and LANs of the routers | 198.18.0.0/15 and 192.0.2.0/24, see below | /64 prefixes of 2001:db8::/32 | lab links |
+| Loopbacks, links and LANs of the routers | 198.18.0.0/15 and 240.0.0.0/16, see below | /64 prefixes of 2001:db8::/32 | lab links |
 | WAN link of `cgnhomegw` | 100.72.13.216/30 | 2001:db8:4cbd:6::/64 | lab link |
 
 Each kind of network has its own look:
@@ -120,7 +120,8 @@ Each kind of network has its own look:
 - 100.64.x.x between the home behind the CG-NAT and its provider.
 - 192.52.193.x, the block of RFC 7450, for the public pool of the CG-NAT.
 - 198.18.x.x for the carriers of the "real" internet: the access provider, the two Tier-1 networks and AS 64500.
-- The three documentation ranges 192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24 for the hosting provider and its customers.
+- The documentation ranges 198.51.100.0/24 and 203.0.113.0/24 for the customers of the hosting provider.
+- 240.0.x.x inside the hosting provider, for its own routers and the links between them. See [The hosting provider](#the-hosting-provider).
 
 Each autonomous system has its own block:
 
@@ -129,11 +130,11 @@ Each autonomous system has its own block:
 | 64496 | 198.18.64.0/20 and 192.52.193.0/24 | 2001:db8:4cbd::/48 |
 | 64497 | 198.18.80.0/20 | 2001:db8:e102::/48 |
 | 64499 | 198.18.96.0/20 | 2001:db8:b964::/48 |
-| 64498 | 192.0.2.0/24 | 2001:db8:9ec3::/48 |
+| 64498 | 240.0.0.0/16, not announced | 2001:db8:9ec3::/48 |
 | 64500 | 198.18.128.0/20 | 2001:db8:3380::/48 |
 
 In each block of 198.18.0.0/15, the first /24 holds the loopbacks and the second /24 the links.
-In 192.0.2.0/24, the loopbacks start at .1 and the links at .64.
+In 240.0.0.0/16, the loopbacks are in 240.0.0.0/24 and the links in 240.0.1.0/24.
 The lab keeps 198.18.0.0/20 and 198.19.0.0/16 free.
 
 The three libvirt networks have no address of the host, no DHCP of libvirt and no NAT of libvirt.
@@ -185,6 +186,17 @@ These paths have the same number of routers.
 - The path from `cnet-home` to `cnet-dmz` has 16 routers: `homegw`, `accedge`, `accagg1` or `accagg2`, `acccore1` or `acccore2`, `accborder`, `t1aedge`, two core routers of Tier-1 network A, `t1apeer`, `t1bpeer`, two core routers of Tier-1 network B, `t1bedge`, `hostborder`, `hostcore1` or `hostcore2`, and `servergw`.
 - When the peering link goes down, the traffic takes the path through the AS 64500: `t1aedge2`, `ineta`, `internet`, `inetb` and `t1bedge2`. That path has 18 routers.
 - The path from `cnet-cgn` to `cnet-dmz` or to the Compose project has 17 routers. It starts with `cgnhomegw`, `accedge2` and `acccgn`.
+
+## The hosting provider
+
+The hosting provider is modelled on a large cloud.
+Such a cloud numbers its own routers from the old class E range 240.0.0.0/4, which never appears on the internet, and keeps its public addresses for its customers.
+
+- The loopbacks of the five routers are 240.0.0.1 to 240.0.0.5. The links between them are in 240.0.1.0/24. IS-IS and iBGP inside the provider run between these addresses.
+- No route of 240.0.0.0/4 goes into BGP. Over IPv4, the other providers learn only the networks of the customers, 203.0.113.0/24 of `cnet-dmz` and 198.51.100.0/24 of the Compose project, and the link from `hostborder` to `t1bedge` in the block of Tier-1 network B. IPv6 of the provider is as in the other systems.
+- No router outside the provider has a route to 240.0.0.0/4. The router `internet` has a blackhole route for it, so a packet to it from another network ends there and does not leave by the exit. From the homes, the routers of the provider do not answer at their addresses in 240.0.0.0/16. The networks of the customers answer as before.
+- A trace from a home to `cnet-dmz` shows `hostborder` with its address on the link to `t1bedge`, then `hostcore1` or `hostcore2`, then `servergw`, both with addresses of 240.0.1.0/24. A router sends its ICMP errors from the address of its link toward the sender. The reverse lookup of these addresses gives the names of the routers.
+- The routers of the provider are set up as all other routers: Containernet gives them their addresses, and their `frr.conf` has no special command. FRR 10.4 and later take an address of 240.0.0.0/4 as any other address. FRR before 10.4 needs the command `allow-reserved-ranges` for it, so the lab does not run on an older FRR.
 
 ## The home behind the CG-NAT
 
@@ -426,7 +438,8 @@ sudo env PATH="$PATH" mn -c
 ## Limits
 
 - The lab uses the blocks of 198.18.0.0/15 in the table of [the networks](#the-networks). Some VPN and proxy tools use 198.18.0.0/15 too. If the network or the DNS server of the host is in a range of the lab, the lab routes these packets inside the lab.
-- The lab also uses 192.168.148.0/24, 192.168.217.0/24, 192.0.2.0/24, 192.52.193.0/24, 203.0.113.0/24, 198.51.100.0/24 and 100.64.0.0/10. The same holds for them. A host behind carrier-grade NAT or with Tailscale has addresses in 100.64.0.0/10. The lab does not reach them.
+- The lab also uses 192.168.148.0/24, 192.168.217.0/24, 192.52.193.0/24, 203.0.113.0/24, 198.51.100.0/24, 100.64.0.0/10 and 240.0.0.0/4. The same holds for them. A host behind carrier-grade NAT or with Tailscale has addresses in 100.64.0.0/10. The lab does not reach them.
+- Windows drops each packet from or to 240.0.0.0/4 in its network stack. A Windows VM in the lab reaches the servers of the hosting provider, but its trace shows `* * *` for the routers of the provider, and it cannot ping them.
 - `web` has a SLAAC address. Docker gives no fixed IPv6 address on a network without IPv6.
 - `cpu=0.25` of `cpulimited` is a quarter of all cores of the host, not of one core.
 - No IPv6 packet leaves the lab. The lab reaches the outside over IPv6 only through NAT64.

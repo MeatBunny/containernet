@@ -17,8 +17,9 @@ import unittest
 from ipaddress import ip_address, ip_network
 
 import pytest
-from mininet.examples.internetinabox import ( APP, CGN, PD, ROUTERS, build,
-                                             compose, hop, image, stop )
+from mininet.examples.internetinabox import ( APP, CGN, CLASSE, PD, ROUTERS,
+                                             build, compose, hop, image,
+                                             segments, stop )
 from mininet.util import numCores, quietRun
 from test_vmnet import DHCP, inVm, sh, vm
 
@@ -173,14 +174,20 @@ def until( check, seconds ):
         time.sleep( 1 )
 
 
-def ping( ns, addr ):
-    "The TTL of the reply to one ping from the stand-in ns, or None"
-    out = subprocess.run( [ 'ip', 'netns', 'exec', ns, 'ping', '-c', '1',
-                            '-W', '2', addr ], stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT,
+def ping( ns, addr, ttl=None ):
+    """The TTL of the reply to one ping from the stand-in ns, or None.
+       With ttl, the ping leaves with this TTL: the address of the router
+       that answers with "Time to live exceeded", or None."""
+    out = subprocess.run( [ 'ip', 'netns', 'exec', ns, 'ping', '-n', '-c',
+                            '1', '-W', '2', addr ] +
+                          ( [ '-t', str( ttl ) ] if ttl else [] ),
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           universal_newlines=True ).stdout
-    m = re.search( r'ttl=(\d+)', out )
-    return int( m.group( 1 ) ) if m else None
+    if ttl:
+        m = re.search( r'From ([\d.]+).* Time to live exceeded', out )
+    else:
+        m = re.search( r'ttl=(\d+)', out )
+    return ( m.group( 1 ) if ttl else int( m.group( 1 ) ) ) if m else None
 
 
 def dns( name, qtype, ns=VMS[ 0 ], server='192.168.148.2' ):
@@ -417,8 +424,8 @@ class testInternetinabox( unittest.TestCase ):
                 ( 'peer.eastcarrier.example', '198.18.96.1',
                   '2001:db8:b964:ff::1', ( '198.18.81.38',
                                            '2001:db8:e102:a::2' ) ),
-                ( 'gw-servers.bigcloud.example', '192.0.2.4',
-                  '2001:db8:9ec3:ff::4', ( '203.0.113.1',
+                ( 'gw-servers.bigcloud.example', '240.0.0.4',
+                  '2001:db8:9ec3:ff::4', ( '203.0.113.1', '240.0.1.13',
                                            '2001:db8:9ec3:1::1' ) ),
                 ( 'ns.bigcloud.example', '203.0.113.2', '2001:db8:9ec3:1::2',
                   ( '192.168.148.2', '2001:db8:4cbd:100::2' ) ),
@@ -454,6 +461,7 @@ class testInternetinabox( unittest.TestCase ):
         # dnsmasq answers each name and reverse lookup of the lab itself,
         # also of an address without a name: it asks unbound for none
         self.assertEqual( dns( '192.52.193.1', 12 ), [ 'NXDOMAIN' ] )
+        self.assertEqual( dns( '240.0.255.1', 12 ), [ 'NXDOMAIN' ] )
         self.assertEqual( dns( '2001:db8:3380:64::1', 12 ), [ 'NXDOMAIN' ] )
         self.assertFalse( counted( net[ 'dhcpdns' ].netCmd(
             'iptables -v -x -n -L OUTPUT' ), ROUTERS[ 'internet' ][ 1 ] ) )
@@ -471,6 +479,7 @@ class testInternetinabox( unittest.TestCase ):
         self.assertTrue( counted( quietRun( ipt + '-v -x -n -L INPUT' ),
                                   '198.18.65.2' ) )
         self.assertIsNone( ping( VMS[ 1 ], home[ 0 ] ) )
+        self.cloud( dmz )
         # A reset that conntrack marks INVALID passes no NAT rule: homegw
         # and internet drop it, so that it does not leave with the address
         # that the NAT hides. The dmz stand-in and the exit of internet
@@ -597,6 +606,76 @@ class testInternetinabox( unittest.TestCase ):
                                     '--status running' ).count( '\n' ), 2 )
         self.tearDown()
         self.assertHost( list( self.before ) )
+
+    def cloud( self, dmz ):
+        """The hosting provider numbers its routers and the links between
+           them from 240.0.0.0/16, and no route of 240.0.0.0/4 leaves it.
+           dmz: the addresses of the dmz stand-in."""
+        net = self.net
+        cloud, classe = ip_network( '240.0.0.0/16' ), ip_network( CLASSE )
+        hosts = [ n for n, ( asn, _, _ ) in ROUTERS.items() if asn == 64498 ]
+        # Each router has its loopback in 240.0.0.0/16. IS-IS has its
+        # neighbors at their link addresses, iBGP runs between loopbacks.
+        with self.subTest( 'IS-IS and iBGP of the hosting provider' ):
+            for name in hosts:
+                node = net[ name ]
+                self.assertIn( 'inet %s/32 ' % ROUTERS[ name ][ 1 ],
+                               node.netCmd( 'ip -4 address show dev lo' ) )
+                peers = json.loads( node.cmd(
+                    "vtysh -c 'show bgp summary json'" ) )[ 'ipv4Unicast' ]
+                self.assertEqual(
+                    { a: p[ 'state' ] for a, p in peers[ 'peers' ].items()
+                      if p[ 'remoteAs' ] == 64498 },
+                    { ROUTERS[ m ][ 1 ]: 'Established' for m in hosts
+                      if m != name } )
+                adj = re.findall( r'IPv4 Address\(es\):\s+([\d.]+)',
+                                  node.cmd( "vtysh -c 'show isis neighbor "
+                                            "detail'" ) )
+                mates = [ s for s in segments( name ).values()
+                          if s[ 2 ] in hosts ]
+                self.assertEqual( len( adj ), len( mates ), adj )
+                self.assertTrue( all( ip_address( a ) in cloud for a in adj ),
+                                 adj )
+        # No other router has a route into 240.0.0.0/4 but the discard
+        # route of internet, and no BGP table holds a prefix of it
+        with self.subTest( 'no route of 240.0.0.0/4 leaves the provider' ):
+            for name, ( asn, _, _ ) in ROUTERS.items():
+                if asn != 64498:
+                    self.assertEqual( re.sub( r'(?m)^blackhole .*\n?', '',
+                                              net[ name ].netCmd(
+                        'ip -4 route show root %s' % classe ) ), '' )
+                if asn:
+                    table = json.loads( net[ name ].cmd(
+                        "vtysh -c 'show bgp ipv4 unicast json'" ) )
+                    self.assertEqual( [ p for p in table[ 'routes' ]
+                                        if ip_network( p ).subnet_of(
+                                            classe ) ], [], name )
+            self.assertRegex( net[ 'internet' ].netCmd(
+                'ip -4 route show %s' % classe ), '^blackhole ' )
+        # A trace from the home to the server network: the border router
+        # answers from its link to Tier-1 network B, the routers behind
+        # it from 240.0.0.0/16, the 16th router is servergw
+        with self.subTest( 'trace from the home through the provider' ):
+            border = hop( 't1bedge', 'hostborder', 4 )
+            self.assertEqual( until( lambda: ping( VMS[ 0 ], dmz[ 0 ], 14 ),
+                                     10 ), border )
+            for ttl in 15, 16:
+                src = until( lambda: ping( VMS[ 0 ], dmz[ 0 ], ttl ), 10 )
+                self.assertTrue( src and ip_address( src ) in cloud, src )
+        # The routers of the provider do not answer the homes at their
+        # addresses, and a packet to 240.0.0.0/4 from each network of the
+        # lab ends in the lab: the exit of internet counts none
+        inet = net[ 'internet' ]
+        inet.netCmd( 'iptables -A FORWARD -o internet-eth2 -d %s' % classe )
+        with self.subTest( '240.0.0.0/4 ends in the lab' ):
+            for ns in VMS[ 0 ], VMS[ 2 ]:
+                for name in 'hostborder', 'servergw':
+                    self.assertIsNone( ping( ns, ROUTERS[ name ][ 1 ] ) )
+            for ns in VMS:
+                self.assertIsNone( ping( ns, '240.1.2.3' ) )
+            time.sleep( 2 )
+            self.assertFalse( counted( inet.netCmd(
+                'iptables -v -x -n -L FORWARD' ), str( classe ) ) )
 
     def cgnHome( self, home, dmz, cgn ):
         """The home behind the CG-NAT, with the IPv4 and IPv6 addresses of

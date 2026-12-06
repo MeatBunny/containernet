@@ -9,8 +9,9 @@ the NAT of a home gateway), cnet-cgn (192.168.217.0/24 behind the NAT of
 a home gateway and the carrier-grade NAT of its provider) and cnet-dmz
 (203.0.113.0/24). VMs can attach to all three. 36 FRR routers in five
 autonomous systems connect them, with eBGP between the systems and IS-IS
-and iBGP inside them. The carriers have addresses from 198.18.0.0/15,
-the hosting provider from 192.0.2.0/24. The Compose project of
+and iBGP inside them. The carriers have addresses from 198.18.0.0/15.
+The hosting provider numbers its own routers from 240.0.0.0/16, a range
+that never leaves it, as a large cloud does. The Compose project of
 compose_network/ joins the lab on 198.51.100.0/24. Each network also has
 IPv6 from 2001:db8::/32. The home behind the carrier-grade NAT gets its
 IPv6 prefix by DHCPv6 prefix delegation. The router internet holds the
@@ -67,7 +68,8 @@ LIBVIRT = ( ( 'cnet-home', 'cnet-home0', 's1' ),
 APP, APPSWITCH = 'internetinabox_default', 's5'
 
 # The routers: AS number, IPv4 and IPv6 loopback. Each system has its
-# own block of 198.18.0.0/15 or 192.0.2.0/24, and of 2001:db8::/32. The
+# own block of 198.18.0.0/15, and of 2001:db8::/32. The hosting provider
+# numbers its routers and the links between them from 240.0.0.0/16. The
 # home gateways run only static routes, as a home router does.
 ROUTERS = {
     'homegw': ( None, None, None ),
@@ -98,11 +100,11 @@ ROUTERS = {
     't1bcore4': ( 64499, '198.18.96.7', '2001:db8:b964:ff::7' ),
     't1brr1': ( 64499, '198.18.96.8', '2001:db8:b964:ff::8' ),
     't1brr2': ( 64499, '198.18.96.9', '2001:db8:b964:ff::9' ),
-    'hostborder': ( 64498, '192.0.2.1', '2001:db8:9ec3:ff::1' ),
-    'hostcore1': ( 64498, '192.0.2.2', '2001:db8:9ec3:ff::2' ),
-    'hostcore2': ( 64498, '192.0.2.3', '2001:db8:9ec3:ff::3' ),
-    'servergw': ( 64498, '192.0.2.4', '2001:db8:9ec3:ff::4' ),
-    'appgw': ( 64498, '192.0.2.5', '2001:db8:9ec3:ff::5' ),
+    'hostborder': ( 64498, '240.0.0.1', '2001:db8:9ec3:ff::1' ),
+    'hostcore1': ( 64498, '240.0.0.2', '2001:db8:9ec3:ff::2' ),
+    'hostcore2': ( 64498, '240.0.0.3', '2001:db8:9ec3:ff::3' ),
+    'servergw': ( 64498, '240.0.0.4', '2001:db8:9ec3:ff::4' ),
+    'appgw': ( 64498, '240.0.0.5', '2001:db8:9ec3:ff::5' ),
     'internet': ( 64500, '198.18.128.1', '2001:db8:3380:ff::1' ),
     'ineta': ( 64500, '198.18.128.2', '2001:db8:3380:ff::2' ),
     'inetb': ( 64500, '198.18.128.3', '2001:db8:3380:ff::3' ),
@@ -172,14 +174,14 @@ LINKS = (
     ( 't1brr2', 't1bcore3', '198.18.97.56/30', '2001:db8:b964:f::/64' ),
     ( 't1brr2', 't1bcore4', '198.18.97.60/30', '2001:db8:b964:10::/64' ),
     # AS 64498, the hosting provider
-    ( 'hostborder', 'hostcore1', '192.0.2.64/30', '2001:db8:9ec3:3::/64' ),
-    ( 'hostborder', 'hostcore2', '192.0.2.68/30', '2001:db8:9ec3:4::/64' ),
-    ( 'hostcore1', 'hostcore2', '192.0.2.72/30', '2001:db8:9ec3:5::/64' ),
-    ( 'servergw', 'hostcore1', '192.0.2.76/30', '2001:db8:9ec3:6::/64' ),
-    ( 'servergw', 'hostcore2', '192.0.2.80/30', '2001:db8:9ec3:7::/64' ),
+    ( 'hostborder', 'hostcore1', '240.0.1.0/30', '2001:db8:9ec3:3::/64' ),
+    ( 'hostborder', 'hostcore2', '240.0.1.4/30', '2001:db8:9ec3:4::/64' ),
+    ( 'hostcore1', 'hostcore2', '240.0.1.8/30', '2001:db8:9ec3:5::/64' ),
+    ( 'servergw', 'hostcore1', '240.0.1.12/30', '2001:db8:9ec3:6::/64' ),
+    ( 'servergw', 'hostcore2', '240.0.1.16/30', '2001:db8:9ec3:7::/64' ),
     ( 'servergw', 's4', '203.0.113.1/24', '2001:db8:9ec3:1::1/64' ),
-    ( 'appgw', 'hostcore1', '192.0.2.84/30', '2001:db8:9ec3:8::/64' ),
-    ( 'appgw', 'hostcore2', '192.0.2.88/30', '2001:db8:9ec3:9::/64' ),
+    ( 'appgw', 'hostcore1', '240.0.1.20/30', '2001:db8:9ec3:8::/64' ),
+    ( 'appgw', 'hostcore2', '240.0.1.24/30', '2001:db8:9ec3:9::/64' ),
     ( 'appgw', 's5', '198.51.100.1/24', '2001:db8:9ec3:2::1/64' ),
     # AS 64500, all other networks, with the exit
     ( 'ineta', 'internet', '198.18.129.0/30', '2001:db8:3380:1::/64' ),
@@ -219,6 +221,12 @@ ROUTES = (
 # whose routes stay inside AS 64496, and the public pool, the whole block
 # of RFC 7450
 CGN = ( '100.64.0.0/10', '192.52.193.0/24' )
+
+# The old class E range 240.0.0.0/4. The hosting provider numbers its
+# routers from it, as a large cloud does, because it never appears on the
+# internet. No route of it leaves the provider, and the router internet
+# discards each packet to it, so it ends in the lab.
+CLASSE = '240.0.0.0/4'
 
 # NAT64 in the router internet: the address of tayga, its IPv4 pool and
 # the IPv6 prefix of the IPv4 internet
@@ -286,8 +294,8 @@ NAMES = {
 # The address ranges of the lab. dnsmasq answers their reverse lookups
 # itself and passes none on.
 RANGES = ( '192.168.148.0/24', '192.168.217.0/24', '198.18.0.0/15',
-           '192.0.2.0/24', '198.51.100.0/24', '203.0.113.0/24', CGN[ 0 ],
-           CGN[ 1 ], '2001:db8::/32' )
+           '198.51.100.0/24', '203.0.113.0/24', CGN[ 0 ], CGN[ 1 ], CLASSE,
+           '2001:db8::/32' )
 
 # Ctrl-C, and the signals that main() turns into an exit
 SIGNALS = { signal.SIGINT, signal.SIGTERM, signal.SIGHUP }
@@ -354,6 +362,8 @@ def frrConf( name ):
         # or at the exit, not outside the lab. The routes of the WAN link
         # are longer. BGP leaves this route out with the others below.
         out.append( 'ip route %s blackhole' % CGN[ 0 ] )
+    if name == 'internet':
+        out.append( 'ip route %s blackhole' % CLASSE )
     for i, ( v4, v6, peer ) in enumerate( segments( name ).values() ):
         out.append( 'interface %s-eth%d' % ( name, i ) )
         if peer in mates:
@@ -396,9 +406,11 @@ def frrConf( name ):
                     name in rrs and m not in rrs ) for m in mates
                   if not rrs or rrs.intersection( ( name, m ) )
                   for v in ( 1, 2 ) ]
-    # No route of the shared address space leaves the system (RFC 6598)
-    nets = [ n for n in nets if ip_network( n ).version == 6 or
-             not ip_network( n ).subnet_of( ip_network( CGN[ 0 ] ) ) ]
+    # No route of the shared address space leaves the system (RFC 6598),
+    # no route of the class E range leaves the hosting provider
+    nets = [ n for n in nets if ip_network( n ).version == 6 or not any(
+        ip_network( n ).subnet_of( ip_network( r ) )
+        for r in ( CGN[ 0 ], CLASSE ) ) ]
     out += [ 'router bgp %d' % asn, ' bgp router-id ' + lo4,
              ' no bgp ebgp-requires-policy', ' no bgp default ipv4-unicast',
              ' timers bgp 3 9' ]
