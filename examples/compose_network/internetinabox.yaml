@@ -1,7 +1,7 @@
 # The override file of examples/internetinabox.py for the unchanged
 # compose.yaml. The network has no IPv6 on purpose: for a network with
 # IPv6, Docker turns on IPv6 forwarding for the whole machine. The router
-# servergw of the lab is the gateway at 198.51.100.1, the bridge gets no
+# appgw of the lab is the gateway at 198.51.100.1, the bridge gets no
 # IPv4 address. Its router advertisements give the services their IPv6
 # addresses, so Docker must leave IPv6 on in the services. The services
 # ask the DNS server of the lab.
