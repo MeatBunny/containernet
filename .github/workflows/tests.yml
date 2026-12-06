@@ -74,3 +74,19 @@ jobs:
         run: |
           source venv/bin/activate
           make testall SUITE=checks PYTEST_ARGS="-m 'not slow' -k 'not 16-nat-rules and not 40-install-result'"
+
+      # Trial only: the test of internetinabox.py with its slow test
+      - name: Internet in a box
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          source venv/bin/activate
+          echo "MEM before $(free -m | sed -n 2p)"
+          ( while sleep 15; do
+              echo "MEM $(date +%T) $(free -m | sed -n 2p)"
+              docker stats --no-stream --format '{{.Name}} {{.MemUsage}} {{.CPUPerc}} {{.PIDs}}' | grep '^mn\.' | sed "s/^/STATS $(date +%T) /"
+            done ) &
+          rc=0
+          make testall SUITE=examples TESTS=examples/test/test_internetinabox.py PYTEST_ARGS="-s --durations=0" || rc=$?
+          echo "MEM after $(free -m | sed -n 2p)"
+          docker image ls containernet_example
+          exit $rc
