@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 
 """
-Test for internetinabox.py: two Linux bridges stand in for the libvirt
+Test for internetinabox.py: three Linux bridges stand in for the libvirt
 networks, network namespaces for the VMs on them. The IPv6 settings of
 the host must be the same before, during and after the lab.
 """
@@ -17,14 +17,14 @@ import unittest
 from ipaddress import ip_address, ip_network
 
 import pytest
-from mininet.examples.internetinabox import ( APP, ROUTERS, build, compose,
-                                             image, stop )
+from mininet.examples.internetinabox import ( APP, CGN, PD, ROUTERS, build,
+                                             compose, image, stop )
 from mininet.util import numCores, quietRun
 from test_vmnet import DHCP, inVm, sh, vm
 
 SRC = os.path.join( os.path.dirname( os.path.abspath( __file__ ) ), '..' )
-HOME, DMZ = 'cnsh-home0', 'cnsh-dmz0'
-VMS = ( 'cnsha', 'cnshb' )  # the VM stand-ins on HOME and on DMZ
+BRIDGES = ( 'cnsh-home0', 'cnsh-dmz0', 'cnsh-cgn0' )  # as LIBVIRT
+VMS = ( 'cnsha', 'cnshb', 'cnshc' )  # the VM stand-ins on BRIDGES
 WEB = ( '198.51.100.10', '2001:db8:9ec3:2:42:c6ff:fe33:640a' )
 NAT64 = ip_network( '2001:db8:3380:64::/96' )
 
@@ -50,6 +50,21 @@ for _ in range( struct.unpack( '>H', d[ 6:8 ] )[ 0 ] ):
         print( socket.inet_ntop( socket.AF_INET6 if t == 28 else
                                  socket.AF_INET, d[ i + 10:i + 10 + l ] ) )
     i += 10 + l
+'''
+
+# A TCP connection to port 80 of the IPv6 address argv[1]. Prints
+# timeout, or the error of the connection.
+CONNECT = r'''
+import socket, sys
+s = socket.socket( socket.AF_INET6 )
+s.settimeout( 5 )
+try:
+    s.connect( ( sys.argv[ 1 ], 80 ) )
+    print( 'open' )
+except socket.timeout:
+    print( 'timeout' )
+except OSError as e:
+    print( e.strerror )
 '''
 
 
@@ -95,6 +110,18 @@ def addrs6( out, prefix ):
     return [ a for a in re.findall( r'inet6 ([0-9a-f:]+)/64 scope global',
                                     out )
              if ip_address( a ) in ip_network( prefix ) ]
+
+
+def inWeb( cmd ):
+    "Run cmd of this machine in the network namespace of the service web"
+    pid = quietRun( 'docker inspect -f {{.State.Pid}} internetinabox-web-1' )
+    return quietRun( 'nsenter -t %s -n %s' % ( pid.strip(), cmd ) )
+
+
+def counted( out, source ):
+    "Has the rule for source in iptables -v -x -n -L output out a packet?"
+    return re.search( r'(?m)^\s*[1-9]\d*\s+\d+\s.*%s(/\d+)?\s'
+                      % re.escape( source ), out )
 
 
 def podman():
@@ -155,7 +182,7 @@ class testInternetinabox( unittest.TestCase ):
         # route: build before the snapshot
         image( SRC )
         self.before = hostState()
-        for br in HOME, DMZ:
+        for br in BRIDGES:
             # A libvirt network without an address: a bridge with these
             # sysctls and firewall rules. A rule goes only into a filter
             # table that exists: a new table would stay after the test.
@@ -168,7 +195,7 @@ class testInternetinabox( unittest.TestCase ):
                 if '*filter' in self.before[ ipt + '-save' ]:
                     sh( '%s -I FORWARD -i %s -o %s -j ACCEPT'
                         % ( ipt, br, br ) )
-        for name, br in zip( VMS, ( HOME, DMZ ) ):
+        for name, br in zip( VMS, BRIDGES ):
             vm( name )
             sh( 'ip link set %s master %s' % ( name, br ) )
         compose( 'up', '-d', src=SRC )
@@ -183,7 +210,7 @@ class testInternetinabox( unittest.TestCase ):
         for name in VMS:
             subprocess.call( 'ip netns del %s; ip link del %s' % ( name, name ),
                              shell=True, stderr=subprocess.DEVNULL )
-        for br in HOME, DMZ:
+        for br in BRIDGES:
             for ipt in 'iptables', 'ip6tables':
                 rule = 'FORWARD -i %s -o %s -j ACCEPT' % ( br, br )
                 if '-A ' + rule in quietRun( ipt + '-save', shell=True ):
@@ -201,7 +228,7 @@ class testInternetinabox( unittest.TestCase ):
         "Start the lab, wait for BGP and IS-IS, return the stand-in addresses"
         self.standIns()
         start = time.time()
-        net = self.net = build( HOME, DMZ, APP, src=SRC )
+        net = self.net = build( BRIDGES, APP, src=SRC )
         print( 'build(): %.0f s' % ( time.time() - start ) )
         start = time.time()
 
@@ -221,7 +248,7 @@ class testInternetinabox( unittest.TestCase ):
                     "vtysh -c 'show isis neighbor'" ) ) )
             return ( up, adj )
 
-        result = until( lambda: routing() == ( 228, 88 ), 120 )
+        result = until( lambda: routing() == ( 244, 94 ), 120 )
         print( 'BGP sessions and IS-IS adjacencies: %s after %.0f s'
                % ( routing(), time.time() - start ) )
         self.assertTrue( result )
@@ -238,7 +265,9 @@ class testInternetinabox( unittest.TestCase ):
         for ns, sub, prefix in ( ( VMS[ 0 ], '192.168.148.0/24',
                                    '2001:db8:4cbd:1::/64' ),
                                  ( VMS[ 1 ], '203.0.113.0/24',
-                                   '2001:db8:9ec3:1::/64' ) ):
+                                   '2001:db8:9ec3:1::/64' ),
+                                 ( VMS[ 2 ], '192.168.217.0/24',
+                                   '2001:db8:4cbd:100::/64' ) ):
             sub = ip_network( sub )
             ip, router, server = inVm( ns, sys.executable, '-c', DHCP,
                                        ns + 'p' ).split()
@@ -264,10 +293,10 @@ class testInternetinabox( unittest.TestCase ):
                            'this machine is Podman' )
         found = self.lab()
         net = self.net
-        home, dmz = found[ VMS[ 0 ] ], found[ VMS[ 1 ] ]
-        # 33 routers in five autonomous systems. lab() counted their BGP
+        home, dmz, cgn = ( found[ ns ] for ns in VMS )
+        # 36 routers in five autonomous systems. lab() counted their BGP
         # sessions and IS-IS adjacencies.
-        self.assertEqual( len( ROUTERS ), 33 )
+        self.assertEqual( len( ROUTERS ), 36 )
         self.assertEqual( len( { a for a, _, _ in ROUTERS.values() if a } ),
                           5 )
         # DNS of the lab
@@ -288,8 +317,8 @@ class testInternetinabox( unittest.TestCase ):
                               48 )
             self.assertEqual( until( lambda: ping( VMS[ 1 ], home[ 1 ] ),
                                      10 ), 48 )
-        self.assertRegex( quietRun( ipt + '-v -x -n -L INPUT' ),
-                          r'(?m)^\s*[1-9]\d*\s+\d+\s.*198\.18\.65\.2 ' )
+        self.assertTrue( counted( quietRun( ipt + '-v -x -n -L INPUT' ),
+                                  '198.18.65.2' ) )
         self.assertIsNone( ping( VMS[ 1 ], home[ 0 ] ) )
         # The Compose network: IPv4 only for Docker, IPv6 from appgw
         self.assertEqual( quietRun( 'docker network inspect -f '
@@ -331,6 +360,7 @@ class testInternetinabox( unittest.TestCase ):
         self.assertEqual( until( web, 15 ), [ WEB[ 1 ] ] )
         print( 'web after restart: route and address after %.0f s'
                % ( time.time() - start ) )
+        self.cgnHome( home, cgn )
         # TFTP from the lab to the service
         for url in ( 'tftp://%s/marker' % WEB[ 0 ],
                      'tftp://[%s]/marker' % WEB[ 1 ] ):
@@ -389,12 +419,70 @@ class testInternetinabox( unittest.TestCase ):
         print( 'stop(): %.0f s' % ( time.time() - start ) )
         self.assertNotIn( 'mininet-nat:uplinknat', quietRun( 'iptables-save' ) )
         self.assertNotIn( 'cnxv', quietRun( 'ip -o link' ) )
-        for br in HOME, DMZ:
+        for br in BRIDGES:
             self.assertTrue( os.path.exists( '/sys/class/net/%s/bridge' % br ) )
         self.assertEqual( quietRun( 'docker compose -p internetinabox ps -q '
                                     '--status running' ).count( '\n' ), 2 )
         self.tearDown()
         self.assertHost( list( self.before ) )
+
+    def cgnHome( self, home, cgn ):
+        """The home behind the CG-NAT, with the IPv4 and IPv6 addresses of
+           its stand-in cgn: two NAT steps for IPv4, for IPv6 a prefix by
+           DHCPv6 and a firewall. home: the addresses of the home stand-in
+           without a firewall."""
+        net = self.net
+        # The shared address space is only on the link from cgnhomegw to
+        # its provider, and no route to it leaves AS 64496 (RFC 6598)
+        shared = ip_network( CGN[ 0 ] )
+        found = set()
+        for name in list( ROUTERS ) + [ 'dhcpdns', 'cpulimited', 'notools' ]:
+            found |= { ( name, a ) for a in re.findall(
+                r'inet ([\d.]+)/', net[ name ].netCmd( 'ip -4 -o address' ) )
+                if ip_address( a ) in shared }
+            if ROUTERS.get( name, ( None, ) )[ 0 ] not in ( None, 64496 ):
+                self.assertEqual( net[ name ].netCmd(
+                    'ip -4 route show root %s' % shared ), '' )
+        self.assertEqual( found, { ( 'accedge2', '100.72.13.217' ),
+                                   ( 'cgnhomegw', '100.72.13.218' ) } )
+        # The prefix comes by DHCPv6: dhcpcd put its first /64 on the home
+        # network, with the lifetime of the lease
+        lan = net[ 'cgnhomegw' ].netCmd(
+            'ip -6 address show dev cgnhomegw-eth0 scope global' )
+        self.assertIn( 'inet6 %s1/64' % ip_network( PD )[ 0 ], lan,
+                       net[ 'accedge2' ].cmd( 'cat /var/log/kea-dhcp6.log' ) +
+                       net[ 'cgnhomegw' ].cmd( 'cat /var/log/dhcpcd.log' ) )
+        self.assertNotIn( 'valid_lft forever', lan )
+        # web sees the stand-in at an address of the pool over IPv4, after
+        # the NAT of cgnhomegw and of acccgn, and at its own address over
+        # IPv6. 17 routers from web to the stand-in.
+        inWeb( 'iptables -A INPUT -s %s -p icmp --icmp-type echo-request'
+               % CGN[ 1 ] )
+        inWeb( 'ip6tables -A INPUT -s %s -p ipv6-icmp --icmpv6-type '
+               'echo-request' % cgn[ 1 ] )
+        for v in 0, 1:
+            self.assertEqual( until( lambda: ping( VMS[ 2 ], WEB[ v ] ), 10 ),
+                              47 )
+        self.assertTrue( counted( inWeb( 'iptables -v -x -n -L INPUT' ),
+                                  CGN[ 1 ] ) )
+        self.assertTrue( counted( inWeb( 'ip6tables -v -x -n -L INPUT' ),
+                                  cgn[ 1 ] ) )
+        for name, target in ( ( 'cgnhomegw', 'MASQUERADE' ),
+                              ( 'acccgn', 'SNAT' ) ):
+            self.assertRegex( net[ name ].netCmd(
+                'iptables -t nat -v -x -n -L POSTROUTING' ),
+                r'(?m)^\s*[1-9]\d*\s+\d+\s+%s ' % target )
+        # From the outside, an echo request reaches the stand-in, a TCP
+        # connection does not: cgnhomegw drops it. The home without the
+        # firewall answers with a reset.
+        self.assertTrue( until( lambda: ping( VMS[ 1 ], cgn[ 1 ] ), 10 ) )
+        for addr, result in ( ( home[ 1 ], 'Connection refused' ),
+                              ( cgn[ 1 ], 'timeout' ) ):
+            self.assertEqual( inVm( VMS[ 1 ], sys.executable, '-c', CONNECT,
+                                    addr ).strip(), result )
+        self.assertRegex( net[ 'cgnhomegw' ].netCmd(
+            'ip6tables -v -x -n -L FORWARD' ),
+            r'(?m)^\s*[1-9]\d*\s+\d+\s+DROP ' )
 
     def exit( self, gw ):
         "The lab reaches the gateway gw of this machine through the exit"

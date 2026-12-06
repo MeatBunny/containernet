@@ -328,7 +328,7 @@ A Docker Compose project can join a lab without changes to its own files. A smal
 
 ### A fake internet in a box
 
-`examples/internetinabox.py` shows most of the new features in one lab. It emulates a small internet with 33 routers that run FRR (a routing program). 32 of these routers form five autonomous systems, the networks of separate providers that exchange routes with BGP. The other one is a home router with only static routes. The routers connect two libvirt networks and a Compose project, with IPv4 and IPv6. The exit to the real internet carries IPv4 only. NAT64 translates the IPv6 packets of the lab into IPv4 packets, so the lab can reach the outside over IPv6 too. The example needs libvirt and Docker Compose. [doc/internetinabox.md](doc/internetinabox.md) is the guide.
+`examples/internetinabox.py` shows most of the new features in one lab. It emulates a small internet with 36 routers that run FRR (a routing program). 34 of these routers form five autonomous systems, the networks of separate providers that exchange routes with BGP. The other two are home routers with only static routes. One home is behind the carrier-grade NAT of its provider and gets its IPv6 prefix by DHCPv6 prefix delegation. The routers connect three libvirt networks and a Compose project, with IPv4 and IPv6. The exit to the real internet carries IPv4 only. NAT64 translates the IPv6 packets of the lab into IPv4 packets, so the lab can reach the outside over IPv6 too. The example needs libvirt and Docker Compose. [doc/internetinabox.md](doc/internetinabox.md) is the guide.
 
 ```bash
 sudo venv/bin/python3 examples/internetinabox.py

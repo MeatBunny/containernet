@@ -1,10 +1,13 @@
-# The router image of examples/internetinabox.py: FRR, and tayga and
-# unbound for NAT64 and DNS64. The example builds it at its first start.
+# The router image of examples/internetinabox.py: FRR, tayga and unbound
+# for NAT64 and DNS64, Kea and dhcpcd for DHCPv6 prefix delegation. The
+# example builds it at its first start.
 FROM debian:13
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    dhcpcd-base \
     frr \
     iputils-ping \
+    kea-dhcp6-server \
     tayga \
     unbound \
     && rm -rf /var/lib/apt/lists/*
