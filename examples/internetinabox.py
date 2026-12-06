@@ -15,7 +15,9 @@ compose_network/ joins the lab on 198.51.100.0/24. Each network also has
 IPv6 from 2001:db8::/32. The home behind the carrier-grade NAT gets its
 IPv6 prefix by DHCPv6 prefix delegation. The router internet holds the
 exit to the real internet, IPv4 only and behind two NAT steps. NAT64 and
-DNS64 inside the lab give the IPv6 of the lab the outside.
+DNS64 inside the lab give the IPv6 of the lab the outside. Each
+organisation of the lab has a DNS domain of its own under example, the
+table NAMES holds the name of each node.
 
 The example needs libvirt (virsh) and Docker Compose. It builds the
 router image containernet_example:frr2 at its first start.
@@ -223,6 +225,67 @@ NAT64 = ( '198.18.130.1', '198.18.130.0/24', '2001:db8:3380:64::/96' )
 # The Compose service web: its fixed IPv4 address from the override file,
 # and the IPv6 address that SLAAC makes from its fixed MAC address
 WEB = ( '198.51.100.10', '2001:db8:9ec3:2:42:c6ff:fe33:640a' )
+
+# The DNS names. Each organisation has a domain of its own under example.
+# The nodes keep their short names, only DNS uses these. nat64 is tayga
+# in the router internet, web the Compose service, and webhost the name
+# that the hosting provider gives each address of web.
+NAMES = {
+    # AS 64496, the access provider, with its customers
+    'homegw': 'home1.cust.homeisp.example',
+    'cgnhomegw': 'home2.cust.homeisp.example',
+    'accedge': 'edge1.homeisp.example',
+    'accedge2': 'edge2.homeisp.example',
+    'acccgn': 'cgnat.homeisp.example',
+    'accagg1': 'agg1.homeisp.example',
+    'accagg2': 'agg2.homeisp.example',
+    'acccore1': 'core1.homeisp.example',
+    'acccore2': 'core2.homeisp.example',
+    'accborder': 'border.homeisp.example',
+    'cpulimited': 'demo-cpu.homeisp.example',
+    # AS 64497, Tier-1 network A
+    't1aedge': 'edge1.westcarrier.example',
+    't1apeer': 'peer.westcarrier.example',
+    't1aedge2': 'edge2.westcarrier.example',
+    't1acore1': 'core1.westcarrier.example',
+    't1acore2': 'core2.westcarrier.example',
+    't1acore3': 'core3.westcarrier.example',
+    't1acore4': 'core4.westcarrier.example',
+    't1arr1': 'rr1.westcarrier.example',
+    't1arr2': 'rr2.westcarrier.example',
+    'notools': 'demo-notools.westcarrier.example',
+    # AS 64499, Tier-1 network B
+    't1bpeer': 'peer.eastcarrier.example',
+    't1bedge': 'edge1.eastcarrier.example',
+    't1bedge2': 'edge2.eastcarrier.example',
+    't1bcore1': 'core1.eastcarrier.example',
+    't1bcore2': 'core2.eastcarrier.example',
+    't1bcore3': 'core3.eastcarrier.example',
+    't1bcore4': 'core4.eastcarrier.example',
+    't1brr1': 'rr1.eastcarrier.example',
+    't1brr2': 'rr2.eastcarrier.example',
+    # AS 64498, the hosting provider, and its customer
+    'hostborder': 'border.bigcloud.example',
+    'hostcore1': 'core1.bigcloud.example',
+    'hostcore2': 'core2.bigcloud.example',
+    'servergw': 'gw-servers.bigcloud.example',
+    'appgw': 'gw-apps.bigcloud.example',
+    'dhcpdns': 'ns.bigcloud.example',
+    'webhost': 'host-%s.bigcloud.example',
+    'web': 'www.smallshop.example',
+    # AS 64500, all other networks, with the exit
+    'ineta': 'west.restofworld.example',
+    'inetb': 'east.restofworld.example',
+    'internet': 'core.restofworld.example',
+    'nat64': 'nat64.restofworld.example',
+    'uplinknat': 'exit.restofworld.example',
+}
+
+# The address ranges of the lab. dnsmasq answers their reverse lookups
+# itself and passes none on.
+RANGES = ( '192.168.148.0/24', '192.168.217.0/24', '198.18.0.0/15',
+           '192.0.2.0/24', '198.51.100.0/24', '203.0.113.0/24', CGN[ 0 ],
+           '2001:db8::/32' )
 
 # Ctrl-C, and the signals that main() turns into an exit
 SIGNALS = { signal.SIGINT, signal.SIGTERM, signal.SIGHUP }
@@ -692,21 +755,61 @@ def delegate( server, client ):
     info( client.cmd( 'dhcpcd -b' ) )
 
 
+def zones( net ):
+    "The reverse zones of the network net, in whole labels"
+    net = ip_network( net )
+    bits = 8 if net.version == 4 else 4
+    size = -( -net.prefixlen // bits ) * bits
+    return [ s.network_address.reverse_pointer.split(
+        '.', ( net.max_prefixlen - size ) // bits )[ -1 ]
+             for s in net.subnets( new_prefix=size ) ]
+
+
+def dnsConf():
+    """The DNS records of the lab for dnsmasq. A router has the name of its
+       loopback, another node the name of its address toward its default
+       route. The reverse lookup of each address of a node gives its name.
+       A shared address of the CG-NAT gets no A record."""
+    out = [ 'local=/%s/' % z for r in RANGES for z in zones( r ) ]
+    tayga = ( NAT64[ 0 ], str( ip_network( NAT64[ 2 ] )[
+        int( ip_address( NAT64[ 0 ] ) ) ] ) )
+    recs = [ ( NAMES[ 'web' ], WEB, () ), ( NAMES[ 'nat64' ], tayga, tayga ) ]
+    recs += [ ( NAMES[ 'webhost' ] % re.sub( '[.:]', '-', a ), [ a ], [ a ] )
+              for a in WEB ]
+    nodes = { n for link in LINKS for n in link[ :2 ] }
+    for name in [ n for n in NAMES if n in nodes ]:
+        asn, lo4, lo6 = ROUTERS.get( name, ( None, None, None ) )
+        mine = [ lo4, lo6 ] if asn else []
+        for v4, v6, _ in segments( name ).values():
+            # Without an address in LINKS: the address of cgnhomegw from
+            # the delegated prefix
+            mine += [ v4.split( '/' )[ 0 ], v6.split( '/' )[ 0 ] if v6 else
+                      str( ip_network( PD )[ 1 ] ) ]
+        if asn:
+            fwd = [ lo4, lo6 ]
+        else:
+            gw = ( [ p for n, pre, p in ROUTES
+                     if n == name and pre == '0.0.0.0/0' ] or
+                   [ list( segments( name ).values() )[ 0 ][ 2 ] ] )[ 0 ]
+            fwd = [ a for a in ( hop( gw, name, 4 ), hop( gw, name, 6 ) )
+                    if ip_address( a ) not in ip_network( CGN[ 0 ] ) ]
+        recs.append( ( NAMES[ name ], fwd, mine ) )
+    for name, fwd, rev in recs:
+        out.append( 'host-record=%s,%s' % ( name, ','.join( fwd ) ) )
+        # A PTR record of ptr-record comes before the one of a host-record
+        out += [ 'ptr-record=%s,%s' % ( ip_address( a ).reverse_pointer,
+                                         name ) for a in rev ]
+    return '\n'.join( out ) + '\n'
+
+
 def dhcpdns( server ):
     """dnsmasq: DHCPv4, router advertisements with the prefix and the DNS
-       server, and DNS for the names <node>.example"""
+       server, and DNS for the names of NAMES"""
+    put( server, '/etc', { 'dnsmasq-lab.conf': dnsConf() } )
     args = [ '--no-resolv', '--server=' + ROUTERS[ 'internet' ][ 1 ],
              '--local=/example/', '--domain=example', '--enable-ra',
              '--dhcp-leasefile=/tmp/leases',
-             '--host-record=web.example,%s,%s' % WEB ]
-    # A router has the name of its loopback, another node the name of its
-    # first address
-    for name in list( ROUTERS ) + [ 'dhcpdns', 'cpulimited', 'notools' ]:
-        asn, lo4, lo6 = ROUTERS.get( name, ( None, None, None ) )
-        if not asn:
-            lo4, lo6, _ = list( segments( name ).values() )[ 0 ]
-        args.append( '--host-record=%s.example,%s' % ( name, ','.join(
-            a.split( '/' )[ 0 ] for a in ( lo4, lo6 ) if a ) ) )
+             '--conf-file=/etc/dnsmasq-lab.conf' ]
     for i, ( switch, ( v4, _, _ ) ) in enumerate(
             segments( server.name ).items() ):
         intf = '%s-eth%d' % ( server.name, i )
