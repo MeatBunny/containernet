@@ -18,7 +18,7 @@ from ipaddress import ip_address, ip_network
 
 import pytest
 from mininet.examples.internetinabox import ( APP, ROUTERS, build, compose,
-                                             image, stop )
+                                             hop, image, stop )
 from mininet.util import numCores, quietRun
 from test_vmnet import DHCP, inVm, sh, vm
 
@@ -50,6 +50,25 @@ for _ in range( struct.unpack( '>H', d[ 6:8 ] )[ 0 ] ):
         print( socket.inet_ntop( socket.AF_INET6 if t == 28 else
                                  socket.AF_INET, d[ i + 10:i + 10 + l ] ) )
     i += 10 + l
+'''
+
+# Three TCP resets to port 80 of the IPv4 address argv[1], for a
+# connection that nobody knows. conntrack marks them INVALID.
+RST = r'''
+import socket, struct, sys
+dst = sys.argv[ 1 ]
+u = socket.socket( socket.AF_INET, socket.SOCK_DGRAM )
+u.connect( ( dst, 80 ) )
+pseudo = ( socket.inet_aton( u.getsockname()[ 0 ] ) + socket.inet_aton( dst ) +
+           struct.pack( '>HH', 6, 20 ) )
+tcp = struct.pack( '>HHIIBBHHH', 40000, 80, 1, 0, 5 << 4, 4, 0, 0, 0 )
+c = sum( struct.unpack( '>16H', pseudo + tcp ) )
+c = ( c & 0xffff ) + ( c >> 16 )
+c = ( c & 0xffff ) + ( c >> 16 )
+tcp = tcp[ :16 ] + struct.pack( '>H', ~c & 0xffff ) + tcp[ 18: ]
+r = socket.socket( socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_TCP )
+for _ in range( 3 ):
+    r.sendto( tcp, ( dst, 0 ) )
 '''
 
 
@@ -286,6 +305,26 @@ class testInternetinabox( unittest.TestCase ):
         self.assertRegex( quietRun( ipt + '-v -x -n -L INPUT' ),
                           r'(?m)^\s*[1-9]\d*\s+\d+\s.*100\.81\.101\.206' )
         self.assertIsNone( ping( VMS[ 1 ], home[ 0 ] ) )
+        # A reset that conntrack marks INVALID passes no NAT rule: homegw
+        # and internet drop it, so that it does not leave with the address
+        # that the NAT hides. The dmz stand-in and the exit of internet
+        # count such packets.
+        inet = net[ 'internet' ]
+        sh( ipt + '-A INPUT -s 192.168.148.0/24' )
+        inet.netCmd( 'iptables -t mangle -A POSTROUTING -o internet-eth2 -p '
+                     'tcp --tcp-flags RST RST' )
+        inVm( VMS[ 0 ], sys.executable, '-c', RST, dmz[ 0 ] )
+        inVm( VMS[ 1 ], sys.executable, '-c', RST,
+              hop( 'internet', 'uplinknat', 4 ) )
+        time.sleep( 2 )
+        with self.subTest( 'INVALID from homegw' ):
+            self.assertNotRegex(
+                quietRun( ipt + '-v -x -n -L INPUT' ),
+                r'(?m)^\s*[1-9]\d*\s+\d+\s.*192\.168\.148\.0/' )
+        with self.subTest( 'INVALID from internet' ):
+            self.assertNotRegex( inet.netCmd(
+                'iptables -t mangle -v -x -n -L POSTROUTING' ),
+                r'(?m)^\s*[1-9]\d*\s+\d+\s.*internet-eth2' )
         # The Compose network: IPv4 only for Docker, IPv6 from servergw
         self.assertEqual( quietRun( 'docker network inspect -f '
                                     '{{.EnableIPv6}} ' + APP ).strip(),
