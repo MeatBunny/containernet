@@ -1,0 +1,79 @@
+name: Trial plain FRR
+
+# TRIAL ONLY: the memory and time of FRR routers in Docker hosts and in
+# plain Mininet hosts, see trial/measure.py
+on:
+  push:
+    branches: ["ci/plain-frr"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show the machine
+        run: |
+          uname -a; cat /etc/os-release; nproc; free -m; df -h /
+          docker version; cat /sys/fs/cgroup/cgroup.controllers
+
+      # As tests.yml, then FRR of the machine for kind C, its service off
+      - name: Install
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ansible git
+          sudo ansible-playbook -i "localhost," -c local ansible/install.yml
+          python3 -m venv venv
+          source venv/bin/activate
+          pip install .
+          sudo apt-get install -y frr
+          sudo systemctl disable --now frr || true
+          systemctl is-active frr || true
+          echo "VERSION machine $(dpkg-query -W frr)"
+
+      # The two images of internetinabox.py, each also unpacked once
+      - name: Images
+        run: |
+          cd examples/example-containers
+          docker build -q -t containernet_example:frr2 -f Dockerfile.frr .
+          docker build -q -t containernet_example:debian13 -f Dockerfile.debian13 .
+          for img in frr2 debian13; do
+            sudo mkdir -p /srv/trial/$img
+            id=$(docker create containernet_example:$img)
+            docker export "$id" | sudo tar -x -C /srv/trial/$img
+            docker rm "$id" > /dev/null
+          done
+          echo "VERSION image $(docker run --rm containernet_example:frr2 dpkg-query -W frr)"
+          sudo du -sh /srv/trial/*
+
+      - name: Measure
+        run: |
+          source venv/bin/activate
+          m() { sudo env PATH="$PATH" python3 trial/measure.py "$@"; }
+          # A warm-up run that counts not: the memory of the machine
+          # settles after the first run. Its end sets the reference.
+          m clean || echo CLEANFAIL
+          m A 30 || echo "RUNFAIL warm-up"
+          sudo rm -f /tmp/trial/results.jsonl /tmp/trial/ref
+          for round in 1 2; do
+            for run in "EA 10" "EA 30" "A 10" "A 30" "EP 10" "EP 30" \
+                       "B 10" "B 30" "C 10" "C 30"; do
+              m clean || echo CLEANFAIL
+              m $run || echo "RUNFAIL $run"
+            done
+          done
+          for prog in none dnsmasq kea dhcpcd unbound tayga; do
+            for mode in A P; do
+              m clean || echo CLEANFAIL
+              m svc $mode $prog || echo "RUNFAIL svc $mode $prog"
+            done
+          done
+          m clean || echo CLEANFAIL
+          m report
