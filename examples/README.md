@@ -44,9 +44,10 @@ hardware interface) to a network after the network is created.
 #### internetinabox.py:
 
 This example starts a fake internet for a lab and shows the new
-features of Containernet. 33 FRR routers connect two libvirt
-networks and a Docker Compose project, with IPv4 and IPv6. It needs
-libvirt. The guide is `doc/internetinabox.md`.
+features of Containernet. 36 FRR routers connect three libvirt
+networks and a Docker Compose project, with IPv4 and IPv6. One home
+network is behind a carrier-grade NAT. It needs libvirt. The guide is
+`doc/internetinabox.md`.
 
 #### intfoptions.py:
 
