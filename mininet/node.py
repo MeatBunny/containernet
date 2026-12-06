@@ -1121,7 +1121,7 @@ class Docker ( Host ):
            args: Popen() args, single list, or string
            kwargs: Popen() keyword args (tty=True allocates a pty)"""
         if not self._is_container_running():
-            error( "ERROR: Can't connect to Container \'%s\'' for docker host \'%s\'!\n" % (self.did, self.name) )
+            error( self._notRunning() )
             return None
         tty = kwargs.pop( 'tty', False )
         mncmd = [ "docker", "exec" ]
@@ -1158,7 +1158,7 @@ class Docker ( Host ):
            network namespace of the container: the image needs no ip,
            tc or ethtool"""
         if not self._is_container_running():
-            error( "ERROR: Can't connect to Container \'%s\'' for docker host \'%s\'!\n" % (self.did, self.name) )
+            error( self._notRunning() )
             return ''
         cmd = ' '.join( str( arg ) for arg in args )
         return quietRun( [ 'nsenter', '-t', str( self.pid ), '-n',
@@ -1167,7 +1167,7 @@ class Docker ( Host ):
     def netPexec( self, cmd, **_kwargs ):
         "pexec() of the command list cmd, as netCmd() runs it"
         if not self._is_container_running():
-            message = "ERROR: Can't connect to Container \'%s\'' for docker host \'%s\'!\n" % (self.did, self.name)
+            message = self._notRunning()
             error( message )
             return '', message, 1
         return errRun( [ 'nsenter', '-t', str( self.pid ), '-n' ] + cmd )
@@ -1193,9 +1193,14 @@ class Docker ( Host ):
                 debug("*** Restarting Shell of docker host \'%s\'!\n" % self.name )
                 self.startShell()
         else:
-            error( "ERROR: Can't connect to Container \'%s\'' for docker host \'%s\'!\n" % (self.did, self.name) )
+            error( self._notRunning() )
             if self.shell:
                 self.cleanup()
+
+    def _notRunning( self ):
+        "The error line for a command on a container that does not run"
+        return "%s: the container %s.%s is not running\n" % (
+            self.name, self.dnameprefix, self.name )
 
     def _is_container_running(self):
         """Verify if container is alive. Take the PID of its main process

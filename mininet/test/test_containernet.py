@@ -2,8 +2,10 @@ import pytest
 import unittest
 import os
 import subprocess
+import tempfile
 import time
 import docker
+from mininet.cli import CLI
 from mininet.net import Containernet
 from mininet.node import Controller
 from mininet.link import TCLink
@@ -276,7 +278,32 @@ class testContainernetContainerCommandExecution( simpleTestTopology ):
             with self.assertLogs('mininet', level='ERROR') as logs:
                 out = run()
             self.assertEqual(out, '')
-            self.assertIn("Can't connect to Container", ''.join(logs.output))
+            self.assertIn('d0: the container mn.d0 is not running', ''.join(logs.output))
+        self.stopNet()
+
+    def testCliStoppedContainer( self ):
+        """
+        d0 stops: a command on d0 in the CLI gives one error line that
+        names d0, and the CLI runs the next command on d1
+        """
+        self.createNet(nswitches=1, nhosts=0, ndockers=2)
+        for d in self.d:
+            self.net.addLink(d, self.s[0])
+        self.startNet()
+        self.getDockerCli().stop(self.d[0].did, timeout=0)
+        # The CLI polls its input while a command runs: a pipe without data
+        r, w = os.pipe()
+        with os.fdopen(r) as stdin, os.fdopen(w, 'w'), \
+                tempfile.NamedTemporaryFile('w') as script:
+            script.write('d0 echo hello\nd1 echo still-here\n')
+            script.flush()
+            with self.assertLogs('mininet', level='INFO') as logs:
+                CLI(self.net, stdin=stdin, script=script.name)
+        errors = [ m for m in logs.output if m.startswith('ERROR') ]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn('d0', errors[0])
+        self.assertIn('not running', errors[0])
+        self.assertIn('still-here', ''.join(logs.output))
         self.stopNet()
 
     def testNetCmdRestartedContainer( self ):
