@@ -29,8 +29,9 @@ WEB = ( '198.51.100.10', '2001:db8:9ec3:2:42:c6ff:fe33:640a' )
 NAT64 = ip_network( '2001:db8:3380:64::/96' )
 POOL = '192.52.193.0/24'  # the public pool of the CG-NAT
 
-# DNS query of the type argv[3] (1 A, 28 AAAA) for argv[2] at the server
-# argv[1]. Prints the address of each answer of that type.
+# DNS query of the type argv[3] (1 A, 28 AAAA, 12 PTR) for argv[2] at the
+# server argv[1]. Prints the address or name of each answer of that type,
+# and NXDOMAIN for an unknown name.
 DNS = r'''
 import socket, struct, sys
 server, name, qtype = sys.argv[ 1 ], sys.argv[ 2 ], int( sys.argv[ 3 ] )
@@ -42,13 +43,28 @@ q = b''.join( bytes( [ len( p ) ] ) + p.encode()
 s.sendto( b'\x12\x34\1\0\0\1\0\0\0\0\0\0' + q + struct.pack( '>HH', qtype, 1 ),
           ( server, 53 ) )
 d = s.recv( 4096 )
+if d[ 3 ] & 15 == 3:
+    print( 'NXDOMAIN' )
+
+def label( i ):
+    out = []
+    while d[ i ]:
+        if d[ i ] >= 192:
+            i = ( d[ i ] & 63 ) << 8 | d[ i + 1 ]
+        else:
+            out.append( d[ i + 1:i + 1 + d[ i ] ].decode() )
+            i += d[ i ] + 1
+    return '.'.join( out )
+
 i = 12 + len( q ) + 4
 for _ in range( struct.unpack( '>H', d[ 6:8 ] )[ 0 ] ):
     while d[ i ] and d[ i ] < 192:
         i += d[ i ] + 1
     i += 2 if d[ i ] else 1
     t, _c, _ttl, l = struct.unpack( '>HHIH', d[ i:i + 10 ] )
-    if t == qtype:
+    if t == qtype == 12:
+        print( label( i + 10 ) )
+    elif t == qtype:
         print( socket.inet_ntop( socket.AF_INET6 if t == 28 else
                                  socket.AF_INET, d[ i + 10:i + 10 + l ] ) )
     i += 10 + l
@@ -168,7 +184,10 @@ def ping( ns, addr ):
 
 
 def dns( name, qtype, ns=VMS[ 0 ], server='192.168.148.2' ):
-    "The answers of the lab DNS server server to the stand-in ns, [] if none"
+    """The answers of the lab DNS server server to the stand-in ns, [] if
+       none. qtype 12 takes an address in place of name."""
+    if qtype == 12:
+        name = ip_address( name ).reverse_pointer
     try:
         return inVm( ns, sys.executable, '-c', DNS, server, name,
                      str( qtype ) ).split()
@@ -378,13 +397,66 @@ class testInternetinabox( unittest.TestCase ):
         self.assertEqual( len( ROUTERS ), 36 )
         self.assertEqual( len( { a for a, _, _ in ROUTERS.values() if a } ),
                           5 )
-        # DNS of the lab
-        for name, qtype, addr in ( ( 'web.example', 1, WEB[ 0 ] ),
-                                   ( 'web.example', 28, WEB[ 1 ] ),
-                                   ( 't1apeer.example', 1,
-                                     '198.18.80.2' ) ):
-            self.assertEqual( until( lambda: dns( name, qtype ), 10 ),
+        net[ 'dhcpdns' ].netCmd( 'iptables -A OUTPUT -d %s -p udp --dport '
+                                 '53' % ROUTERS[ 'internet' ][ 1 ] )
+        # DNS of the lab: a name of each organisation with its IPv4 and
+        # IPv6 address, and the reverse lookup of these addresses and of
+        # link addresses of the node. web has the name of the Compose
+        # project, its addresses the names of the hosting provider. The
+        # old names <node>.example are gone.
+        for name, v4, v6, links in (
+                ( 'edge1.homeisp.example', '198.18.64.1',
+                  '2001:db8:4cbd:ff::1', ( '198.18.65.1',
+                                           '2001:db8:4cbd:3::1' ) ),
+                ( 'home1.cust.homeisp.example', '198.18.65.2',
+                  '2001:db8:4cbd:3::2', ( '192.168.148.1',
+                                          '2001:db8:4cbd:1::1' ) ),
+                ( 'peer.westcarrier.example', '198.18.80.2',
+                  '2001:db8:e102:ff::2', ( '198.18.81.37',
+                                           '2001:db8:e102:a::1' ) ),
+                ( 'peer.eastcarrier.example', '198.18.96.1',
+                  '2001:db8:b964:ff::1', ( '198.18.81.38',
+                                           '2001:db8:e102:a::2' ) ),
+                ( 'gw-servers.bigcloud.example', '192.0.2.4',
+                  '2001:db8:9ec3:ff::4', ( '203.0.113.1',
+                                           '2001:db8:9ec3:1::1' ) ),
+                ( 'ns.bigcloud.example', '203.0.113.2', '2001:db8:9ec3:1::2',
+                  ( '192.168.148.2', '2001:db8:4cbd:100::2' ) ),
+                ( 'core.restofworld.example', '198.18.128.1',
+                  '2001:db8:3380:ff::1', ( '198.18.129.2',
+                                           '2001:db8:3380:1::2' ) ) ):
+            for qtype, addr in ( 1, v4 ), ( 28, v6 ):
+                self.assertEqual( until( lambda: dns( name, qtype ), 10 ),
+                                  [ addr ] )
+            for addr in ( v4, v6 ) + links:
+                self.assertEqual( dns( addr, 12 ), [ name ], addr )
+        for qtype, addr in ( 1, WEB[ 0 ] ), ( 28, WEB[ 1 ] ):
+            self.assertEqual( dns( 'www.smallshop.example', qtype ),
                               [ addr ] )
+        for addr, name in (
+                ( WEB[ 0 ], 'host-198-51-100-10.bigcloud.example' ),
+                ( WEB[ 1 ], 'host-2001-db8-9ec3-2-42-c6ff-fe33-640a'
+                  '.bigcloud.example' ) ):
+            self.assertEqual( dns( addr, 12 ), [ name ] )
+            self.assertEqual( dns( name, 28 if ':' in addr else 1 ),
+                              [ addr ] )
+        # The home gateway behind the CG-NAT: no A record for its shared
+        # address, the reverse lookup of each address gives its name
+        self.assertEqual( dns( 'home2.cust.homeisp.example', 28 ),
+                          [ '2001:db8:4cbd:6::2' ] )
+        self.assertEqual( dns( 'home2.cust.homeisp.example', 1 ), [] )
+        for addr in ( '100.72.13.218', '192.168.217.1', '2001:db8:4cbd:6::2',
+                      '2001:db8:4cbd:100::1' ):
+            self.assertEqual( dns( addr, 12 ),
+                              [ 'home2.cust.homeisp.example' ], addr )
+        for name in 'web.example', 't1apeer.example', 'dhcpdns.example':
+            self.assertEqual( dns( name, 1 ), [ 'NXDOMAIN' ] )
+        # dnsmasq answers each name and reverse lookup of the lab itself,
+        # also of an address without a name: it asks unbound for none
+        self.assertEqual( dns( '192.52.193.1', 12 ), [ 'NXDOMAIN' ] )
+        self.assertEqual( dns( '2001:db8:3380:64::1', 12 ), [ 'NXDOMAIN' ] )
+        self.assertFalse( counted( net[ 'dhcpdns' ].netCmd(
+            'iptables -v -x -n -L OUTPUT' ), ROUTERS[ 'internet' ][ 1 ] ) )
         # 16 routers from home to dmz. The NAT of homegw: the dmz stand-in
         # sees the address of homegw at its provider, and the home network
         # has no route from the outside.
@@ -453,7 +525,8 @@ class testInternetinabox( unittest.TestCase ):
         self.assertRegex( quietRun( ip6t + '-v -x -n -L INPUT' ),
                           r'(?m)^\s*[1-9]\d*\s+\d+\s.*%s' % WEB[ 1 ] )
         self.assertTrue( until( lambda: '198.18.82.10' in service(
-            'web', 'getent ahostsv4 notools.example' ), 10 ) )
+            'web', 'getent ahostsv4 demo-notools.westcarrier.example' ),
+                                10 ) )
         compose( 'restart', 'web', src=SRC )
         start = time.time()
         self.assertEqual( until( web, 15 ), [ WEB[ 1 ] ] )
@@ -478,8 +551,8 @@ class testInternetinabox( unittest.TestCase ):
         else:
             self.exit( gw )
         # DNS64 is not for the names of the lab
-        self.assertEqual( until( lambda: dns( 'web.example', 28 ), 10 ),
-                          [ WEB[ 1 ] ] )
+        self.assertEqual( until( lambda: dns( 'www.smallshop.example', 28 ),
+                                 10 ), [ WEB[ 1 ] ] )
         # The failover: the peering link goes down, the path takes the AS
         # internet, then the link comes back
         for status, hops in ( 'down', 46 ), ( 'up', 48 ):
@@ -570,8 +643,9 @@ class testInternetinabox( unittest.TestCase ):
         with self.subTest( 'router advertisements on the CG-NAT home' ):
             self.assertEqual( ras, { '%s prefix %s/64' % (
                 ll, ip_network( PD )[ 0 ] ), '%s dns %s' % ( ll, dns6 ) } )
-        self.assertEqual( until( lambda: dns( 'web.example', 28, VMS[ 2 ],
-                                              dns6 ), 10 ), [ WEB[ 1 ] ] )
+        self.assertEqual( until( lambda: dns( 'www.smallshop.example', 28,
+                                              VMS[ 2 ], dns6 ), 10 ),
+                          [ WEB[ 1 ] ] )
         # web sees the stand-in at an address of the pool over IPv4, after
         # the NAT of cgnhomegw and of acccgn, and at its own address over
         # IPv6. 17 routers from web to the stand-in.

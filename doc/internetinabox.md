@@ -275,14 +275,45 @@ The stop removes these rules.
 
 ## DNS
 
-The domain of the lab is `example`.
-Each router and the hosts `dhcpdns`, `cpulimited` and `notools` have a name `<node>.example`.
-`web.example` names the Compose service.
-A router of an autonomous system has the name of its loopback.
-Each other node has the name of its first address, for example `homegw.example` is 192.168.148.1.
-`cgnhomegw.example` has only an IPv4 address, because its IPv6 address comes by DHCPv6.
-A VM gets the name of its DHCP host name.
-`dhcpdns` keeps the names of `example` local and asks unbound for each other name.
+`dhcpdns` is the DNS server of the lab.
+Each organisation of the lab has a domain of its own under `example`:
+
+| Organisation | AS | Domain |
+|---|---|---|
+| Access provider of the two homes | 64496 | `homeisp.example` |
+| Tier-1 network A | 64497 | `westcarrier.example` |
+| Tier-1 network B | 64499 | `eastcarrier.example` |
+| Hosting provider | 64498 | `bigcloud.example` |
+| All other networks, with the exit | 64500 | `restofworld.example` |
+| The Compose project, a customer of the hosting provider | | `smallshop.example` |
+
+The names follow these rules:
+
+- The nodes keep their short names in the lab and in the CLI. Only DNS uses the names of the organisations.
+- A name says the role of the node in its organisation, for example `edge1.homeisp.example` for `accedge`, `peer.westcarrier.example` for `t1apeer` and `gw-servers.bigcloud.example` for `servergw`. The table `NAMES` of the script holds the name of each node. A name changes there.
+- The name of a router points to its loopback, IPv4 and IPv6. A node without a loopback has the name of its address toward its default route. For example, `ns.bigcloud.example` is `dhcpdns` with 203.0.113.2.
+- The reverse lookup of each address of a node gives its name, for the loopback and for each link. So a trace shows the names of the routers.
+- The home gateways are customers of the access provider: `home1.cust.homeisp.example` is `homegw`, `home2.cust.homeisp.example` is `cgnhomegw`. The only IPv4 address of `cgnhomegw` toward its provider is a shared address of the CG-NAT, so its name has only its IPv6 address. The reverse lookup of each of its addresses gives its name.
+- `www.smallshop.example` is the Compose service `web`. The reverse lookup of its addresses gives the names that the hosting provider gives them: `host-198-51-100-10.bigcloud.example` and `host-2001-db8-9ec3-2-42-c6ff-fe33-640a.bigcloud.example`. These names point to the addresses too.
+- `nat64.restofworld.example` is the NAT64 translator tayga in `internet`. `cpulimited` and `notools` are `demo-cpu.homeisp.example` and `demo-notools.westcarrier.example`.
+- A VM gets its DHCP host name in the domain `example`.
+
+`dhcpdns` answers the names of `example` and the reverse lookups of the ranges of the lab itself, also for an address without a name.
+These ranges are the ones in [Limits](#limits) and 2001:db8::/32.
+So the reverse lookup of a NAT64 address gets no name.
+`dhcpdns` asks unbound for each other name.
+
+The service `web` asks the DNS server of the lab:
+
+Not tested.
+
+```
+sudo docker exec internetinabox-web-1 getent hosts peer.westcarrier.example
+sudo docker exec internetinabox-web-1 getent hosts 198.18.81.37
+```
+
+The first command shows a loopback address of `t1apeer`.
+The second one shows the name of `t1apeer` for the address of its link to `t1bpeer`.
 
 ## Commands in the CLI
 
