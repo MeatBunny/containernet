@@ -376,8 +376,8 @@ class testInternetinabox( unittest.TestCase ):
                 self.assertTrue( until( lambda: ping( ns, addr ), 10 ) )
         rules = [ l for l in quietRun( 'iptables-save' ).splitlines()
                   if 'mininet-nat:uplinknat' in l ]
-        self.assertEqual( len( rules ), 4 )
-        self.assertEqual( len( set( rules ) ), 4 )
+        self.assertEqual( len( rules ), 5 )
+        self.assertEqual( len( set( rules ) ), 5 )
         start = time.time()
         stop( net )
         self.net = None

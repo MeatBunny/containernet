@@ -109,11 +109,16 @@ class NAT( Node ):
     def rules( self ):
         """Return the NAT rules as ( table, add option, rule ) tuples.
            Each rule has a comment with the node name, so that iptables
-           -C and -D find only the rules of this node."""
+           -C and -D find only the rules of this node. conntrack gives
+           the nat table no packet that it marks INVALID, such as a TCP
+           reset of an unknown connection: the second rule drops it, else
+           it would leave with its address from the subnet."""
         intf, subnet = self.localIntf, self.subnet
         tag = '-m comment --comment mininet-nat:%s' % self.name
         return [ ( 'filter', '-I', 'FORWARD -i %s -d %s %s -j DROP' %
                    ( intf, subnet, tag ) ),
+                 ( 'filter', '-I', 'FORWARD -i %s -s %s -m conntrack '
+                   '--ctstate INVALID %s -j DROP' % ( intf, subnet, tag ) ),
                  ( 'filter', '-A', 'FORWARD -i %s -s %s %s -j ACCEPT' %
                    ( intf, subnet, tag ) ),
                  ( 'filter', '-A', 'FORWARD -o %s -d %s %s -j ACCEPT' %
