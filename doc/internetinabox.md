@@ -113,6 +113,8 @@ It has static default routes to its provider, as a real home router does.
 The whole lab is behind two NAT steps.
 The router `internet` masquerades the lab to the exit link.
 `uplinknat` masquerades the exit link to the addresses of the host.
+The lab routers with NAT, `homegw` and `internet`, drop each packet that their connection tracking marks invalid, for example a reset of a connection that they do not know.
+No NAT rule sees such a packet, so it would leave with the address that the NAT hides.
 
 The exit carries IPv4 only, for two reasons:
 

@@ -464,9 +464,8 @@ def configure( net ):
     # The first NAT step: homegw masquerades the home network to its
     # provider. IPv6 of the home network is routed.
     home4 = segments( 'homegw' )[ 's1' ][ 0 ]
-    net[ 'homegw' ].netCmd(
-        'iptables -t nat -A POSTROUTING -s %s -o homegw-eth1 -j MASQUERADE'
-        % ip_interface( home4 ).network )
+    nat( net[ 'homegw' ], '-s %s -o homegw-eth1'
+         % ip_interface( home4 ).network, 'MASQUERADE' )
     # The exit carries IPv4 only, for two reasons. The lab changes no IPv6
     # setting of this machine: IPv6 to the outside would need IPv6
     # forwarding of the host, and that drops the IPv6 default route that
@@ -476,8 +475,7 @@ def configure( net ):
     # router internet masquerades the lab to the exit link, and uplinknat
     # masquerades the exit link to this machine: two NAT steps.
     inet = net[ 'internet' ]
-    inet.netCmd( 'iptables -t nat -A POSTROUTING -o internet-eth2 '
-                 '-j MASQUERADE' )
+    nat( inet, '-o internet-eth2', 'MASQUERADE' )
     forward = ''.join( '  forward-addr: %s\n' % a for a in resolvers() )
     put( inet, '/etc', {
         'tayga.conf': 'tun-device nat64\nipv4-addr %s\nprefix %s\n'
@@ -505,6 +503,16 @@ def configure( net ):
                       "-e 's/^isisd=no/isisd=yes/' /etc/frr/daemons" )
         info( node.cmd( '/usr/lib/frr/frrinit.sh start' ) )
     dhcpdns( net[ 'dhcpdns' ] )
+
+
+def nat( node, match, target ):
+    """The NAT rule match -j target in node. conntrack gives no NAT rule
+       a packet that it marks INVALID, as a reset of a connection that it
+       does not know. node drops such a packet, else it would leave with
+       the address that the rule hides."""
+    node.netCmd( 'iptables -A FORWARD %s -m conntrack --ctstate INVALID '
+                 '-j DROP && iptables -t nat -A POSTROUTING %s -j %s'
+                 % ( match, match, target ) )
 
 
 def dhcpdns( server ):
