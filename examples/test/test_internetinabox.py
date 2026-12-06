@@ -669,6 +669,7 @@ class testInternetinabox( unittest.TestCase ):
         # DNS64 is not for the names of the lab
         self.assertEqual( until( lambda: dns( 'www.smallshop.example', 28 ),
                                  10 ), [ WEB[ 1 ] ] )
+        self.replug()
         # The failover: the peering link goes down, the path takes the AS
         # internet, then the link comes back
         for status, hops in ( 'down', 46 ), ( 'up', 48 ):
@@ -813,6 +814,23 @@ class testInternetinabox( unittest.TestCase ):
                 print( 'home line %s: %s Mbit/s, limit %d'
                        % ( 'down' if down else 'up', out.strip(), limit ) )
                 self.assertLess( float( out ), limit * 1.1 )
+
+    def replug( self ):
+        """The first home loses its line and gets it back: its bridge
+           leaves the running lab with removeExternal() and comes back
+           with addExternal()"""
+        net = self.net
+        gw = segments( 'homegw' )[ 's1' ][ 0 ].split( '/' )[ 0 ]
+        self.assertTrue( until( lambda: ping( VMS[ 0 ], gw ), 10 ) )
+        net.removeExternal( BRIDGES[ 0 ] )
+        with self.subTest( 'the home without its line' ):
+            self.assertNotIn( BRIDGES[ 0 ], net.externals )
+            self.assertIsNone( ping( VMS[ 0 ], gw ) )
+            self.assertIsNone( ping( VMS[ 0 ], WEB[ 0 ] ) )
+        net.addExternal( BRIDGES[ 0 ], 's1' )
+        with self.subTest( 'the home with its line again' ):
+            self.assertTrue( until( lambda: ping( VMS[ 0 ], gw ), 10 ) )
+            self.assertTrue( until( lambda: ping( VMS[ 0 ], WEB[ 0 ] ), 10 ) )
 
     def cloud( self, dmz ):
         """The hosting provider numbers its routers and the links between

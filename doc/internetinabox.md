@@ -21,7 +21,7 @@ A test ran each block with the mark "tested" in the same form.
 
 These features of Containernet are part of the lab:
 
-- `net.addExternal()` attaches three libvirt bridges and a Docker network to lab switches.
+- `net.addExternal()` attaches three libvirt bridges and a Docker network to lab switches. The commands in [Commands in the CLI](#commands-in-the-cli) detach one with `net.removeExternal()` while the lab runs, and attach it again with `addExternal()`.
 - The Docker network joins the lab after `net.start()`.
 - The Compose project runs unchanged, with the method of [compose-networks.md](compose-networks.md).
 - The routers are plain hosts with their own PID, UTS and IPC namespaces (`privatePids=True`). The 35 routers with FRR run the programs of a Docker image without a container. [The routers](#the-routers) explains it.
@@ -532,6 +532,20 @@ containernet> link t1apeer t1bpeer up
 
 After the link goes down, the best path of 203.0.113.0/24 on `t1aedge` has the AS path 64500 64499 64498.
 The failover took about 1 second in the test, and the return about 4 seconds.
+
+The first home loses its line to the lab and gets it back, while the lab runs:
+
+Not tested.
+
+```
+containernet> py net.removeExternal( 'cnet-home0' )
+containernet> py net.addExternal( 'cnet-home0', 's1' )
+```
+
+`removeExternal()` takes the bridge of `cnet-home` off the lab switch `s1`, and `addExternal()` attaches it again.
+In between, a VM on `cnet-home` reaches nothing of the lab, not even its gateway.
+After the second command, it reaches the lab again with its old address.
+The test does the same with the stand-in of `cnet-home`.
 
 ## Attach a VM
 
