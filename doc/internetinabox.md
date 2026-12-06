@@ -51,7 +51,7 @@ The minimum values have a margin of about two to three times.
 
 Run the example in the `containernet` directory with the venv active:
 
-Tested.
+Not tested.
 
 ```
 sudo env PATH="$PATH" python3 examples/internetinabox.py
@@ -82,7 +82,27 @@ An error during the start also stops all parts.
 | `cnet-home` | 192.168.148.0/24 | 2001:db8:4cbd:1::/64 | libvirt network, bridge `cnet-home0`, behind the NAT of `homegw` |
 | `cnet-dmz` | 203.0.113.0/24 | 2001:db8:9ec3:1::/64 | libvirt network, bridge `cnet-dmz0` |
 | Compose | 198.51.100.0/24 | 2001:db8:9ec3:2::/64 | Docker network `internetinabox_default`, bridge `cnet-inetbox0` |
-| Links and LANs of the routers | /30 and /24 prefixes of 100.64.0.0/10 | /64 prefixes of 2001:db8::/32 | lab links |
+| Loopbacks, links and LANs of the routers | 198.18.0.0/15 and 192.0.2.0/24, see below | /64 prefixes of 2001:db8::/32 | lab links |
+
+Each kind of network has its own look:
+
+- 192.168.x.x inside a home.
+- 198.18.x.x for the carriers of the "real" internet: the access provider, the two Tier-1 networks and AS 64500.
+- The three documentation ranges 192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24 for the hosting provider and its customers.
+
+Each autonomous system has its own block:
+
+| AS | IPv4 | IPv6 |
+|---|---|---|
+| 64496 | 198.18.64.0/20 | 2001:db8:4cbd::/48 |
+| 64497 | 198.18.80.0/20 | 2001:db8:e102::/48 |
+| 64499 | 198.18.96.0/20 | 2001:db8:b964::/48 |
+| 64498 | 192.0.2.0/24 | 2001:db8:9ec3::/48 |
+| 64500 | 198.18.128.0/20 | 2001:db8:3380::/48 |
+
+In each block of 198.18.0.0/15, the first /24 holds the loopbacks and the second /24 the links.
+In 192.0.2.0/24, the loopbacks start at .1 and the links at .64.
+The lab keeps 198.18.0.0/20 and 198.19.0.0/16 free.
 
 The two libvirt networks have no address of the host, no DHCP of libvirt and no NAT of libvirt.
 The lab serves them.
@@ -123,7 +143,7 @@ The exit carries IPv4 only, for two reasons:
 
 NAT64 and DNS64 in the router `internet` give the IPv6 of the lab the outside.
 The DNS server unbound gives each outside name an IPv6 address in 2001:db8:3380:64::/96.
-The translator tayga turns the IPv6 packets to these addresses into IPv4 packets.
+The translator tayga turns the IPv6 packets to these addresses into IPv4 packets from its pool 198.18.130.0/24.
 These IPv4 packets then take the two NAT steps.
 So a VM of the lab reaches each outside name over IPv6, as in many mobile networks.
 
@@ -147,7 +167,7 @@ The Docker network must have no IPv6, and each bridge must have `accept_ra` 0 or
 Else the example stops.
 
 The exit link `uplinknat-eth0` is the one lab interface on the host.
-It has the address 2001:db8:3380:3::1/64, so that each network of the lab has IPv6.
+It has the addresses 198.18.129.9/30 and 2001:db8:3380:3::1/64, so that each network of the lab has IPv6.
 The example sets its `accept_ra` to 0 when the link exists, before the first router starts.
 So the host takes no route and no address from the lab on it.
 The check above covers this interface too.
@@ -171,7 +191,7 @@ A VM gets the name of its DHCP host name.
 
 ## Commands in the CLI
 
-Tested.
+Not tested.
 
 ```
 containernet> t1aedge vtysh -c 'show bgp ipv4 unicast 203.0.113.0/24'
@@ -187,7 +207,7 @@ The service `web` serves its marker over TFTP.
 
 The failover:
 
-Tested.
+Not tested.
 
 ```
 containernet> link t1apeer t1bpeer down
@@ -204,7 +224,7 @@ A VM attaches to a libvirt network of the lab while the lab runs.
 It needs only DHCP on its interface.
 The interface element of the libvirt domain:
 
-Tested.
+Not tested.
 
 ```xml
 <interface type='network'>
@@ -238,8 +258,8 @@ sudo env PATH="$PATH" mn -c
 
 ## Limits
 
-- The lab uses addresses from 100.64.0.0/10. A host behind carrier-grade NAT or with Tailscale uses this range too. Then some outside addresses can collide with lab addresses.
-- The lab also uses 192.168.148.0/24, 203.0.113.0/24 and 198.51.100.0/24. If the network or the DNS server of the host is in one of them, the lab routes these packets inside the lab.
+- The lab uses the blocks of 198.18.0.0/15 in the table of [the networks](#the-networks). Some VPN and proxy tools use 198.18.0.0/15 too. If the network or the DNS server of the host is in a range of the lab, the lab routes these packets inside the lab.
+- The lab also uses 192.168.148.0/24, 192.0.2.0/24, 203.0.113.0/24 and 198.51.100.0/24. The same holds for them.
 - `web` has a SLAAC address. Docker gives no fixed IPv6 address on a network without IPv6.
 - `cpu=0.25` of `cpulimited` is a quarter of all cores of the host, not of one core.
 - No IPv6 packet leaves the lab. The lab reaches the outside over IPv6 only through NAT64.
