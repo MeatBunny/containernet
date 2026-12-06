@@ -4,29 +4,39 @@
 internetinabox.py: a fake internet for a lab, and a showcase of
 Containernet 4.x
 
-The lab makes two libvirt networks: cnet-home (192.168.148.0/24 behind
-the NAT of a home gateway) and cnet-dmz (203.0.113.0/24). VMs can attach
-to both. 12 FRR routers in five autonomous systems connect them, with
-eBGP between the systems and IS-IS and iBGP inside them. The Compose
-project of compose_network/ joins the lab on 198.51.100.0/24. Each
-network also has IPv6 from 2001:db8::/32. The router internet holds the
-exit to the real internet, IPv4 only and behind two NAT steps. NAT64
-and DNS64 inside the lab give the IPv6 of the lab the outside.
+The lab makes three libvirt networks: cnet-home (192.168.148.0/24 behind
+the NAT of a home gateway), cnet-cgn (192.168.217.0/24 behind the NAT of
+a home gateway and the carrier-grade NAT of its provider) and cnet-dmz
+(203.0.113.0/24). VMs can attach to all three. 36 FRR routers in five
+autonomous systems connect them, with eBGP between the systems and IS-IS
+and iBGP inside them. The carriers have addresses from 198.18.0.0/15,
+the provider with the exit from 192.0.2.0/24. The hosting provider
+numbers its own routers from 240.0.0.0/16, a range that never leaves
+it, as a large cloud does. The Compose project of compose_network/
+joins the lab on 198.51.100.0/24. Each network also has
+IPv6 from 2001:db8::/32. The home behind the carrier-grade NAT gets its
+IPv6 prefix by DHCPv6 prefix delegation. The router internet holds the
+exit to the real internet, IPv4 only and behind two NAT steps. NAT64 and
+DNS64 inside the lab give the IPv6 of the lab the outside. Each
+organisation of the lab has a DNS domain of its own under example, the
+table NAMES holds the name of each node.
 
 The example needs libvirt (virsh) and Docker Compose. It builds the
-router image containernet_example:frr at its first start.
+router image containernet_example:frr3, with FRR from the release line
+frr-10.7 of the Debian repository of the FRR project, at its first start.
 
     sudo env PATH="$PATH" python3 examples/internetinabox.py
     containernet> t1aedge vtysh -c 'show bgp ipv4 unicast 203.0.113.0/24'
     containernet> link t1apeer t1bpeer down
     containernet> exit
 
-exit stops the lab, the Compose project and the two libvirt networks.
+exit stops the lab, the Compose project and the three libvirt networks.
 Ctrl-C during the start, SIGTERM and SIGHUP do the same.
 doc/internetinabox.md is the guide.
 """
 
 import io
+import json
 import os
 import re
 import shutil
@@ -47,63 +57,148 @@ from mininet.nodelib import NAT
 from mininet.util import ensureRoot, quietRun
 
 HERE = os.path.dirname( os.path.abspath( __file__ ) )
-FRR = 'containernet_example:frr'
+FRR = 'containernet_example:frr3'
 DEBIAN = 'containernet_example:debian13'
 
 # The libvirt networks, the bridges and the lab switches. Each libvirt
 # network is a plain bridge: no address of the host, no DHCP, no NAT.
 LIBVIRT = ( ( 'cnet-home', 'cnet-home0', 's1' ),
-            ( 'cnet-dmz', 'cnet-dmz0', 's4' ) )
+            ( 'cnet-dmz', 'cnet-dmz0', 's4' ),
+            ( 'cnet-cgn', 'cnet-cgn0', 's6' ) )
 # The Docker network of the Compose project, on switch s5
 APP, APPSWITCH = 'internetinabox_default', 's5'
 
-# The routers: AS number, IPv4 and IPv6 loopback. homegw runs only static
-# routes, as a home router does.
+# The routers: AS number, IPv4 and IPv6 loopback. Each system has its
+# own block of 198.18.0.0/15 or 192.0.2.0/24, and of 2001:db8::/32. The
+# hosting provider numbers its routers and the links between them from
+# 240.0.0.0/16. The home gateways run only static routes, as a home
+# router does.
 ROUTERS = {
     'homegw': ( None, None, None ),
-    'accedge': ( 64496, '100.114.185.11', '2001:db8:4cbd:ff::1' ),
-    'accborder': ( 64496, '100.114.185.12', '2001:db8:4cbd:ff::2' ),
-    't1aedge': ( 64497, '100.114.185.21', '2001:db8:e102:ff::1' ),
-    't1apeer': ( 64497, '100.114.185.22', '2001:db8:e102:ff::2' ),
-    't1acore': ( 64497, '100.114.185.23', '2001:db8:e102:ff::3' ),
-    't1bpeer': ( 64499, '100.114.185.31', '2001:db8:b964:ff::1' ),
-    't1bedge': ( 64499, '100.114.185.32', '2001:db8:b964:ff::2' ),
-    't1bcore': ( 64499, '100.114.185.33', '2001:db8:b964:ff::3' ),
-    'hostborder': ( 64498, '100.114.185.41', '2001:db8:9ec3:ff::1' ),
-    'servergw': ( 64498, '100.114.185.42', '2001:db8:9ec3:ff::2' ),
-    'internet': ( 64500, '100.114.185.51', '2001:db8:3380:ff::1' ),
+    'cgnhomegw': ( None, None, None ),
+    'accedge': ( 64496, '198.18.64.1', '2001:db8:4cbd:ff::1' ),
+    'accedge2': ( 64496, '198.18.64.2', '2001:db8:4cbd:ff::2' ),
+    'acccgn': ( 64496, '198.18.64.3', '2001:db8:4cbd:ff::3' ),
+    'accagg1': ( 64496, '198.18.64.4', '2001:db8:4cbd:ff::4' ),
+    'accagg2': ( 64496, '198.18.64.5', '2001:db8:4cbd:ff::5' ),
+    'acccore1': ( 64496, '198.18.64.6', '2001:db8:4cbd:ff::6' ),
+    'acccore2': ( 64496, '198.18.64.7', '2001:db8:4cbd:ff::7' ),
+    'accborder': ( 64496, '198.18.64.8', '2001:db8:4cbd:ff::8' ),
+    't1aedge': ( 64497, '198.18.80.1', '2001:db8:e102:ff::1' ),
+    't1apeer': ( 64497, '198.18.80.2', '2001:db8:e102:ff::2' ),
+    't1aedge2': ( 64497, '198.18.80.3', '2001:db8:e102:ff::3' ),
+    't1acore1': ( 64497, '198.18.80.4', '2001:db8:e102:ff::4' ),
+    't1acore2': ( 64497, '198.18.80.5', '2001:db8:e102:ff::5' ),
+    't1acore3': ( 64497, '198.18.80.6', '2001:db8:e102:ff::6' ),
+    't1acore4': ( 64497, '198.18.80.7', '2001:db8:e102:ff::7' ),
+    't1arr1': ( 64497, '198.18.80.8', '2001:db8:e102:ff::8' ),
+    't1arr2': ( 64497, '198.18.80.9', '2001:db8:e102:ff::9' ),
+    't1bpeer': ( 64499, '198.18.96.1', '2001:db8:b964:ff::1' ),
+    't1bedge': ( 64499, '198.18.96.2', '2001:db8:b964:ff::2' ),
+    't1bedge2': ( 64499, '198.18.96.3', '2001:db8:b964:ff::3' ),
+    't1bcore1': ( 64499, '198.18.96.4', '2001:db8:b964:ff::4' ),
+    't1bcore2': ( 64499, '198.18.96.5', '2001:db8:b964:ff::5' ),
+    't1bcore3': ( 64499, '198.18.96.6', '2001:db8:b964:ff::6' ),
+    't1bcore4': ( 64499, '198.18.96.7', '2001:db8:b964:ff::7' ),
+    't1brr1': ( 64499, '198.18.96.8', '2001:db8:b964:ff::8' ),
+    't1brr2': ( 64499, '198.18.96.9', '2001:db8:b964:ff::9' ),
+    'hostborder': ( 64498, '240.0.0.1', '2001:db8:9ec3:ff::1' ),
+    'hostcore1': ( 64498, '240.0.0.2', '2001:db8:9ec3:ff::2' ),
+    'hostcore2': ( 64498, '240.0.0.3', '2001:db8:9ec3:ff::3' ),
+    'servergw': ( 64498, '240.0.0.4', '2001:db8:9ec3:ff::4' ),
+    'appgw': ( 64498, '240.0.0.5', '2001:db8:9ec3:ff::5' ),
+    'internet': ( 64500, '192.0.2.1', '2001:db8:3380:ff::1' ),
+    'ineta': ( 64500, '192.0.2.2', '2001:db8:3380:ff::2' ),
+    'inetb': ( 64500, '192.0.2.3', '2001:db8:3380:ff::3' ),
 }
+
+# The route reflectors. A system with route reflectors has iBGP only
+# between a reflector and each other router. A system without them has a
+# full mesh.
+REFLECTORS = { 'acccore1', 'acccore2', 't1arr1', 't1arr2', 't1brr1',
+               't1brr2' }
 
 # The links in the order of addLink(). Toward a switch: the IPv4 and IPv6
 # addresses of the node. Between two nodes: the two prefixes, the first
-# node gets .1 and ::1, the second .2 and ::2.
+# node gets .1 and ::1, the second .2 and ::2. None: the address comes
+# from DHCPv6 prefix delegation.
 LINKS = (
+    # AS 64496, the access provider, with the two home networks
     ( 'homegw', 's1', '192.168.148.1/24', '2001:db8:4cbd:1::1/64' ),
-    ( 'accedge', 'homegw', '100.81.101.204/30', '2001:db8:4cbd:3::/64' ),
-    ( 'accedge', 'accborder', '100.79.67.140/30', '2001:db8:4cbd:4::/64' ),
-    ( 'accedge', 's2', '100.120.191.1/24', '2001:db8:4cbd:2::1/64' ),
-    ( 't1aedge', 'accborder', '100.94.203.16/30', '2001:db8:e102:1::/64' ),
-    ( 't1aedge', 't1apeer', '100.125.247.96/30', '2001:db8:e102:2::/64' ),
-    ( 't1aedge', 't1acore', '100.105.116.212/30', '2001:db8:e102:4::/64' ),
-    ( 't1apeer', 't1acore', '100.86.124.116/30', '2001:db8:e102:3::/64' ),
-    ( 't1apeer', 's3', '100.113.111.1/24', '2001:db8:e102:10::1/64' ),
-    ( 't1apeer', 't1bpeer', '100.102.87.240/30', '2001:db8:e102:5::/64' ),
-    ( 't1bpeer', 't1bedge', '100.125.255.196/30', '2001:db8:b964:1::/64' ),
-    ( 't1bpeer', 't1bcore', '100.113.212.228/30', '2001:db8:b964:3::/64' ),
-    ( 't1bedge', 't1bcore', '100.111.225.152/30', '2001:db8:b964:2::/64' ),
-    ( 't1bedge', 'hostborder', '100.81.106.8/30', '2001:db8:b964:4::/64' ),
-    ( 'hostborder', 'servergw', '100.103.71.176/30',
-      '2001:db8:9ec3:3::/64' ),
+    ( 'accedge', 'homegw', '198.18.65.0/30', '2001:db8:4cbd:3::/64' ),
+    ( 'accedge', 's2', '198.18.66.1/24', '2001:db8:4cbd:2::1/64' ),
+    ( 'accedge', 'accagg1', '198.18.65.4/30', '2001:db8:4cbd:4::/64' ),
+    ( 'accedge', 'accagg2', '198.18.65.8/30', '2001:db8:4cbd:5::/64' ),
+    ( 'cgnhomegw', 's6', '192.168.217.1/24', None ),
+    ( 'accedge2', 'cgnhomegw', '100.72.13.216/30', '2001:db8:4cbd:6::/64' ),
+    ( 'accedge2', 'acccgn', '198.18.65.12/30', '2001:db8:4cbd:7::/64' ),
+    ( 'acccgn', 'accagg1', '198.18.65.16/30', '2001:db8:4cbd:8::/64' ),
+    ( 'acccgn', 'accagg2', '198.18.65.20/30', '2001:db8:4cbd:9::/64' ),
+    ( 'accagg1', 'acccore1', '198.18.65.24/30', '2001:db8:4cbd:a::/64' ),
+    ( 'accagg2', 'acccore2', '198.18.65.28/30', '2001:db8:4cbd:b::/64' ),
+    ( 'acccore1', 'acccore2', '198.18.65.32/30', '2001:db8:4cbd:c::/64' ),
+    ( 'acccore1', 'accborder', '198.18.65.36/30', '2001:db8:4cbd:d::/64' ),
+    ( 'acccore2', 'accborder', '198.18.65.40/30', '2001:db8:4cbd:e::/64' ),
+    # AS 64497, Tier-1 network A: two sites with two core routers each
+    ( 't1aedge', 'accborder', '198.18.81.0/30', '2001:db8:e102:1::/64' ),
+    ( 't1aedge', 't1acore1', '198.18.81.4/30', '2001:db8:e102:2::/64' ),
+    ( 't1aedge', 't1acore2', '198.18.81.8/30', '2001:db8:e102:3::/64' ),
+    ( 't1acore1', 't1acore2', '198.18.81.12/30', '2001:db8:e102:4::/64' ),
+    ( 't1acore2', 't1acore3', '198.18.81.16/30', '2001:db8:e102:5::/64' ),
+    ( 't1acore3', 't1acore4', '198.18.81.20/30', '2001:db8:e102:6::/64' ),
+    ( 't1acore4', 't1acore1', '198.18.81.24/30', '2001:db8:e102:7::/64' ),
+    ( 't1apeer', 't1acore3', '198.18.81.28/30', '2001:db8:e102:8::/64' ),
+    ( 't1apeer', 't1acore4', '198.18.81.32/30', '2001:db8:e102:9::/64' ),
+    ( 't1apeer', 's3', '198.18.82.1/24', '2001:db8:e102:10::1/64' ),
+    ( 't1apeer', 't1bpeer', '198.18.81.36/30', '2001:db8:e102:a::/64' ),
+    ( 't1aedge2', 't1acore3', '198.18.81.40/30', '2001:db8:e102:b::/64' ),
+    ( 't1aedge2', 't1acore4', '198.18.81.44/30', '2001:db8:e102:c::/64' ),
+    ( 't1aedge2', 'ineta', '198.18.81.48/30', '2001:db8:e102:d::/64' ),
+    ( 't1arr1', 't1acore1', '198.18.81.52/30', '2001:db8:e102:e::/64' ),
+    ( 't1arr1', 't1acore2', '198.18.81.56/30', '2001:db8:e102:f::/64' ),
+    ( 't1arr2', 't1acore3', '198.18.81.60/30', '2001:db8:e102:11::/64' ),
+    ( 't1arr2', 't1acore4', '198.18.81.64/30', '2001:db8:e102:12::/64' ),
+    # AS 64499, Tier-1 network B, built as A
+    ( 't1bpeer', 't1bcore1', '198.18.97.0/30', '2001:db8:b964:1::/64' ),
+    ( 't1bpeer', 't1bcore2', '198.18.97.4/30', '2001:db8:b964:2::/64' ),
+    ( 't1bcore1', 't1bcore2', '198.18.97.8/30', '2001:db8:b964:3::/64' ),
+    ( 't1bcore2', 't1bcore3', '198.18.97.12/30', '2001:db8:b964:4::/64' ),
+    ( 't1bcore3', 't1bcore4', '198.18.97.16/30', '2001:db8:b964:5::/64' ),
+    ( 't1bcore4', 't1bcore1', '198.18.97.20/30', '2001:db8:b964:6::/64' ),
+    ( 't1bedge', 't1bcore3', '198.18.97.24/30', '2001:db8:b964:7::/64' ),
+    ( 't1bedge', 't1bcore4', '198.18.97.28/30', '2001:db8:b964:8::/64' ),
+    ( 't1bedge', 'hostborder', '198.18.97.32/30', '2001:db8:b964:9::/64' ),
+    ( 't1bedge2', 't1bcore3', '198.18.97.36/30', '2001:db8:b964:a::/64' ),
+    ( 't1bedge2', 't1bcore4', '198.18.97.40/30', '2001:db8:b964:b::/64' ),
+    ( 't1bedge2', 'inetb', '198.18.97.44/30', '2001:db8:b964:c::/64' ),
+    ( 't1brr1', 't1bcore1', '198.18.97.48/30', '2001:db8:b964:d::/64' ),
+    ( 't1brr1', 't1bcore2', '198.18.97.52/30', '2001:db8:b964:e::/64' ),
+    ( 't1brr2', 't1bcore3', '198.18.97.56/30', '2001:db8:b964:f::/64' ),
+    ( 't1brr2', 't1bcore4', '198.18.97.60/30', '2001:db8:b964:10::/64' ),
+    # AS 64498, the hosting provider
+    ( 'hostborder', 'hostcore1', '240.0.1.0/30', '2001:db8:9ec3:3::/64' ),
+    ( 'hostborder', 'hostcore2', '240.0.1.4/30', '2001:db8:9ec3:4::/64' ),
+    ( 'hostcore1', 'hostcore2', '240.0.1.8/30', '2001:db8:9ec3:5::/64' ),
+    ( 'servergw', 'hostcore1', '240.0.1.12/30', '2001:db8:9ec3:6::/64' ),
+    ( 'servergw', 'hostcore2', '240.0.1.16/30', '2001:db8:9ec3:7::/64' ),
     ( 'servergw', 's4', '203.0.113.1/24', '2001:db8:9ec3:1::1/64' ),
-    ( 'servergw', 's5', '198.51.100.1/24', '2001:db8:9ec3:2::1/64' ),
-    ( 'internet', 't1acore', '100.104.51.84/30', '2001:db8:3380:1::/64' ),
-    ( 'internet', 't1bcore', '100.94.95.40/30', '2001:db8:3380:2::/64' ),
-    ( 'uplinknat', 'internet', '100.86.66.48/30', '2001:db8:3380:3::/64' ),
+    ( 'appgw', 'hostcore1', '240.0.1.20/30', '2001:db8:9ec3:8::/64' ),
+    ( 'appgw', 'hostcore2', '240.0.1.24/30', '2001:db8:9ec3:9::/64' ),
+    ( 'appgw', 's5', '198.51.100.1/24', '2001:db8:9ec3:2::1/64' ),
+    # AS 64500, all other networks, with the exit
+    ( 'ineta', 'internet', '192.0.2.64/30', '2001:db8:3380:1::/64' ),
+    ( 'inetb', 'internet', '192.0.2.68/30', '2001:db8:3380:2::/64' ),
+    ( 'uplinknat', 'internet', '192.0.2.72/30', '2001:db8:3380:3::/64' ),
+    # The hosts
     ( 'dhcpdns', 's1', '192.168.148.2/24', '2001:db8:4cbd:1::2/64' ),
     ( 'dhcpdns', 's4', '203.0.113.2/24', '2001:db8:9ec3:1::2/64' ),
-    ( 'cpulimited', 's2', '100.120.191.10/24', '2001:db8:4cbd:2::10/64' ),
-    ( 'notools', 's3', '100.113.111.10/24', '2001:db8:e102:10::10/64' ),
+    ( 'dhcpdns', 's6', '192.168.217.2/24', '2001:db8:4cbd:100::2/64' ),
+    ( 'cpulimited', 's2', '198.18.66.10/24', '2001:db8:4cbd:2::10/64' ),
+    ( 'notools', 's3', '198.18.82.10/24', '2001:db8:e102:10::10/64' ),
 )
+
+# The prefix that accedge2 delegates to cgnhomegw by DHCPv6
+PD = '2001:db8:4cbd:100::/56'
 
 # Static routes: node, prefix, next hop. The next hop is the address of
 # that node on the link or the switch that the two share.
@@ -111,6 +206,10 @@ ROUTES = (
     ( 'homegw', '0.0.0.0/0', 'accedge' ),
     ( 'homegw', '::/0', 'accedge' ),
     ( 'accedge', '2001:db8:4cbd:1::/64', 'homegw' ),  # delegated to home
+    ( 'cgnhomegw', '0.0.0.0/0', 'accedge2' ),
+    ( 'cgnhomegw', '::/0', 'accedge2' ),
+    ( 'accedge2', PD, 'cgnhomegw' ),  # delegated by DHCPv6
+    ( 'acccgn', '100.72.13.216/30', 'accedge2' ),
     ( 'internet', '0.0.0.0/0', 'uplinknat' ),
     ( 'dhcpdns', '0.0.0.0/0', 'servergw' ),
     ( 'dhcpdns', '::/0', 'servergw' ),
@@ -120,13 +219,85 @@ ROUTES = (
     ( 'notools', '::/0', 't1apeer' ),
 )
 
+# The carrier-grade NAT in acccgn: the shared address space of RFC 6598,
+# whose routes stay inside AS 64496, and the public pool, the whole block
+# of RFC 7450
+CGN = ( '100.64.0.0/10', '192.52.193.0/24' )
+
+# The old class E range 240.0.0.0/4. The hosting provider numbers its
+# routers from it, as a large cloud does, because it never appears on the
+# internet. No route of it leaves the provider, and the router internet
+# discards each packet to it, so it ends in the lab.
+CLASSE = '240.0.0.0/4'
+
 # NAT64 in the router internet: the address of tayga, its IPv4 pool and
 # the IPv6 prefix of the IPv4 internet
-NAT64 = ( '100.79.112.1', '100.79.112.0/24', '2001:db8:3380:64::/96' )
+NAT64 = ( '198.18.130.1', '198.18.130.0/24', '2001:db8:3380:64::/96' )
 
 # The Compose service web: its fixed IPv4 address from the override file,
 # and the IPv6 address that SLAAC makes from its fixed MAC address
 WEB = ( '198.51.100.10', '2001:db8:9ec3:2:42:c6ff:fe33:640a' )
+
+# The DNS names. Each organisation has a domain of its own under example.
+# The nodes keep their short names, only DNS uses these. nat64 is tayga
+# in the router internet, web the Compose service, and webhost the name
+# that the hosting provider gives each address of web.
+NAMES = {
+    # AS 64496, the access provider, with its customers
+    'homegw': 'home1.cust.homeisp.example',
+    'cgnhomegw': 'home2.cust.homeisp.example',
+    'accedge': 'edge1.homeisp.example',
+    'accedge2': 'edge2.homeisp.example',
+    'acccgn': 'cgnat.homeisp.example',
+    'accagg1': 'agg1.homeisp.example',
+    'accagg2': 'agg2.homeisp.example',
+    'acccore1': 'core1.homeisp.example',
+    'acccore2': 'core2.homeisp.example',
+    'accborder': 'border.homeisp.example',
+    'cpulimited': 'demo-cpu.homeisp.example',
+    # AS 64497, Tier-1 network A
+    't1aedge': 'edge1.westcarrier.example',
+    't1apeer': 'peer.westcarrier.example',
+    't1aedge2': 'edge2.westcarrier.example',
+    't1acore1': 'core1.westcarrier.example',
+    't1acore2': 'core2.westcarrier.example',
+    't1acore3': 'core3.westcarrier.example',
+    't1acore4': 'core4.westcarrier.example',
+    't1arr1': 'rr1.westcarrier.example',
+    't1arr2': 'rr2.westcarrier.example',
+    'notools': 'demo-notools.westcarrier.example',
+    # AS 64499, Tier-1 network B
+    't1bpeer': 'peer.eastcarrier.example',
+    't1bedge': 'edge1.eastcarrier.example',
+    't1bedge2': 'edge2.eastcarrier.example',
+    't1bcore1': 'core1.eastcarrier.example',
+    't1bcore2': 'core2.eastcarrier.example',
+    't1bcore3': 'core3.eastcarrier.example',
+    't1bcore4': 'core4.eastcarrier.example',
+    't1brr1': 'rr1.eastcarrier.example',
+    't1brr2': 'rr2.eastcarrier.example',
+    # AS 64498, the hosting provider, and its customer
+    'hostborder': 'border.bigcloud.example',
+    'hostcore1': 'core1.bigcloud.example',
+    'hostcore2': 'core2.bigcloud.example',
+    'servergw': 'gw-servers.bigcloud.example',
+    'appgw': 'gw-apps.bigcloud.example',
+    'dhcpdns': 'ns.bigcloud.example',
+    'webhost': 'host-%s.bigcloud.example',
+    'web': 'www.smallshop.example',
+    # AS 64500, all other networks, with the exit
+    'ineta': 'west.restofworld.example',
+    'inetb': 'east.restofworld.example',
+    'internet': 'core.restofworld.example',
+    'nat64': 'nat64.restofworld.example',
+    'uplinknat': 'exit.restofworld.example',
+}
+
+# The address ranges of the lab. dnsmasq answers their reverse lookups
+# itself and passes none on.
+RANGES = ( '192.168.148.0/24', '192.168.217.0/24', '198.18.0.0/15',
+           '192.0.2.0/24', '198.51.100.0/24', '203.0.113.0/24', CGN[ 0 ],
+           CGN[ 1 ], CLASSE, '2001:db8::/32' )
 
 # Ctrl-C, and the signals that main() turns into an exit
 SIGNALS = { signal.SIGINT, signal.SIGTERM, signal.SIGHUP }
@@ -178,12 +349,23 @@ def frrConf( name ):
             out.append( '%s route %s %s' % ( 'ip' if v == 4 else 'ipv6',
                                              prefix, hop( name, peer, v ) ) )
     # BGP: the neighbors, and the prefixes of the loopbacks, the static
-    # routes, the links and NAT64
+    # routes, the links, NAT64 and the pool of the CG-NAT
     nbrs = []
     nets = [ lo4 + '/32', lo6 + '/128' ] if asn else []
     nets += [ p for n, p, _ in ROUTES if n == name ]
     if name == 'internet':
         nets.append( NAT64[ 2 ] )
+    if name == 'acccgn':
+        # A packet to the pool that no translation awaits ends here
+        out.append( 'ip route %s blackhole' % CGN[ 1 ] )
+        nets.append( CGN[ 1 ] )
+    if asn == ROUTERS[ 'acccgn' ][ 0 ] or name == 'internet':
+        # A packet to the shared address space ends in the access provider
+        # or at the exit, not outside the lab. The routes of the WAN link
+        # are longer. BGP leaves this route out with the others below.
+        out.append( 'ip route %s blackhole' % CGN[ 0 ] )
+    if name == 'internet':
+        out.append( 'ip route %s blackhole' % CLASSE )
     for i, ( v4, v6, peer ) in enumerate( segments( name ).values() ):
         out.append( 'interface %s-eth%d' % ( name, i ) )
         if peer in mates:
@@ -191,16 +373,25 @@ def frrConf( name ):
                      ' isis network point-to-point' ]
         if peer in [ APPSWITCH ] + [ s for _, _, s in LIBVIRT ]:
             # Router advertisements to the VMs and the Compose services
-            out += [ ' no ipv6 nd suppress-ra',
-                     ' ipv6 nd prefix %s' % ip_interface( v6 ).network,
-                     ' ipv6 nd ra-interval 10', ' ipv6 nd ra-lifetime 30' ]
+            # Without an address in LINKS, zebra takes the prefix from
+            # the address that DHCPv6 gives the interface
+            out += [ ' no ipv6 nd suppress-ra', ' ipv6 nd ra-interval 10',
+                     ' ipv6 nd ra-lifetime 30' ]
+            if v6:
+                out.append( ' ipv6 nd prefix %s' % ip_interface( v6 ).network )
+            else:
+                # The router also gives the DNS server: dnsmasq sends no
+                # router advertisement on a network with a delegated prefix
+                out.append( ' ipv6 nd rdnss %s' % segments( 'dhcpdns' )[
+                    peer ][ 1 ].split( '/' )[ 0 ] )
         if peer != 'uplinknat':
             # The exit link stays out of BGP: no lab packet goes to
             # the host by this route
-            nets += [ str( ip_interface( a ).network ) for a in ( v4, v6 ) ]
+            nets += [ str( ip_interface( a ).network ) for a in ( v4, v6 )
+                      if a ]
         if peer in ROUTERS and ROUTERS[ peer ][ 0 ] not in ( None, asn ):
-            nbrs += [ ( hop( name, peer, v ), ROUTERS[ peer ][ 0 ], False )
-                      for v in ( 4, 6 ) ]
+            nbrs += [ ( hop( name, peer, v ), ROUTERS[ peer ][ 0 ], False,
+                        False ) for v in ( 4, 6 ) ]
     if not asn:
         return '\n'.join( out ) + '\n'
     if mates:
@@ -211,12 +402,21 @@ def frrConf( name ):
                  'router isis ' + isis, ' is-type level-2-only',
                  ' metric-style wide',
                  ' net 49.0001.%s.%s.%s.00' % ( d[ :4 ], d[ 4:8 ], d[ 8: ] ) ]
-        nbrs += [ ( ROUTERS[ m ][ v ], asn, True ) for m in mates
+        # iBGP: a full mesh, or each reflector with all other routers
+        rrs = REFLECTORS.intersection( mates + [ name ] )
+        nbrs += [ ( ROUTERS[ m ][ v ], asn, True,
+                    name in rrs and m not in rrs ) for m in mates
+                  if not rrs or rrs.intersection( ( name, m ) )
                   for v in ( 1, 2 ) ]
+    # No route of the shared address space leaves the system (RFC 6598),
+    # no route of the class E range leaves the hosting provider
+    nets = [ n for n in nets if ip_network( n ).version == 6 or not any(
+        ip_network( n ).subnet_of( ip_network( r ) )
+        for r in ( CGN[ 0 ], CLASSE ) ) ]
     out += [ 'router bgp %d' % asn, ' bgp router-id ' + lo4,
              ' no bgp ebgp-requires-policy', ' no bgp default ipv4-unicast',
              ' timers bgp 3 9' ]
-    for addr, remote, ibgp in nbrs:
+    for addr, remote, ibgp, _ in nbrs:
         out += [ ' neighbor %s remote-as %d' % ( addr, remote ),
                  ' neighbor %s advertisement-interval 0' % addr ]
         if ibgp:
@@ -225,11 +425,14 @@ def frrConf( name ):
         out.append( ' address-family %s unicast' % family )
         out += [ '  network ' + n for n in nets
                  if ip_network( n ).version == v ]
-        for addr, _, ibgp in nbrs:
+        for addr, _, ibgp, client in nbrs:
             if ip_address( addr ).version == v:
                 out.append( '  neighbor %s activate' % addr )
                 if ibgp:
                     out.append( '  neighbor %s next-hop-self' % addr )
+                if client:
+                    out.append( '  neighbor %s route-reflector-client'
+                                % addr )
         out.append( ' exit-address-family' )
     return '\n'.join( out ) + '\n'
 
@@ -298,9 +501,10 @@ def guard( app, devs ):
                              % ( dev, values[ 1 ] ) )
 
 
-def build( home, dmz, app, src=HERE ):
+def build( bridges, app, src=HERE ):
     """Build and start the lab.
-       home, dmz: the bridges of the two libvirt networks
+       bridges: the bridges of the libvirt networks, in the order of
+       LIBVIRT
        app: the Docker network of the Compose project
        src: the directory of the examples, for the image build
        returns: the running Containernet"""
@@ -310,7 +514,7 @@ def build( home, dmz, app, src=HERE ):
         # stop() removes only the parts that net holds: a signal waits
         # while a container, a cgroup or a link is made
         with deferred():
-            addNodes( net, home, dmz )
+            addNodes( net, bridges )
         net.start()
         # An attachment after the start
         net.addExternal( app, APPSWITCH )
@@ -324,8 +528,8 @@ def build( home, dmz, app, src=HERE ):
     return net
 
 
-def addNodes( net, home, dmz ):
-    "The nodes and links of the lab, and the two libvirt bridges"
+def addNodes( net, bridges ):
+    "The nodes and links of the lab, and the libvirt bridges"
     # zebra and mgmtd of FRR end at their start without SYS_ADMIN. The
     # containers are not privileged. internet needs the tun device of
     # tayga.
@@ -341,8 +545,8 @@ def addNodes( net, home, dmz ):
     exitNet = [ v4 for a, _, v4, _ in LINKS if a == 'uplinknat' ][ 0 ]
     net.addHost( 'uplinknat', cls=NAT, inNamespace=False, ip=None,
                  subnet=exitNet )
-    for n in range( 1, 6 ):
-        net.addSwitch( 's%d' % n, cls=OVSBridge )
+    for switch in sorted( { b for _, b, _, _ in LINKS if isSwitch( b ) } ):
+        net.addSwitch( switch, cls=OVSBridge )
     for a, b, _, _ in LINKS:
         # A switch port has no address: Open vSwitch leaves out a port
         # with an address
@@ -353,7 +557,7 @@ def addNodes( net, home, dmz ):
     # The exit link is the one lab link in the namespace of the host. The
     # host takes no router advertisement on it.
     quietRun( 'sysctl -qw net.ipv6.conf.uplinknat-eth0.accept_ra=0' )
-    for bridge, ( _, _, switch ) in zip( ( home, dmz ), LIBVIRT ):
+    for bridge, ( _, _, switch ) in zip( bridges, LIBVIRT ):
         net.addExternal( bridge, switch )
 
 
@@ -392,7 +596,7 @@ def accept( bridges, add=True ):
        to the Compose network, before the rules of Docker that drop a
        frame to a container from another interface. A rule goes only into
        a table that exists."""
-    app = ip_interface( segments( 'servergw' )[ APPSWITCH ][ 0 ] ).network
+    app = ip_interface( segments( 'appgw' )[ APPSWITCH ][ 0 ] ).network
     for ipt in 'iptables', 'ip6tables':
         conf = '/proc/sys/net/bridge/bridge-nf-call-' + ipt
         calls = os.path.exists( conf ) and open( conf ).read().strip() == '1'
@@ -432,7 +636,7 @@ def configure( net ):
     # The link parameter ip holds one address: IPv6 comes after the start.
     # Linux removes the IPv6 addresses of a link that goes down, unless
     # keep_addr_on_down is set. A node that is not a router forwards
-    # nothing and takes no router advertisement: dhcpdns is on two
+    # nothing and takes no router advertisement: dhcpdns is on three
     # networks. uplinknat is in the namespace of the host.
     for name in dict.fromkeys( n for link in LINKS for n in link[ :2 ]
                                if not isSwitch( n ) ):
@@ -447,8 +651,9 @@ def configure( net ):
                 'net.ipv4.ip_forward=0 ' + ' '.join(
                     'net.ipv6.conf.%s.accept_ra=0' % i for i in intfs ) )
         for intf, ( _, v6, _ ) in zip( intfs, segments( name ).values() ):
-            net[ name ].netCmd( 'ip -6 address add %s dev %s nodad'
-                                % ( v6, intf ) )
+            if v6:
+                net[ name ].netCmd( 'ip -6 address add %s dev %s nodad'
+                                    % ( v6, intf ) )
     for name, ( asn, lo4, lo6 ) in ROUTERS.items():
         node = net[ name ]
         node.netCmd( 'sysctl -qw net.ipv4.ip_forward=1 '
@@ -461,12 +666,25 @@ def configure( net ):
             v = ip_network( prefix ).version
             net[ name ].netCmd( 'ip -%d route add %s via %s'
                                 % ( v, prefix, hop( name, peer, v ) ) )
-    # The first NAT step: homegw masquerades the home network to its
-    # provider. IPv6 of the home network is routed.
-    home4 = segments( 'homegw' )[ 's1' ][ 0 ]
-    net[ 'homegw' ].netCmd(
-        'iptables -t nat -A POSTROUTING -s %s -o homegw-eth1 -j MASQUERADE'
-        % ip_interface( home4 ).network )
+    # The first NAT step: each home gateway masquerades its home network
+    # to its provider. IPv6 of the home networks is routed.
+    for gw, lan in ( 'homegw', 's1' ), ( 'cgnhomegw', 's6' ):
+        nat( net[ gw ], '-s %s -o %s-eth1' % (
+            ip_interface( segments( gw )[ lan ][ 0 ] ).network, gw ),
+            'MASQUERADE' )
+    # The home behind the CG-NAT: acccgn translates the shared address
+    # space to its pool, with the same pool address for each address of
+    # the shared space (paired pooling, RFC 6888). The home gateway lets
+    # into the home no IPv6 connection that the home did not open, but
+    # it lets echo requests in (simple security, RFC 6092 and RFC 4890).
+    pool = ip_network( CGN[ 1 ] )
+    nat( net[ 'acccgn' ], '-s ' + CGN[ 0 ], 'SNAT --to-source %s-%s '
+         '--persistent' % ( pool[ 0 ], pool[ -1 ] ) )
+    net[ 'cgnhomegw' ].netCmd(
+        'ip6tables -A FORWARD -i cgnhomegw-eth1 -m conntrack --ctstate '
+        'ESTABLISHED,RELATED -j ACCEPT && ip6tables -A FORWARD -i '
+        'cgnhomegw-eth1 -p ipv6-icmp --icmpv6-type echo-request -j ACCEPT '
+        '&& ip6tables -A FORWARD -i cgnhomegw-eth1 -j DROP' )
     # The exit carries IPv4 only, for two reasons. The lab changes no IPv6
     # setting of this machine: IPv6 to the outside would need IPv6
     # forwarding of the host, and that drops the IPv6 default route that
@@ -476,8 +694,7 @@ def configure( net ):
     # router internet masquerades the lab to the exit link, and uplinknat
     # masquerades the exit link to this machine: two NAT steps.
     inet = net[ 'internet' ]
-    inet.netCmd( 'iptables -t nat -A POSTROUTING -o internet-eth2 '
-                 '-j MASQUERADE' )
+    nat( inet, '-o internet-eth2', 'MASQUERADE' )
     forward = ''.join( '  forward-addr: %s\n' % a for a in resolvers() )
     put( inet, '/etc', {
         'tayga.conf': 'tun-device nat64\nipv4-addr %s\nprefix %s\n'
@@ -504,39 +721,129 @@ def configure( net ):
             node.cmd( "sed -i -e 's/^bgpd=no/bgpd=yes/' "
                       "-e 's/^isisd=no/isisd=yes/' /etc/frr/daemons" )
         info( node.cmd( '/usr/lib/frr/frrinit.sh start' ) )
+    delegate( net[ 'accedge2' ], net[ 'cgnhomegw' ] )
     dhcpdns( net[ 'dhcpdns' ] )
+
+
+def nat( node, match, target ):
+    """The NAT rule match -j target in node. conntrack gives no NAT rule
+       a packet that it marks INVALID, as a reset of a connection that it
+       does not know. node drops such a packet, else it would leave with
+       the address that the rule hides."""
+    node.netCmd( 'iptables -A FORWARD %s -m conntrack --ctstate INVALID '
+                 '-j DROP && iptables -t nat -A POSTROUTING %s -j %s'
+                 % ( match, match, target ) )
+
+
+def delegate( server, client ):
+    """DHCPv6 prefix delegation: Kea in server gives client the prefix PD,
+       dhcpcd in client puts its first /64 on the home network. The pool
+       holds only PD, so the home gets the same prefix at each start."""
+    segs = segments( server.name )
+    seg = ( server.name, client.name )
+    intf = '%s-eth%d' % ( server.name, list( segs ).index( seg ) )
+    wan = ip_interface( segs[ seg ][ 1 ] ).network
+    pd = ip_network( PD )
+    put( server, '/etc/kea', { 'kea-dhcp6.conf': json.dumps( { 'Dhcp6': {
+        'interfaces-config': { 'interfaces': [ intf ] },
+        'lease-database': { 'type': 'memfile', 'persist': False },
+        'subnet6': [ { 'id': 1, 'subnet': str( wan ),
+                       'interface': intf,
+                       'pd-pools': [ {
+                           'prefix': str( pd.network_address ),
+                           'prefix-len': pd.prefixlen,
+                           'delegated-len': pd.prefixlen } ] } ] } } ) } )
+    # The image has no directories of the systemd units of Kea
+    server.cmd( 'mkdir -p /run/kea /var/lib/kea && kea-dhcp6 -c '
+                '/etc/kea/kea-dhcp6.conf > /var/log/kea-dhcp6.log 2>&1 &' )
+    # No router solicitation: the WAN address and the default route are
+    # static. The address of the home network ends in ::1.
+    put( client, '/etc', { 'dhcpcd.conf': (
+        'ipv6only\nnoipv6rs\nnodev\nscript /bin/true\n'
+        'logfile /var/log/dhcpcd.log\n'
+        'allowinterfaces {0}-eth0 {0}-eth1\ninterface {0}-eth1\n'
+        'ia_pd 1 {0}-eth0/0/64/1\n'.format( client.name ) ) } )
+    # dhcpcd sets promote_secondaries of each interface, unless it is set.
+    # /proc/sys is read-only in the container.
+    client.netCmd( 'sysctl -qw ' + ' '.join(
+        'net.ipv4.conf.%s-eth%d.promote_secondaries=1' % ( client.name, i )
+        for i in range( len( segments( client.name ) ) ) ) )
+    info( client.cmd( 'dhcpcd -b' ) )
+
+
+def zones( net ):
+    "The reverse zones of the network net, in whole labels"
+    net = ip_network( net )
+    bits = 8 if net.version == 4 else 4
+    size = -( -net.prefixlen // bits ) * bits
+    return [ s.network_address.reverse_pointer.split(
+        '.', ( net.max_prefixlen - size ) // bits )[ -1 ]
+             for s in net.subnets( new_prefix=size ) ]
+
+
+def dnsConf():
+    """The DNS records of the lab for dnsmasq. A router has the name of its
+       loopback, another node the name of its address toward its default
+       route. The reverse lookup of each address of a node gives its name.
+       A shared address of the CG-NAT gets no A record."""
+    out = [ 'local=/%s/' % z for r in RANGES for z in zones( r ) ]
+    tayga = ( NAT64[ 0 ], str( ip_network( NAT64[ 2 ] )[
+        int( ip_address( NAT64[ 0 ] ) ) ] ) )
+    recs = [ ( NAMES[ 'web' ], WEB, () ), ( NAMES[ 'nat64' ], tayga, tayga ) ]
+    recs += [ ( NAMES[ 'webhost' ] % re.sub( '[.:]', '-', a ), [ a ], [ a ] )
+              for a in WEB ]
+    nodes = { n for link in LINKS for n in link[ :2 ] }
+    for name in [ n for n in NAMES if n in nodes ]:
+        asn, lo4, lo6 = ROUTERS.get( name, ( None, None, None ) )
+        mine = [ lo4, lo6 ] if asn else []
+        for v4, v6, _ in segments( name ).values():
+            # Without an address in LINKS: the address of cgnhomegw from
+            # the delegated prefix
+            mine += [ v4.split( '/' )[ 0 ], v6.split( '/' )[ 0 ] if v6 else
+                      str( ip_network( PD )[ 1 ] ) ]
+        if asn:
+            fwd = [ lo4, lo6 ]
+        else:
+            gw = ( [ p for n, pre, p in ROUTES
+                     if n == name and pre == '0.0.0.0/0' ] or
+                   [ list( segments( name ).values() )[ 0 ][ 2 ] ] )[ 0 ]
+            fwd = [ a for a in ( hop( gw, name, 4 ), hop( gw, name, 6 ) )
+                    if ip_address( a ) not in ip_network( CGN[ 0 ] ) ]
+        recs.append( ( NAMES[ name ], fwd, mine ) )
+    for name, fwd, rev in recs:
+        out.append( 'host-record=%s,%s' % ( name, ','.join( fwd ) ) )
+        # A PTR record of ptr-record comes before the one of a host-record
+        out += [ 'ptr-record=%s,%s' % ( ip_address( a ).reverse_pointer,
+                                         name ) for a in rev ]
+    return '\n'.join( out ) + '\n'
 
 
 def dhcpdns( server ):
     """dnsmasq: DHCPv4, router advertisements with the prefix and the DNS
-       server, and DNS for the names <node>.example"""
+       server, and DNS for the names of NAMES"""
+    put( server, '/etc', { 'dnsmasq-lab.conf': dnsConf() } )
     args = [ '--no-resolv', '--server=' + ROUTERS[ 'internet' ][ 1 ],
              '--local=/example/', '--domain=example', '--enable-ra',
              '--dhcp-leasefile=/tmp/leases',
-             '--host-record=web.example,%s,%s' % WEB ]
-    # A router has the name of its loopback, another node the name of its
-    # first address
-    for name in list( ROUTERS ) + [ 'dhcpdns', 'cpulimited', 'notools' ]:
-        asn, lo4, lo6 = ROUTERS.get( name, ( None, None, None ) )
-        if not asn:
-            lo4, lo6, _ = list( segments( name ).values() )[ 0 ]
-        args.append( '--host-record=%s.example,%s,%s'
-                     % ( name, lo4.split( '/' )[ 0 ], lo6.split( '/' )[ 0 ] ) )
+             '--conf-file=/etc/dnsmasq-lab.conf' ]
     for i, ( switch, ( v4, _, _ ) ) in enumerate(
             segments( server.name ).items() ):
         intf = '%s-eth%d' % ( server.name, i )
         sub = ip_interface( v4 ).network
         gw = [ a for a, b, _, _ in LINKS if b == switch and a in ROUTERS ][ 0 ]
-        # The routers give the route. dnsmasq gives the DNS server, its
-        # router advertisements have the router lifetime 0. Both give the
-        # prefix.
         args += [ '--interface=' + intf,
                   '--dhcp-range=set:%s,%s,%s,1h' % ( switch, sub[ 100 ],
                                                      sub[ 199 ] ),
                   '--dhcp-option=tag:%s,option:router,%s'
-                  % ( switch, hop( server.name, gw, 4 ) ),
-                  '--dhcp-range=::,constructor:%s,ra-only' % intf,
-                  '--ra-param=%s,10,0' % intf ]
+                  % ( switch, hop( server.name, gw, 4 ) ) ]
+        # The routers give the route. dnsmasq gives the DNS server, its
+        # router advertisements have the router lifetime 0. Both give the
+        # prefix. A delegated prefix comes only from the home gateway: a
+        # prefix from dnsmasq would stay on the network without the
+        # delegation. The home gateway then also gives the DNS server.
+        if segments( gw )[ switch ][ 1 ]:
+            args += [ '--dhcp-range=::,constructor:%s,ra-only' % intf,
+                      '--ra-param=%s,10,0' % intf ]
         # A VM can drop a DHCP reply with a partial checksum: compute the
         # checksum in software, as vmnet.py does
         server.netCmd( 'ethtool -K %s tx off' % intf )
@@ -598,7 +905,7 @@ def main():
         # does not see: compose up ends before a signal acts
         with deferred():
             compose( 'up', '-d', start_new_session=True )
-        net = build( LIBVIRT[ 0 ][ 1 ], LIBVIRT[ 1 ][ 1 ], APP )
+        net = build( [ bridge for _, bridge, _ in LIBVIRT ], APP )
         try:
             CLI( net )
         finally:

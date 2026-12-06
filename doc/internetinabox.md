@@ -4,9 +4,12 @@
 It has two purposes:
 
 - It is a showcase of the new features of Containernet.
-- It is an example of a fake internet for a lab. VMs on two libvirt networks get addresses, names and routes as on the real internet.
+- It is an example of a fake internet for a lab. VMs on three libvirt networks get addresses, names and routes as on the real internet.
 
-The lab has 12 FRR routers in five autonomous systems, a home network behind NAT, a server network and a Docker Compose project.
+The lab has 36 FRR routers in five autonomous systems.
+It has two home networks, a server network and a Docker Compose project.
+One home network is behind the NAT of its home gateway.
+The other one is behind the NAT of its home gateway and the carrier-grade NAT (CG-NAT) of its provider.
 Each network has IPv4 and IPv6.
 One exit leads to the real internet.
 
@@ -17,7 +20,7 @@ A test ran each block with the mark "tested" in the same form.
 
 These features of Containernet are part of the lab:
 
-- `net.addExternal()` attaches two libvirt bridges and a Docker network to lab switches.
+- `net.addExternal()` attaches three libvirt bridges and a Docker network to lab switches.
 - The Docker network joins the lab after `net.start()`.
 - The Compose project runs unchanged, with the method of [compose-networks.md](compose-networks.md).
 - The host `cpulimited` is a `CPULimitedHost` with a cgroup v2 limit.
@@ -32,26 +35,26 @@ These features of Containernet are part of the lab:
 - libvirt with the command `virsh`. The install of Containernet does not install libvirt. Without `virsh`, the example ends with a message.
 - Docker Compose, the command `docker compose`. Without it, the example ends with a message.
 - Docker, not Podman. With Podman, the example ends with a message.
-- The tests ran with Docker 29.10.0 and Docker Compose 5.8.0. An older release can lack a key of the override file.
-- No libvirt networks with the names `cnet-home` and `cnet-dmz`.
+- The tests ran with Docker 28.0 and 29.4. An older release can lack a key of the override file.
+- No libvirt networks with the names `cnet-home`, `cnet-cgn` and `cnet-dmz`.
 
 The lab needs a machine of at least this size:
 
 | Resource | Minimum | Measured |
 |---|---|---|
-| Memory | 2 GB free | The lab used 0.67 GB more than the idle system. Each FRR router used 31 to 35 MB, `internet` 42 MB. |
-| CPU | 2 cores | The start used up to 1.9 cores for about 15 seconds. At rest, the lab used less than 0.1 cores. |
-| Disk | 1 GB free | The router image `containernet_example:frr` uses 330 MB. |
-| Time | 3 minutes for the first start | The first start with the image build took 86 to 112 seconds until all 52 BGP sessions were up. A later start took 54 to 59 seconds. The stop took 11 to 17 seconds. |
+| Memory | 4 GB free | While the lab ran, the machine used about 2 GB more than before. The 36 router containers used 1.24 GB together: 34 MB on average, from 17 MB (`homegw`) to 43 MB (a route reflector). |
+| CPU | 2 cores | While the routing came up, the routers used up to 1.2 cores. At rest, they used less than 0.2 cores. |
+| Disk | 1 GB free | The router image `containernet_example:frr3` uses 362 MB with the containerd image store of Docker 29, or about 248 MB with the older image store. |
+| Time | 3 minutes for the first start | The build of the router image took about 26 seconds. The start of the lab took 13 to 17 seconds. All 122 BGP sessions (61 router pairs, each with an IPv4 and an IPv6 session) and 47 IS-IS adjacencies were up 33 to 34 seconds later. The stop took 4 to 5 seconds. |
 
-The measurements come from a test on a VM with 4 cores and 8 GB of memory.
-The minimum values have a margin of about two to three times.
+The measurements come from tests on GitHub machines with 4 cores and 16 GB of memory.
+The minimum values have a margin of about two times.
 
 ## Start and stop
 
 Run the example in the `containernet` directory with the venv active:
 
-Tested.
+Not tested.
 
 ```
 sudo env PATH="$PATH" python3 examples/internetinabox.py
@@ -59,13 +62,13 @@ sudo env PATH="$PATH" python3 examples/internetinabox.py
 
 The example does these steps:
 
-1. It defines and starts the libvirt networks `cnet-home` and `cnet-dmz`.
+1. It defines and starts the libvirt networks `cnet-home`, `cnet-cgn` and `cnet-dmz`.
 2. It starts the Compose project of `examples/compose_network/` with the override file `internetinabox.yaml`.
-3. It builds the image `containernet_example:frr` from `examples/example-containers/Dockerfile.frr`, if the image is missing.
+3. It builds the image `containernet_example:frr3` from `examples/example-containers/Dockerfile.frr`, if the image is missing.
 4. It starts the lab and the CLI.
 
-`exit` in the CLI stops the lab, the Compose project and the two libvirt networks.
-The two libvirt networks are then undefined.
+`exit` in the CLI stops the lab, the Compose project and the three libvirt networks.
+The three libvirt networks are then undefined.
 At their first use after a boot, libvirt and Docker make firewall chains and tables.
 They stay after the stop, with no rule other than jumps to empty chains.
 So they do not change how the host treats packets.
@@ -75,18 +78,72 @@ A second Ctrl-C during the stop stops no part of the stop.
 SIGHUP comes for example when the terminal of the example closes.
 An error during the start also stops all parts.
 
+Older releases of the example used the images `containernet_example:frr` and `containernet_example:frr2`.
+The example does not use them any more.
+`sudo docker image rm containernet_example:frr containernet_example:frr2` removes them.
+
+### The router image
+
+The image is Debian 13 with FRR from the [Debian repository of the FRR project](https://deb.frrouting.org/).
+The other programs of the image are the packages of Debian.
+FRR comes from the release line `frr-10.7`.
+Such a line gets the fixes of its release, here FRR 10.7.1 and later 10.7 releases, and no new major or minor version.
+The lab was tested with FRR 10.7.1.
+The lines `frr-stable` and `frr-10` follow the newest release.
+The FRR project fixes bugs in its two newest releases and security faults in the releases of the last year, and it makes a new release every four months.
+
+`Dockerfile.frr` names the line once, in the build argument `FRR_LINE`.
+To use another line, change `FRR_LINE` and the image tag `FRR` in `examples/internetinabox.py`.
+The example builds the image only when the tag is missing.
+The directories of https://deb.frrouting.org/frr/dists/trixie/ are the lines for Debian 13.
+
+apt takes the packages of the repository only with a signature of the key that `Dockerfile.frr` names by its fingerprint, `FRR_KEY`.
+If the FRR project signs with another key, the build stops at `apt-get update`.
+`FRR_KEY` is the key that signs the file `InRelease` of the repository. `keys.gpg` of the repository holds it, but the page https://deb.frrouting.org/ does not list it: the page lists three other keys.
+So the page cannot confirm a new key either. `gpg --list-packets` on the signature of `InRelease` shows the fingerprint of the new key. Have the FRR project confirm it, then change `FRR_KEY`.
+The build also stops if `frr` does not come from the repository of the FRR project.
+
 ## The networks
 
 | Network | IPv4 | IPv6 | Kind |
 |---|---|---|---|
 | `cnet-home` | 192.168.148.0/24 | 2001:db8:4cbd:1::/64 | libvirt network, bridge `cnet-home0`, behind the NAT of `homegw` |
+| `cnet-cgn` | 192.168.217.0/24 | 2001:db8:4cbd:100::/64, from the delegated prefix 2001:db8:4cbd:100::/56 | libvirt network, bridge `cnet-cgn0`, behind the NAT of `cgnhomegw` and the CG-NAT of `acccgn` |
 | `cnet-dmz` | 203.0.113.0/24 | 2001:db8:9ec3:1::/64 | libvirt network, bridge `cnet-dmz0` |
 | Compose | 198.51.100.0/24 | 2001:db8:9ec3:2::/64 | Docker network `internetinabox_default`, bridge `cnet-inetbox0` |
-| Links and LANs of the routers | /30 and /24 prefixes of 100.64.0.0/10 | /64 prefixes of 2001:db8::/32 | lab links |
+| Loopbacks, links and LANs of the routers | 198.18.0.0/15, 192.0.2.0/24 and 240.0.0.0/16, see below | /64 prefixes of 2001:db8::/32 | lab links |
+| WAN link of `cgnhomegw` | 100.72.13.216/30 | 2001:db8:4cbd:6::/64 | lab link |
 
-The two libvirt networks have no address of the host, no DHCP of libvirt and no NAT of libvirt.
+Each kind of network has its own look:
+
+- 192.168.x.x inside a home.
+- 100.64.x.x between the home behind the CG-NAT and its provider.
+- 192.52.193.x, the block of RFC 7450, for the public pool of the CG-NAT.
+- 198.18.x.x for the carriers of the "real" internet: the access provider and the two Tier-1 networks.
+- 192.0.2.x for AS 64500, all other networks of the internet, with the exit.
+- The documentation ranges 198.51.100.0/24 and 203.0.113.0/24 for the customers of the hosting provider.
+- 240.0.x.x inside the hosting provider, for its own routers and the links between them. See [The hosting provider](#the-hosting-provider).
+
+Each autonomous system has its own block:
+
+| AS | IPv4 | IPv6 |
+|---|---|---|
+| 64496 | 198.18.64.0/20 and 192.52.193.0/24 | 2001:db8:4cbd::/48 |
+| 64497 | 198.18.80.0/20 | 2001:db8:e102::/48 |
+| 64499 | 198.18.96.0/20 | 2001:db8:b964::/48 |
+| 64498 | 240.0.0.0/16, not announced | 2001:db8:9ec3::/48 |
+| 64500 | 192.0.2.0/24 | 2001:db8:3380::/48 |
+
+In each block of 198.18.0.0/15, the first /24 holds the loopbacks and the second /24 the links.
+In 192.0.2.0/24, the loopbacks start at .1 and the links at .64.
+In 240.0.0.0/16, the loopbacks are in 240.0.0.0/24 and the links in 240.0.1.0/24.
+198.18.128.0/20 holds the pool of NAT64 (see [The exit to the internet](#the-exit-to-the-internet)).
+The lab keeps 198.18.0.0/20 and 198.19.0.0/16 free.
+
+The three libvirt networks have no address of the host, no DHCP of libvirt and no NAT of libvirt.
 The lab serves them.
 A VM on `cnet-home` gets an address from 192.168.148.100 to 192.168.148.199 and a SLAAC address.
+A VM on `cnet-cgn` gets an address from 192.168.217.100 to 192.168.217.199 and a SLAAC address.
 A VM on `cnet-dmz` gets an address from 203.0.113.100 to 203.0.113.199 and a SLAAC address.
 The table `LINKS` of the script holds each address of the lab.
 
@@ -94,25 +151,120 @@ The table `LINKS` of the script holds each address of the lab.
 
 | AS | Role | Routers |
 |---|---|---|
-| 64496 | Access provider of the home network | `accedge`, `accborder` |
-| 64497 | Tier-1 network A | `t1aedge`, `t1apeer`, `t1acore` |
-| 64499 | Tier-1 network B | `t1bpeer`, `t1bedge`, `t1bcore` |
-| 64498 | Hosting provider of the server network and of the Compose project | `hostborder`, `servergw` |
-| 64500 | All other networks, with the exit | `internet` |
+| 64496 | Access provider of the two home networks | `accedge`, `accedge2`, `acccgn`, `accagg1`, `accagg2`, `acccore1`, `acccore2`, `accborder` |
+| 64497 | Tier-1 network A | `t1aedge`, `t1apeer`, `t1aedge2`, `t1acore1` to `t1acore4`, `t1arr1`, `t1arr2` |
+| 64499 | Tier-1 network B | `t1bpeer`, `t1bedge`, `t1bedge2`, `t1bcore1` to `t1bcore4`, `t1brr1`, `t1brr2` |
+| 64498 | Hosting provider of the server network and of the Compose project | `hostborder`, `hostcore1`, `hostcore2`, `servergw`, `appgw` |
+| 64500 | All other networks, with the exit | `internet`, `ineta`, `inetb` |
 
-The home gateway `homegw` runs no BGP.
-It has static default routes to its provider, as a real home router does.
+The two home gateways `homegw` and `cgnhomegw` run no BGP.
+Each has static default routes to its provider, as a real home router does.
+With them, the lab has 36 routers.
 
-- eBGP connects the autonomous systems. The two Tier-1 networks meet on the private peering link `t1apeer` to `t1bpeer`.
-- Inside each autonomous system, IS-IS carries the loopbacks and the links. iBGP runs between the loopbacks, as a full mesh.
-- The path from `cnet-home` to `cnet-dmz` has 9 routers: `homegw`, `accedge`, `accborder`, `t1aedge`, `t1apeer`, `t1bpeer`, `t1bedge`, `hostborder` and `servergw`.
-- When the peering link goes down, the traffic takes the path through the AS 64500. That path has 10 routers.
+The roles of the routers:
+
+- The access provider has two edge routers for its customers. `accedge` serves `cnet-home`, `accedge2` serves `cnet-cgn`. `acccgn` is the CG-NAT. It sits between `accedge2` and the rest of the network, so each IPv4 packet of `cnet-cgn` passes it. The two aggregation routers `accagg1` and `accagg2` connect the edge to the two core routers `acccore1` and `acccore2`. `accborder` is the border router to Tier-1 network A.
+- Each Tier-1 network has two sites with two core routers each. The four core routers form a ring. In Tier-1 network A, `t1aedge` at the first site connects the access provider. `t1apeer` at the second site connects Tier-1 network B, and `t1aedge2` connects AS 64500. In Tier-1 network B, `t1bpeer` at the first site connects Tier-1 network A. `t1bedge` at the second site connects the hosting provider, and `t1bedge2` connects AS 64500.
+- The hosting provider has a border router, two core routers, and one router for each server network: `servergw` for `cnet-dmz` and `appgw` for the Compose project.
+- In AS 64500, `ineta` connects Tier-1 network A and `inetb` connects Tier-1 network B. `internet` between them holds the exit.
+
+eBGP connects the autonomous systems.
+The two Tier-1 networks meet on the private peering link `t1apeer` to `t1bpeer`.
+Inside each autonomous system, IS-IS carries the loopbacks and the links, and iBGP runs between the loopbacks.
+
+The access provider and the two Tier-1 networks use route reflectors for iBGP.
+A full mesh of 8 or 9 routers needs 28 or 36 iBGP sessions, and each new router needs a session to each other router.
+With two route reflectors, each router has two sessions, and the system has 13 or 15.
+Large provider networks work this way.
+In the access provider, the two core routers are the route reflectors.
+The Tier-1 networks have two route reflectors of their own, `t1arr1` and `t1arr2`, as large networks often have.
+Each of them hangs on the two core routers of one site.
+The direct link between these two core routers is shorter, so no packet passes a route reflector.
+The hosting provider with 5 routers and AS 64500 with 3 routers use a full mesh.
+
+Inside an autonomous system, several paths of the same length can lead to the same place.
+IS-IS then uses all of them.
+These paths have the same number of routers.
+
+- The path from `cnet-home` to `cnet-dmz` has 16 routers: `homegw`, `accedge`, `accagg1` or `accagg2`, `acccore1` or `acccore2`, `accborder`, `t1aedge`, two core routers of Tier-1 network A, `t1apeer`, `t1bpeer`, two core routers of Tier-1 network B, `t1bedge`, `hostborder`, `hostcore1` or `hostcore2`, and `servergw`.
+- When the peering link goes down, the traffic takes the path through the AS 64500: `t1aedge2`, `ineta`, `internet`, `inetb` and `t1bedge2`. That path has 18 routers.
+- The path from `cnet-cgn` to `cnet-dmz` or to the Compose project has 17 routers. It starts with `cgnhomegw`, `accedge2` and `acccgn`.
+
+## The hosting provider
+
+The hosting provider is modelled on a large cloud.
+Such a cloud numbers its own routers from the old class E range 240.0.0.0/4, which never appears on the internet, and keeps its public addresses for its customers.
+
+- The loopbacks of the five routers are 240.0.0.1 to 240.0.0.5. The links between them are in 240.0.1.0/24. IS-IS and iBGP inside the provider run between these addresses.
+- No route of 240.0.0.0/4 goes into BGP. Over IPv4, the other providers learn only the networks of the customers, 203.0.113.0/24 of `cnet-dmz` and 198.51.100.0/24 of the Compose project, and the link from `hostborder` to `t1bedge` in the block of Tier-1 network B. IPv6 of the provider is as in the other systems.
+- No router outside the provider has a route to 240.0.0.0/4. The router `internet` has a blackhole route for it, so a packet to it from another network ends there and does not leave by the exit. From the homes, the routers of the provider do not answer at their addresses in 240.0.0.0/16. The networks of the customers answer as before.
+- A trace from a home to `cnet-dmz` shows `hostborder` with its address on the link to `t1bedge`, then `hostcore1` or `hostcore2`, then `servergw`, both with addresses of 240.0.1.0/24. A router sends its ICMP errors from the address of its link toward the sender. The reverse lookup of these addresses gives the names of the routers.
+- The routers of the provider are set up as all other routers: Containernet gives them their addresses, and their `frr.conf` has no special command. FRR 10.4 and later take an address of 240.0.0.0/4 as any other address. FRR before 10.4 needs the command `allow-reserved-ranges` for it, so the lab does not run on an older FRR.
+
+## The home behind the CG-NAT
+
+`cnet-cgn` is a home network as many access providers run it today.
+The provider has too few public IPv4 addresses for each customer.
+So it gives the home gateway an address from the shared address space 100.64.0.0/10 (RFC 6598).
+IPv6 has no such shortage, so the home gets native IPv6 without NAT.
+
+### IPv4: two NAT steps
+
+A packet from a VM on `cnet-cgn` to the outside passes two NAT steps:
+
+1. `cgnhomegw` masquerades 192.168.217.0/24 to its WAN address 100.72.13.218.
+2. `acccgn` translates 100.64.0.0/10 to an address of its pool 192.52.193.0/24.
+
+A server in the lab sees an address of the pool.
+`acccgn` gives each address of the shared address space the same address of the pool for all its connections.
+RFC 6888 calls this "paired" pooling.
+A packet to the pool without a translation goes to a blackhole route.
+
+In the lab, 100.64.0.0/10 is only on the link from `accedge2` to `cgnhomegw`.
+`acccgn` has a static route to this link.
+No route of the shared address space goes into BGP, so no route to it leaves AS 64496.
+RFC 6598 asks this of a provider.
+The routers of AS 64496 and the router `internet` have a blackhole route for 100.64.0.0/10.
+So a packet to another address of the shared address space ends in the lab and does not leave by the exit.
+
+### IPv6: a delegated prefix
+
+The provider follows RIPE-690, the best current practice of the RIPE community for IPv6 prefixes of end users, and RFC 7084 for the home gateway:
+
+- The home gets a persistent /56: 2001:db8:4cbd:100::/56.
+- It gets the prefix by DHCPv6 prefix delegation. Kea in `accedge2` is the DHCPv6 server, dhcpcd in `cgnhomegw` the client. The pool of Kea holds only this one prefix, so the home gets the same prefix at each start.
+- dhcpcd puts the first /64 of the prefix on the home network: 2001:db8:4cbd:100::1/64.
+- `cgnhomegw` sends router advertisements with this /64 and the DNS server 2001:db8:4cbd:100::2. A VM makes its address by SLAAC. `dhcpdns` sends no router advertisements on `cnet-cgn`, so the prefix on the network always comes from the delegation.
+- `accedge2` routes the /56 to `cgnhomegw`. The route is static, as the prefix is persistent. Kea does not make routes.
+- The WAN link has a global /64 from the provider, 2001:db8:4cbd:6::/64, as RIPE-690 recommends.
+
+The WAN addresses and the default routes of `cgnhomegw` are static, as with `homegw`.
+A real home gateway gets them by DHCPv4, by router advertisements or by DHCPv6.
+
+`cgnhomegw` has the simple security of RFC 6092 for IPv6:
+
+- The home can open each connection to the outside. The answers come back.
+- A connection from the outside into the home ends at `cgnhomegw`. It drops the packet.
+- An echo request from the outside reaches the home. RFC 4890 lists echo requests among the ICMPv6 messages that a firewall must not drop.
+
+### A VM on cnet-cgn
+
+A VM on `cnet-cgn` gets:
+
+- an IPv4 address from 192.168.217.100 to 192.168.217.199 by DHCP, with the gateway 192.168.217.1 and the DNS server 192.168.217.2,
+- a SLAAC address in 2001:db8:4cbd:100::/64, the default route and the DNS server 2001:db8:4cbd:100::2 from the router advertisements of `cgnhomegw`.
+
+[Attach a VM](#attach-a-vm) shows the interface element.
+Use `cnet-cgn` as the network.
 
 ## The exit to the internet
 
 The whole lab is behind two NAT steps.
 The router `internet` masquerades the lab to the exit link.
 `uplinknat` masquerades the exit link to the addresses of the host.
+A packet from `cnet-cgn` passes four NAT steps.
+The lab routers with NAT, `homegw`, `cgnhomegw`, `acccgn` and `internet`, drop each packet that their connection tracking marks invalid, for example a reset of a connection that they do not know.
+No NAT rule sees such a packet, so it would leave with the address that the NAT hides.
 
 The exit carries IPv4 only, for two reasons:
 
@@ -121,7 +273,7 @@ The exit carries IPv4 only, for two reasons:
 
 NAT64 and DNS64 in the router `internet` give the IPv6 of the lab the outside.
 The DNS server unbound gives each outside name an IPv6 address in 2001:db8:3380:64::/96.
-The translator tayga turns the IPv6 packets to these addresses into IPv4 packets.
+The translator tayga turns the IPv6 packets to these addresses into IPv4 packets from its pool 198.18.130.0/24.
 These IPv4 packets then take the two NAT steps.
 So a VM of the lab reaches each outside name over IPv6, as in many mobile networks.
 
@@ -130,12 +282,12 @@ So a VM of the lab reaches each outside name over IPv6, as in many mobile networ
 The Docker network has no IPv6 on purpose.
 For a network with IPv6, Docker turns on IPv6 forwarding for the whole machine and leaves it on.
 A machine that learns its own IPv6 route from router advertisements then loses that route.
-So `servergw` gives the services their IPv6.
+So `appgw` gives the services their IPv6.
 
 The override file `examples/compose_network/internetinabox.yaml` does these things:
 
 - It names the bridge `cnet-inetbox0` and gives the network 198.51.100.0/24.
-- `com.docker.network.bridge.inhibit_ipv4` keeps the address 198.51.100.1 off the bridge. The router `servergw` holds it.
+- `com.docker.network.bridge.inhibit_ipv4` keeps the address 198.51.100.1 off the bridge. The router `appgw` holds it.
 - The endpoint sysctl `net.ipv6.conf.IFNAME.disable_ipv6=0` keeps IPv6 on in each service. Docker disables IPv6 on an interface that it gives no IPv6 address.
 - The service `web` has a fixed MAC address. Its SLAAC address is therefore fixed: 2001:db8:9ec3:2:42:c6ff:fe33:640a.
 - The services ask the DNS server of the lab at 203.0.113.2.
@@ -145,7 +297,7 @@ The Docker network must have no IPv6, and each bridge must have `accept_ra` 0 or
 Else the example stops.
 
 The exit link `uplinknat-eth0` is the one lab interface on the host.
-It has the address 2001:db8:3380:3::1/64, so that each network of the lab has IPv6.
+It has the addresses 192.0.2.73/30 and 2001:db8:3380:3::1/64, so that each network of the lab has IPv6.
 The example sets its `accept_ra` to 0 when the link exists, before the first router starts.
 So the host takes no route and no address from the lab on it.
 The check above covers this interface too.
@@ -153,27 +305,60 @@ The check above covers this interface too.
 With the kernel module `br_netfilter`, the frames inside a bridge pass iptables and ip6tables.
 A FORWARD policy DROP then drops the frames of the lab.
 Docker also drops the frames to the Compose services that come through a bridge port.
-In that case, the example adds a rule for each of its three bridges that accepts these frames.
+In that case, the example adds a rule for each of its four bridges that accepts these frames.
 It also adds a rule that accepts the bridged frames to 198.51.100.0/24 before the rules of Docker.
 The stop removes these rules.
 
 ## DNS
 
-The domain of the lab is `example`.
-Each router and the hosts `dhcpdns`, `cpulimited` and `notools` have a name `<node>.example`.
-`web.example` names the Compose service.
-A router of an autonomous system has the name of its loopback.
-Each other node has the name of its first address, for example `homegw.example` is 192.168.148.1.
-A VM gets the name of its DHCP host name.
-`dhcpdns` keeps the names of `example` local and asks unbound for each other name.
+`dhcpdns` is the DNS server of the lab.
+Each organisation of the lab has a domain of its own under `example`:
+
+| Organisation | AS | Domain |
+|---|---|---|
+| Access provider of the two homes | 64496 | `homeisp.example` |
+| Tier-1 network A | 64497 | `westcarrier.example` |
+| Tier-1 network B | 64499 | `eastcarrier.example` |
+| Hosting provider | 64498 | `bigcloud.example` |
+| All other networks, with the exit | 64500 | `restofworld.example` |
+| The Compose project, a customer of the hosting provider | | `smallshop.example` |
+
+The names follow these rules:
+
+- The nodes keep their short names in the lab and in the CLI. Only DNS uses the names of the organisations.
+- A name says the role of the node in its organisation, for example `edge1.homeisp.example` for `accedge`, `peer.westcarrier.example` for `t1apeer` and `gw-servers.bigcloud.example` for `servergw`. The table `NAMES` of the script holds the name of each node. A name changes there.
+- The name of a router points to its loopback, IPv4 and IPv6. A node without a loopback has the name of its address toward its default route. For example, `ns.bigcloud.example` is `dhcpdns` with 203.0.113.2.
+- The reverse lookup of each address of a node gives its name, for the loopback and for each link. So a trace shows the names of the routers.
+- The home gateways are customers of the access provider: `home1.cust.homeisp.example` is `homegw`, `home2.cust.homeisp.example` is `cgnhomegw`. The only IPv4 address of `cgnhomegw` toward its provider is a shared address of the CG-NAT, so its name has only its IPv6 address. The reverse lookup of each of its addresses gives its name.
+- `www.smallshop.example` is the Compose service `web`. The reverse lookup of its addresses gives the names that the hosting provider gives them: `host-198-51-100-10.bigcloud.example` and `host-2001-db8-9ec3-2-42-c6ff-fe33-640a.bigcloud.example`. These names point to the addresses too.
+- `nat64.restofworld.example` is the NAT64 translator tayga in `internet`. `cpulimited` and `notools` are `demo-cpu.homeisp.example` and `demo-notools.westcarrier.example`.
+- A VM gets its DHCP host name in the domain `example`.
+
+`dhcpdns` answers the names of `example` and the reverse lookups of the ranges of the lab itself, also for an address without a name.
+These ranges are the ones in [Limits](#limits) and 2001:db8::/32.
+So the reverse lookup of a NAT64 address gets no name.
+`dhcpdns` asks unbound for each other name.
+
+The service `web` asks the DNS server of the lab:
+
+Not tested.
+
+```
+sudo docker exec internetinabox-web-1 getent hosts peer.westcarrier.example
+sudo docker exec internetinabox-web-1 getent hosts 198.18.81.37
+```
+
+The first command shows a loopback address of `t1apeer`.
+The second one shows the name of `t1apeer` for the address of its link to `t1bpeer`.
 
 ## Commands in the CLI
 
-Tested.
+Not tested.
 
 ```
 containernet> t1aedge vtysh -c 'show bgp ipv4 unicast 203.0.113.0/24'
 containernet> t1apeer vtysh -c 'show isis neighbor'
+containernet> t1arr1 vtysh -c 'show bgp ipv4 unicast summary'
 containernet> cpulimited ping -c 2 notools
 containernet> cpulimited ping -c 2 2001:db8:9ec3:2:42:c6ff:fe33:640a
 containernet> dhcpdns curl -s tftp://198.51.100.10/marker
@@ -183,9 +368,24 @@ containernet> dhcpdns curl -s -g tftp://[2001:db8:9ec3:2:42:c6ff:fe33:640a]/mark
 The CLI replaces the node name `notools` with its address.
 The service `web` serves its marker over TFTP.
 
+The home behind the CG-NAT:
+
+Not tested.
+
+```
+containernet> py acccgn.netCmd( 'iptables -t nat -v -n -L POSTROUTING' )
+containernet> cgnhomegw ip -6 address show dev cgnhomegw-eth0
+containernet> accedge2 cat /var/log/kea-dhcp6.log
+containernet> cgnhomegw cat /var/log/dhcpcd.log
+```
+
+The router image has no `iptables`.
+The example sets the NAT rules with the `iptables` of the host in the network namespace of the router.
+`netCmd()` runs a command in the same way.
+
 The failover:
 
-Tested.
+Not tested.
 
 ```
 containernet> link t1apeer t1bpeer down
@@ -202,7 +402,7 @@ A VM attaches to a libvirt network of the lab while the lab runs.
 It needs only DHCP on its interface.
 The interface element of the libvirt domain:
 
-Tested.
+Not tested.
 
 ```xml
 <interface type='network'>
@@ -223,12 +423,16 @@ That happens for example after SIGKILL or a power loss.
 - The Compose project.
 - The lab containers and switches.
 
+The NAT rules of the routers, the firewall of `cgnhomegw`, Kea and dhcpcd live in the lab containers.
+They end with the containers.
+
 These commands remove them:
 
 Not tested.
 
 ```
 sudo virsh net-destroy cnet-home; sudo virsh net-undefine cnet-home
+sudo virsh net-destroy cnet-cgn; sudo virsh net-undefine cnet-cgn
 sudo virsh net-destroy cnet-dmz; sudo virsh net-undefine cnet-dmz
 docker compose -p internetinabox down
 sudo env PATH="$PATH" mn -c
@@ -236,10 +440,13 @@ sudo env PATH="$PATH" mn -c
 
 ## Limits
 
-- The lab uses addresses from 100.64.0.0/10. A host behind carrier-grade NAT or with Tailscale uses this range too. Then some outside addresses can collide with lab addresses.
-- The lab also uses 192.168.148.0/24, 203.0.113.0/24 and 198.51.100.0/24. If the network or the DNS server of the host is in one of them, the lab routes these packets inside the lab.
+- The lab uses the blocks of 198.18.0.0/15 in the table of [the networks](#the-networks). Some VPN and proxy tools use 198.18.0.0/15 too. If the network or the DNS server of the host is in a range of the lab, the lab routes these packets inside the lab.
+- The lab also uses 192.168.148.0/24, 192.168.217.0/24, 192.0.2.0/24, 192.52.193.0/24, 203.0.113.0/24, 198.51.100.0/24, 100.64.0.0/10 and 240.0.0.0/4. The same holds for them. A host behind carrier-grade NAT or with Tailscale has addresses in 100.64.0.0/10. The lab does not reach them.
+- Windows drops each packet from or to 240.0.0.0/4 in its network stack. A Windows VM in the lab reaches the servers of the hosting provider, but its trace shows `* * *` for the routers of the provider, and it cannot ping them.
 - `web` has a SLAAC address. Docker gives no fixed IPv6 address on a network without IPv6.
 - `cpu=0.25` of `cpulimited` is a quarter of all cores of the host, not of one core.
 - No IPv6 packet leaves the lab. The lab reaches the outside over IPv6 only through NAT64.
+- The CG-NAT of `acccgn` is a SNAT rule of iptables with paired pooling. It has no limit of ports for each customer, no port control protocol and no log of the translations. RFC 6888 asks for these.
+- The firewall of `cgnhomegw` drops a connection from the outside at once. RFC 6092 recommends to answer a TCP connection attempt with an ICMPv6 error after 6 seconds.
 - The example needs Docker. Podman 5.4 refuses the MAC address of a service network in the override file. With a later Podman, the bridge of the Compose network takes router advertisements. So with Podman, the example ends at its start with a message and changes nothing.
 - The FRR routers run with the capability `SYS_ADMIN`. zebra and mgmtd of FRR end at their start without it.
