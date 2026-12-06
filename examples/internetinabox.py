@@ -648,7 +648,9 @@ def build( bridges, app, src=HERE ):
        src: the directory of the examples, for the image build
        returns: the running Containernet"""
     root = image( src )
-    net = Containernet( controller=None )
+    # The lab links are the only network of a container, unless
+    # addDocker() sets network_mode itself
+    net = Containernet( controller=None, dockerNetMode='none' )
     try:
         # stop() removes only the parts that net holds: a signal waits
         # while a container, a cgroup or a link is made
@@ -677,9 +679,8 @@ def addNodes( net, bridges, root ):
             net.addHost( name, cls=LinuxRouter, privatePids=True, ip=None )
         else:
             net.addHost( name, cls=InetboxRouter, root=root, ip=None )
-    net.addDocker( 'dhcpdns', dimage=DEBIAN, ip=None, network_mode='none' )
-    net.addDocker( 'notools', dimage='debian:13', ip=None,
-                   network_mode='none' )
+    net.addDocker( 'dhcpdns', dimage=DEBIAN, ip=None )
+    net.addDocker( 'notools', dimage='debian:13', ip=None )
     net.addHost( 'cpulimited', cls=CPULimitedHost, cpu=0.25, ip=None )
     exitNet = [ v4 for a, _, v4, _ in LINKS if a == 'uplinknat' ][ 0 ]
     net.addHost( 'uplinknat', cls=NAT, inNamespace=False, ip=None,

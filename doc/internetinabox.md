@@ -27,6 +27,7 @@ These features of Containernet are part of the lab:
 - The routers are plain hosts with their own PID, UTS and IPC namespaces (`privatePids=True`). The 35 routers with FRR run the programs of a Docker image without a container. [The routers](#the-routers) explains it.
 - The host `cpulimited` is a `CPULimitedHost` with a cgroup v2 limit.
 - The host `notools` runs on the image `debian:13`, which has no `ip` and no `ping`.
+- `Containernet( dockerNetMode='none' )` keeps each container off the Docker networks: its lab links are its only network.
 - `TCLink` gives the long lines a delay and the access lines of the homes a speed limit. See [Delay and speed](#delay-and-speed).
 - The `NAT` node `uplinknat` is the second of two NAT steps.
 - The router `internet` runs the NAT64 translator tayga with the tun device of the host.

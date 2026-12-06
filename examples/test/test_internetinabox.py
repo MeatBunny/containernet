@@ -672,6 +672,19 @@ class testInternetinabox( unittest.TestCase ):
                           '%d 100000' % ( 25000 * numCores() ) )
         self.assertEqual( net[ 'notools' ].cmd( 'command -v ip' ).strip(),
                           '' )
+        # dockerNetMode='none': a container has no interface of a Docker
+        # network, only lo and its lab links. The routers are no
+        # containers.
+        with self.subTest( 'only lab links in the containers' ):
+            for node in net.hosts:
+                if not isinstance( node, Docker ):
+                    continue
+                own = { 'lo' } | set( node.intfNames() )
+                self.assertEqual( node.dcli.inspect_container( node.dc )[
+                    'HostConfig' ][ 'NetworkMode' ], 'none', node.name )
+                self.assertEqual( set( re.findall(
+                    r'^\d+: ([^:@]+)', node.netCmd( 'ip -o link' ), re.M ) ),
+                    own, node.name )
         for ns in VMS:
             for addr in '198.18.82.10', '2001:db8:e102:10::10':
                 self.assertTrue( until( lambda: ping( ns, addr ), 10 ) )
