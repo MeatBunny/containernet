@@ -736,13 +736,13 @@ def shielded():
             signal.signal( s, handler )
 
 
-def accept( bridges, add=True ):
+def accept( bridges ):
     """With br_netfilter, the bridged frames of the lab pass iptables and
-       ip6tables. Add the rules that accept them, or remove them: in the
-       table filter for each bridge, and in the table raw for the frames
-       to the Compose network, before the rules of Docker that drop a
-       frame to a container from another interface. A rule goes only into
-       a table that exists."""
+       ip6tables. Add the rules that accept them: in the table filter for
+       each bridge, and in the table raw for the frames to the Compose
+       network, before the rules of Docker that drop a frame to a
+       container from another interface. A rule goes only into a table
+       that exists."""
     app = ip_interface( segments( 'appgw' )[ APPSWITCH ][ 0 ] ).network
     for ipt in 'iptables', 'ip6tables':
         conf = '/proc/sys/net/bridge/bridge-nf-call-' + ipt
@@ -755,11 +755,21 @@ def accept( bridges, add=True ):
                             '--physdev-is-in' % app ) )
         for table, rule in rules:
             rule += ' -m comment --comment internetinabox -j ACCEPT'
-            there = '-A ' + rule in saved
-            if add and calls and not there and '*' + table in saved:
+            if calls and '-A ' + rule not in saved and '*' + table in saved:
                 quietRun( '%s -t %s -I %s' % ( ipt, table, rule ) )
-            elif not add and there:
-                quietRun( '%s -t %s -D %s' % ( ipt, table, rule ) )
+
+
+def unaccept():
+    """Remove each rule of accept(), also of a bridge that the lab no
+       longer holds: net.stop() forgets the attached bridges"""
+    for ipt in 'iptables', 'ip6tables':
+        table = None
+        for line in quietRun( ipt + '-save', shell=True ).splitlines():
+            if line.startswith( '*' ):
+                table = line[ 1: ]
+            elif ( line.startswith( '-A ' ) and
+                   '--comment internetinabox ' in line ):
+                quietRun( '%s -t %s -D %s' % ( ipt, table, line[ 3: ] ) )
 
 
 def stop( net ):
@@ -775,7 +785,7 @@ def stop( net ):
                     node.monitor( timeoutms=1000 )
                 node.waiting = False
         net.stop()
-        accept( net.externals, add=False )
+        unaccept()
 
 
 def configure( net ):

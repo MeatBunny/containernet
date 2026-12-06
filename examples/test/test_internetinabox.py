@@ -679,10 +679,22 @@ class testInternetinabox( unittest.TestCase ):
                   if 'mininet-nat:uplinknat' in l ]
         self.assertEqual( len( rules ), 5 )
         self.assertEqual( len( set( rules ) ), 5 )
+        # The stop removes the rules that accept() adds with br_netfilter,
+        # also after net.stop() forgot the bridges. This machine can lack
+        # br_netfilter, so the test adds such a rule itself.
+        for ipt in 'iptables', 'ip6tables':
+            if '*filter' in self.before[ ipt + '-save' ]:
+                sh( '%s -I FORWARD -i %s -o %s -m comment --comment '
+                    'internetinabox -j ACCEPT' % ( ipt, BRIDGES[ 0 ],
+                                                   BRIDGES[ 0 ] ) )
         start = time.time()
         stop( net )
         self.net = None
         print( 'stop(): %.0f s' % ( time.time() - start ) )
+        with self.subTest( 'the stop removes the rules of accept()' ):
+            for ipt in 'iptables', 'ip6tables':
+                self.assertNotIn( 'internetinabox',
+                                  quietRun( ipt + '-save', shell=True ) )
         self.assertNotIn( 'mininet-nat:uplinknat', quietRun( 'iptables-save' ) )
         self.assertNotIn( 'cnxv', quietRun( 'ip -o link' ) )
         for br in BRIDGES:
