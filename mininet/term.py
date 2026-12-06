@@ -5,8 +5,11 @@ Utility functions to run a terminal (connected via socat(1)) on each host.
 Requires socat(1) and xterm(1).
 """
 
-from os import environ
+from glob import glob
+from os import environ, close, remove
 from os.path import exists, expanduser
+from subprocess import Popen, PIPE, DEVNULL
+from tempfile import mkstemp
 
 from mininet.log import error
 from mininet.util import quietRun, errRun
@@ -40,7 +43,38 @@ def tunnelX11( node, display=None):
         connection = r'TCP\:%s\:%s' % ( host, port )
         cmd = [ "socat", "TCP-LISTEN:%d,fork,reuseaddr" % port,
                 "EXEC:'mnexec -a 1 socat STDIO %s'" % connection ]
+    # The tunnel connects from the PID 1 of the machine. A node with
+    # privatePids has its own PID 1, so the tunnel runs only in the
+    # network namespace of the node.
+    if getattr( node, 'privatePids', False ):
+        return 'localhost:' + screen, node.popen(
+            cmd, mncmd=[ 'mnexec', '-d', 'nsenter', '-t', str( node.pid ),
+                         '-n' ] )
     return 'localhost:' + screen, node.popen( cmd )
+
+def x11Env( node, display=None ):
+    """The environment of an X client of the node, None for the default.
+       A node with privatePids has its own host name. The cookie of a TCP
+       display on the machine, as "ssh -X" makes it, is filed under the
+       host name of the machine, so the client finds none. It gets a copy
+       of the cookie for any host name in a file of its own, which
+       cleanUpScreens() removes."""
+    display = display or environ.get( 'DISPLAY', '' )
+    if ( not getattr( node, 'privatePids', False ) or
+         display.split( ':' )[ 0 ] in ( '', 'unix' ) ):
+        return None
+    out = errRun( [ 'xauth', 'nlist', display ] )[ 0 ]
+    # The family ffff of a cookie matches any address
+    cookies = ''.join( 'ffff' + line[ 4: ] + '\n'
+                       for line in out.splitlines() )
+    if not cookies:
+        return None
+    fd, path = mkstemp( prefix='mn-xauth-', dir='/tmp' )
+    close( fd )
+    Popen( [ 'xauth', '-f', path, 'nmerge', '-' ], stdin=PIPE,
+           stdout=DEVNULL, stderr=DEVNULL,
+           universal_newlines=True ).communicate( cookies )
+    return dict( environ, XAUTHORITY=path )
 
 def makeTerm( node, title='Node', term='xterm', display=None, cmd='bash'):
     """Create an X11 tunnel to the node and start up a terminal.
@@ -87,11 +121,13 @@ def makeTerm( node, title='Node', term='xterm', display=None, cmd='bash'):
         #      host, port ) ], stdout=PIPE, stdin=PIPE, stderr=PIPE )
         # return [ pipe, term ] if pipe else [ term ]
         return []
+    env = x11Env( node, display )
     display, tunnel = tunnelX11( node, display )
     if display is None:
         return []
     term = node.popen( cmds[ term ] +
-                       [ display, '-e', 'env TERM=ansi %s' % cmd ] )
+                       [ display, '-e', 'env TERM=ansi %s' % cmd ],
+                       env=env )
     return [ tunnel, term ] if tunnel else [ term ]
 
 def runX11( node, cmd ):
@@ -99,12 +135,14 @@ def runX11( node, cmd ):
     _display, tunnel = tunnelX11( node )
     if _display is None:
         return []
-    popen = node.popen( cmd )
+    popen = node.popen( cmd, env=x11Env( node ) )
     return [ tunnel, popen ]
 
 def cleanUpScreens():
-    "Remove moldy socat X11 tunnels."
+    "Remove moldy socat X11 tunnels and the cookie files of x11Env()."
     errRun( "pkill -9 -f mnexec.*socat" )
+    for path in glob( '/tmp/mn-xauth-*' ):
+        remove( path )
 
 def makeTerms( nodes, title='Node', term='xterm' ):
     """Create terminals.

@@ -401,6 +401,35 @@ for node in net.hosts + net.switches:
 # The script ends without net.stop()
 ```
 
+### Hosts with their own processes, host name and IPC
+
+A host of Mininet has its own network and its own mounts, but it shares the process list, the host name and the IPC objects of the machine. `privatePids=True` gives a host its own PID, UTS and IPC namespaces:
+
+```python
+r1 = net.addHost( 'r1', privatePids=True )
+```
+
+- `ps` in the host shows only the processes of the host. Its shell is process 1, and the host gets its own `/proc`.
+- `hostname` in the host prints `r1`, the name of the node. The host name of the machine does not change.
+- System V IPC objects (`ipcs`) and POSIX message queues of the host are its own. The host gets its own `/dev/mqueue`, if the machine has that directory.
+- The stop of the host ends each of its processes, also a daemon that detached itself. Without the option, such a daemon keeps running after `net.stop()`.
+- `cmd()`, `popen()`, `pexec()` and an `xterm` of the CLI run inside the namespaces. `host.pid` is the number of the shell on the machine. `host.lastPid` and `$!` are numbers inside the host: use them with commands in the host, for example `host.cmd( 'kill', host.lastPid )`. The `pid` of a `Popen` object from `popen()` is a helper process on the machine that passes signals on to the command and ends it when it dies.
+- Process 1 of a PID namespace gets a signal from inside the host only if it has a handler for it, so `kill 1` in the host does nothing.
+- `CPULimitedHost` takes the option too. A Docker host has its own PID and UTS namespaces, and its own IPC namespace unless `ipc_mode` of `addDocker()` shares one, so it ignores the option.
+
+When to use it instead of a Docker host:
+
+- The host needs no image and no engine. It runs the programs that are installed on the machine, so there is nothing to build or pull, and a lab of `Mininet` without Docker or Podman can use it.
+- The files of the machine are there. Scripts, configuration files, capture files and tools such as `tcpdump` or `strace` work in the host without a volume or a copy. `privateDirs` gives the host its own version of single directories, for example of `/var/run`.
+- A service ends with its host. A routing daemon or `dnsmasq` that detaches itself stops at `net.stop()`.
+- `ps`, `pkill` and `killall` in the host see and signal only the processes of that host. So a `pkill` in one host does not stop the same service in another host.
+- Programs that print or log the host name show the name of the node.
+- Programs that use System V shared memory, semaphores or POSIX message queues do not collide between hosts.
+- It suits labs with many nodes: such a host starts about twice as fast as a Docker host and needs about the same memory.
+- `CPULimitedHost` gives such a host a share of the CPU or its own cores.
+
+A Docker host is the better choice when a node needs its own distribution, its own packages or its own file system, when the software ships as an image, when a node needs a memory limit (`mem_limit`, `memswap_limit`) or another option of the engine, or when systemd must be the main process.
+
 ### A cleanup that keeps other bridges and containers
 
 `mn -c` removes only the Open vSwitch bridges and the containers that carry the mark of Containernet. Other Open vSwitch bridges, the bridges of a hypervisor such as libvirt, and the containers of other programs stay. Interfaces and node shells are still found by their names, see [Clean up a stopped lab](#clean-up-a-stopped-lab). The `NAT` node adds and removes only its own firewall rules, so the rules of Docker and libvirt stay. [Changed behavior](#changed-behavior) lists the details.
