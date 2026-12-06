@@ -111,7 +111,7 @@ The build also stops if `frr` does not come from the repository of the FRR proje
 | `cnet-cgn` | 192.168.217.0/24 | 2001:db8:4cbd:100::/64, from the delegated prefix 2001:db8:4cbd:100::/56 | libvirt network, bridge `cnet-cgn0`, behind the NAT of `cgnhomegw` and the CG-NAT of `acccgn` |
 | `cnet-dmz` | 203.0.113.0/24 | 2001:db8:9ec3:1::/64 | libvirt network, bridge `cnet-dmz0` |
 | Compose | 198.51.100.0/24 | 2001:db8:9ec3:2::/64 | Docker network `internetinabox_default`, bridge `cnet-inetbox0` |
-| Loopbacks, links and LANs of the routers | 198.18.0.0/15 and 240.0.0.0/16, see below | /64 prefixes of 2001:db8::/32 | lab links |
+| Loopbacks, links and LANs of the routers | 198.18.0.0/15, 192.0.2.0/24 and 240.0.0.0/16, see below | /64 prefixes of 2001:db8::/32 | lab links |
 | WAN link of `cgnhomegw` | 100.72.13.216/30 | 2001:db8:4cbd:6::/64 | lab link |
 
 Each kind of network has its own look:
@@ -119,7 +119,8 @@ Each kind of network has its own look:
 - 192.168.x.x inside a home.
 - 100.64.x.x between the home behind the CG-NAT and its provider.
 - 192.52.193.x, the block of RFC 7450, for the public pool of the CG-NAT.
-- 198.18.x.x for the carriers of the "real" internet: the access provider, the two Tier-1 networks and AS 64500.
+- 198.18.x.x for the carriers of the "real" internet: the access provider and the two Tier-1 networks.
+- 192.0.2.x for AS 64500, all other networks of the internet, with the exit.
 - The documentation ranges 198.51.100.0/24 and 203.0.113.0/24 for the customers of the hosting provider.
 - 240.0.x.x inside the hosting provider, for its own routers and the links between them. See [The hosting provider](#the-hosting-provider).
 
@@ -131,10 +132,12 @@ Each autonomous system has its own block:
 | 64497 | 198.18.80.0/20 | 2001:db8:e102::/48 |
 | 64499 | 198.18.96.0/20 | 2001:db8:b964::/48 |
 | 64498 | 240.0.0.0/16, not announced | 2001:db8:9ec3::/48 |
-| 64500 | 198.18.128.0/20 | 2001:db8:3380::/48 |
+| 64500 | 192.0.2.0/24 | 2001:db8:3380::/48 |
 
 In each block of 198.18.0.0/15, the first /24 holds the loopbacks and the second /24 the links.
+In 192.0.2.0/24, the loopbacks start at .1 and the links at .64.
 In 240.0.0.0/16, the loopbacks are in 240.0.0.0/24 and the links in 240.0.1.0/24.
+198.18.128.0/20 holds the pool of NAT64 (see [The exit to the internet](#the-exit-to-the-internet)).
 The lab keeps 198.18.0.0/20 and 198.19.0.0/16 free.
 
 The three libvirt networks have no address of the host, no DHCP of libvirt and no NAT of libvirt.
@@ -294,7 +297,7 @@ The Docker network must have no IPv6, and each bridge must have `accept_ra` 0 or
 Else the example stops.
 
 The exit link `uplinknat-eth0` is the one lab interface on the host.
-It has the addresses 198.18.129.9/30 and 2001:db8:3380:3::1/64, so that each network of the lab has IPv6.
+It has the addresses 192.0.2.73/30 and 2001:db8:3380:3::1/64, so that each network of the lab has IPv6.
 The example sets its `accept_ra` to 0 when the link exists, before the first router starts.
 So the host takes no route and no address from the lab on it.
 The check above covers this interface too.
@@ -438,7 +441,7 @@ sudo env PATH="$PATH" mn -c
 ## Limits
 
 - The lab uses the blocks of 198.18.0.0/15 in the table of [the networks](#the-networks). Some VPN and proxy tools use 198.18.0.0/15 too. If the network or the DNS server of the host is in a range of the lab, the lab routes these packets inside the lab.
-- The lab also uses 192.168.148.0/24, 192.168.217.0/24, 192.52.193.0/24, 203.0.113.0/24, 198.51.100.0/24, 100.64.0.0/10 and 240.0.0.0/4. The same holds for them. A host behind carrier-grade NAT or with Tailscale has addresses in 100.64.0.0/10. The lab does not reach them.
+- The lab also uses 192.168.148.0/24, 192.168.217.0/24, 192.0.2.0/24, 192.52.193.0/24, 203.0.113.0/24, 198.51.100.0/24, 100.64.0.0/10 and 240.0.0.0/4. The same holds for them. A host behind carrier-grade NAT or with Tailscale has addresses in 100.64.0.0/10. The lab does not reach them.
 - Windows drops each packet from or to 240.0.0.0/4 in its network stack. A Windows VM in the lab reaches the servers of the hosting provider, but its trace shows `* * *` for the routers of the provider, and it cannot ping them.
 - `web` has a SLAAC address. Docker gives no fixed IPv6 address on a network without IPv6.
 - `cpu=0.25` of `cpulimited` is a quarter of all cores of the host, not of one core.

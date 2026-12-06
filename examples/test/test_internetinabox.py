@@ -366,6 +366,18 @@ class testInternetinabox( unittest.TestCase ):
             self.assertEqual( f.read().strip(), '0' )
         self.assertIn( 'inet6 2001:db8:3380:3::1/64', quietRun(
             'ip -6 address show dev uplinknat-eth0' ) )
+        # AS 64500 numbers its routers and links from 192.0.2.0/24
+        with self.subTest( 'AS 64500 on 192.0.2.0/24' ):
+            self.assertIn( 'inet 192.0.2.73/30 ', quietRun(
+                'ip -4 address show dev uplinknat-eth0' ) )
+            for name, mine in ( ( 'internet', ( 1, 66, 70, 74 ) ),
+                                ( 'ineta', ( 2, 65 ) ),
+                                ( 'inetb', ( 3, 69 ) ) ):
+                out = net[ name ].netCmd( 'ip -4 -o address' )
+                self.assertEqual( { a for a in re.findall(
+                    r'inet ([\d.]+)/', out )
+                    if ip_address( a ) in ip_network( '192.0.2.0/24' ) },
+                                  { '192.0.2.%d' % i for i in mine } )
         found = {}
         for ns, sub, prefix in ( ( VMS[ 0 ], '192.168.148.0/24',
                                    '2001:db8:4cbd:1::/64' ),
@@ -429,8 +441,8 @@ class testInternetinabox( unittest.TestCase ):
                                            '2001:db8:9ec3:1::1' ) ),
                 ( 'ns.bigcloud.example', '203.0.113.2', '2001:db8:9ec3:1::2',
                   ( '192.168.148.2', '2001:db8:4cbd:100::2' ) ),
-                ( 'core.restofworld.example', '198.18.128.1',
-                  '2001:db8:3380:ff::1', ( '198.18.129.2',
+                ( 'core.restofworld.example', '192.0.2.1',
+                  '2001:db8:3380:ff::1', ( '192.0.2.66',
                                            '2001:db8:3380:1::2' ) ) ):
             for qtype, addr in ( 1, v4 ), ( 28, v6 ):
                 self.assertEqual( until( lambda: dns( name, qtype ), 10 ),
@@ -462,6 +474,7 @@ class testInternetinabox( unittest.TestCase ):
         # also of an address without a name: it asks unbound for none
         self.assertEqual( dns( '192.52.193.1', 12 ), [ 'NXDOMAIN' ] )
         self.assertEqual( dns( '240.0.255.1', 12 ), [ 'NXDOMAIN' ] )
+        self.assertEqual( dns( '192.0.2.200', 12 ), [ 'NXDOMAIN' ] )
         self.assertEqual( dns( '2001:db8:3380:64::1', 12 ), [ 'NXDOMAIN' ] )
         self.assertFalse( counted( net[ 'dhcpdns' ].netCmd(
             'iptables -v -x -n -L OUTPUT' ), ROUTERS[ 'internet' ][ 1 ] ) )

@@ -9,10 +9,11 @@ the NAT of a home gateway), cnet-cgn (192.168.217.0/24 behind the NAT of
 a home gateway and the carrier-grade NAT of its provider) and cnet-dmz
 (203.0.113.0/24). VMs can attach to all three. 36 FRR routers in five
 autonomous systems connect them, with eBGP between the systems and IS-IS
-and iBGP inside them. The carriers have addresses from 198.18.0.0/15.
-The hosting provider numbers its own routers from 240.0.0.0/16, a range
-that never leaves it, as a large cloud does. The Compose project of
-compose_network/ joins the lab on 198.51.100.0/24. Each network also has
+and iBGP inside them. The carriers have addresses from 198.18.0.0/15,
+the provider with the exit from 192.0.2.0/24. The hosting provider
+numbers its own routers from 240.0.0.0/16, a range that never leaves
+it, as a large cloud does. The Compose project of compose_network/
+joins the lab on 198.51.100.0/24. Each network also has
 IPv6 from 2001:db8::/32. The home behind the carrier-grade NAT gets its
 IPv6 prefix by DHCPv6 prefix delegation. The router internet holds the
 exit to the real internet, IPv4 only and behind two NAT steps. NAT64 and
@@ -68,9 +69,10 @@ LIBVIRT = ( ( 'cnet-home', 'cnet-home0', 's1' ),
 APP, APPSWITCH = 'internetinabox_default', 's5'
 
 # The routers: AS number, IPv4 and IPv6 loopback. Each system has its
-# own block of 198.18.0.0/15, and of 2001:db8::/32. The hosting provider
-# numbers its routers and the links between them from 240.0.0.0/16. The
-# home gateways run only static routes, as a home router does.
+# own block of 198.18.0.0/15 or 192.0.2.0/24, and of 2001:db8::/32. The
+# hosting provider numbers its routers and the links between them from
+# 240.0.0.0/16. The home gateways run only static routes, as a home
+# router does.
 ROUTERS = {
     'homegw': ( None, None, None ),
     'cgnhomegw': ( None, None, None ),
@@ -105,9 +107,9 @@ ROUTERS = {
     'hostcore2': ( 64498, '240.0.0.3', '2001:db8:9ec3:ff::3' ),
     'servergw': ( 64498, '240.0.0.4', '2001:db8:9ec3:ff::4' ),
     'appgw': ( 64498, '240.0.0.5', '2001:db8:9ec3:ff::5' ),
-    'internet': ( 64500, '198.18.128.1', '2001:db8:3380:ff::1' ),
-    'ineta': ( 64500, '198.18.128.2', '2001:db8:3380:ff::2' ),
-    'inetb': ( 64500, '198.18.128.3', '2001:db8:3380:ff::3' ),
+    'internet': ( 64500, '192.0.2.1', '2001:db8:3380:ff::1' ),
+    'ineta': ( 64500, '192.0.2.2', '2001:db8:3380:ff::2' ),
+    'inetb': ( 64500, '192.0.2.3', '2001:db8:3380:ff::3' ),
 }
 
 # The route reflectors. A system with route reflectors has iBGP only
@@ -184,9 +186,9 @@ LINKS = (
     ( 'appgw', 'hostcore2', '240.0.1.24/30', '2001:db8:9ec3:9::/64' ),
     ( 'appgw', 's5', '198.51.100.1/24', '2001:db8:9ec3:2::1/64' ),
     # AS 64500, all other networks, with the exit
-    ( 'ineta', 'internet', '198.18.129.0/30', '2001:db8:3380:1::/64' ),
-    ( 'inetb', 'internet', '198.18.129.4/30', '2001:db8:3380:2::/64' ),
-    ( 'uplinknat', 'internet', '198.18.129.8/30', '2001:db8:3380:3::/64' ),
+    ( 'ineta', 'internet', '192.0.2.64/30', '2001:db8:3380:1::/64' ),
+    ( 'inetb', 'internet', '192.0.2.68/30', '2001:db8:3380:2::/64' ),
+    ( 'uplinknat', 'internet', '192.0.2.72/30', '2001:db8:3380:3::/64' ),
     # The hosts
     ( 'dhcpdns', 's1', '192.168.148.2/24', '2001:db8:4cbd:1::2/64' ),
     ( 'dhcpdns', 's4', '203.0.113.2/24', '2001:db8:9ec3:1::2/64' ),
@@ -294,8 +296,8 @@ NAMES = {
 # The address ranges of the lab. dnsmasq answers their reverse lookups
 # itself and passes none on.
 RANGES = ( '192.168.148.0/24', '192.168.217.0/24', '198.18.0.0/15',
-           '198.51.100.0/24', '203.0.113.0/24', CGN[ 0 ], CGN[ 1 ], CLASSE,
-           '2001:db8::/32' )
+           '192.0.2.0/24', '198.51.100.0/24', '203.0.113.0/24', CGN[ 0 ],
+           CGN[ 1 ], CLASSE, '2001:db8::/32' )
 
 # Ctrl-C, and the signals that main() turns into an exit
 SIGNALS = { signal.SIGINT, signal.SIGTERM, signal.SIGHUP }
