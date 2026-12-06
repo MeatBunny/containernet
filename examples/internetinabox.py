@@ -62,6 +62,7 @@ from ipaddress import ip_address, ip_interface, ip_network
 
 import docker
 from mininet.cli import CLI
+from mininet.link import TCLink
 from mininet.log import info, setLogLevel
 from mininet.net import Containernet
 from mininet.node import CPULimitedHost, Node, OVSBridge
@@ -211,6 +212,23 @@ LINKS = (
     ( 'cpulimited', 's2', '198.18.66.10/24', '2001:db8:4cbd:2::10/64' ),
     ( 'notools', 's3', '198.18.82.10/24', '2001:db8:e102:10::10/64' ),
 )
+
+# The long lines and their one-way delay, the same in each direction. The
+# two sites of each Tier-1 network lie in two cities, and the two Tier-1
+# networks meet in a third region: the peering link and the lines of
+# AS 64500 between them are long too. A line inside one city has no
+# delay.
+DELAYS = {
+    ( 't1acore2', 't1acore3' ): '10ms', ( 't1acore4', 't1acore1' ): '10ms',
+    ( 't1bcore2', 't1bcore3' ): '10ms', ( 't1bcore4', 't1bcore1' ): '10ms',
+    ( 't1apeer', 't1bpeer' ): '15ms',
+    ( 'ineta', 'internet' ): '15ms', ( 'inetb', 'internet' ): '15ms',
+}
+
+# The access lines of the two homes and their speed in Mbit/s: down to
+# the home and up from it, as a VDSL line
+SPEEDS = { ( 'accedge', 'homegw' ): ( 100, 40 ),
+           ( 'accedge2', 'cgnhomegw' ): ( 100, 40 ) }
 
 # The prefix that accedge2 delegates to cgnhomegw by DHCPv6
 PD = '2001:db8:4cbd:100::/56'
@@ -672,9 +690,17 @@ def addNodes( net, bridges, root ):
         # A switch port has no address: Open vSwitch leaves out a port
         # with an address
         seg = b if isSwitch( b ) else ( a, b )
-        net.addLink( a, b, params1={ 'ip': segments( a )[ seg ][ 0 ] },
-                     params2={} if isSwitch( b ) else
-                     { 'ip': segments( b )[ seg ][ 0 ] } )
+        p1, p2 = ( {} if isSwitch( n ) else { 'ip': segments( n )[ seg ][ 0 ] }
+                   for n in ( a, b ) )
+        # tc shapes what an interface sends: a's end the way to b, b's end
+        # the way back.
+        shaped = ( a, b ) in DELAYS or ( a, b ) in SPEEDS
+        if shaped:
+            bw = SPEEDS.get( ( a, b ), ( None, None ) )
+            for p, speed in zip( ( p1, p2 ), bw ):
+                p.update( delay=DELAYS.get( ( a, b ) ), bw=speed )
+        net.addLink( a, b, cls=TCLink if shaped else None, params1=p1,
+                     params2=p2 )
     # The exit link is the one lab link in the namespace of the host. The
     # host takes no router advertisement on it.
     quietRun( 'sysctl -qw net.ipv6.conf.uplinknat-eth0.accept_ra=0' )

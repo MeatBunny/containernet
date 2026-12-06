@@ -27,6 +27,7 @@ These features of Containernet are part of the lab:
 - The routers are plain hosts with their own PID, UTS and IPC namespaces (`privatePids=True`). The 35 routers with FRR run the programs of a Docker image without a container. [The routers](#the-routers) explains it.
 - The host `cpulimited` is a `CPULimitedHost` with a cgroup v2 limit.
 - The host `notools` runs on the image `debian:13`, which has no `ip` and no `ping`.
+- `TCLink` gives the long lines a delay and the access lines of the homes a speed limit. See [Delay and speed](#delay-and-speed).
 - The `NAT` node `uplinknat` is the second of two NAT steps.
 - The router `internet` runs the NAT64 translator tayga with the tun device of the host.
 - The container `dhcpdns` serves DHCP, router advertisements and DNS, as the DHCP server of `examples/vmnet.py` does.
@@ -238,6 +239,32 @@ These paths have the same number of routers.
 - The path from `cnet-home` to `cnet-dmz` has 16 routers: `homegw`, `accedge`, `accagg1` or `accagg2`, `acccore1` or `acccore2`, `accborder`, `t1aedge`, two core routers of Tier-1 network A, `t1apeer`, `t1bpeer`, two core routers of Tier-1 network B, `t1bedge`, `hostborder`, `hostcore1` or `hostcore2`, and `servergw`.
 - When the peering link goes down, the traffic takes the path through the AS 64500: `t1aedge2`, `ineta`, `internet`, `inetb` and `t1bedge2`. That path has 18 routers.
 - The path from `cnet-cgn` to `cnet-dmz` or to the Compose project has 17 routers. It starts with `cgnhomegw`, `accedge2` and `acccgn`.
+
+## Delay and speed
+
+A real internet has long lines between cities, and a home has a line of limited speed.
+The lab gives these links a `TCLink` of Containernet, which sets the Linux traffic control `tc` on both ends.
+A link runs `tc` with `netCmd()`, so a router runs the `tc` of the host in its network namespace, and the router image needs no `tc`.
+The tables `DELAYS` and `SPEEDS` of the script hold the values.
+
+- Each Tier-1 network has two sites in two cities. The two lines between the sites have a delay of 10 ms in each direction.
+- The two Tier-1 networks meet in a third region. The peering link `t1apeer` to `t1bpeer` and the lines from `ineta` and `inetb` to `internet` have 15 ms.
+- The other links are in one city and have no delay.
+- The access lines of the two homes, `accedge` to `homegw` and `accedge2` to `cgnhomegw`, have 100 Mbit/s down to the home and 40 Mbit/s up, as a VDSL line.
+
+The path from `cnet-home` to `cnet-dmz` crosses three long lines: 10 + 15 + 10 ms.
+So a ping from a VM on `cnet-home` to a VM on `cnet-dmz` takes at least 70 ms.
+In the test, it took about 71 ms.
+After `link t1apeer t1bpeer down`, the path through AS 64500 crosses a line of Tier-1 network A and the two lines of AS 64500: 10 + 15 + 15 = 40 ms in each direction.
+
+Not tested.
+
+```
+containernet> homegw ping -c 3 203.0.113.2
+containernet> cpulimited ping -c 3 198.18.65.2
+```
+
+The first ping crosses the long lines, the second one only lines in one city.
 
 ## The hosting provider
 

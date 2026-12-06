@@ -18,10 +18,10 @@ import unittest
 from ipaddress import ip_address, ip_network
 
 import pytest
-from mininet.examples.internetinabox import ( APP, CGN, CLASSE, PD, ROOTS,
-                                             ROUTERS, InetboxRouter, build,
-                                             compose, hop, image, segments,
-                                             stop )
+from mininet.examples.internetinabox import ( APP, CGN, CLASSE, DELAYS, PD,
+                                             ROOTS, ROUTERS, SPEEDS,
+                                             InetboxRouter, build, compose,
+                                             hop, image, segments, stop )
 from mininet.node import Docker
 from mininet.nodelib import LinuxRouter
 from mininet.util import numCores, quietRun
@@ -142,6 +142,39 @@ while True:
     s.accept()[ 0 ].close()
 '''
 
+# A TCP transfer of argv[3] seconds on port 5001. argv[1]: send or
+# receive, argv[2]: the address to connect to, or listen. The receiver
+# prints the rate in Mbit/s from its first to its last byte.
+SPEED = r'''
+import socket, sys, time
+role, peer, secs = sys.argv[ 1 ], sys.argv[ 2 ], float( sys.argv[ 3 ] )
+if peer == 'listen':
+    srv = socket.create_server( ( '', 5001 ) )
+    srv.settimeout( 20 )
+    s = srv.accept()[ 0 ]
+else:
+    for _ in range( 20 ):
+        try:
+            s = socket.create_connection( ( peer, 5001 ), timeout=20 )
+            break
+        except OSError:
+            time.sleep( 0.5 )
+s.settimeout( 20 )
+if role == 'send':
+    end = time.time() + secs
+    while time.time() < end:
+        s.sendall( bytes( 65536 ) )
+    s.close()
+else:
+    n, first = 0, None
+    while True:
+        d = s.recv( 65536 )
+        if not d:
+            break
+        first, n = first or time.time(), n + len( d )
+    print( '%.1f' % ( n * 8e-6 / ( time.time() - first ) ) )
+'''
+
 # The router advertisements on the interface argv[1] for argv[2] seconds,
 # after a router solicitation. Prints the link-local address of the
 # sender with each prefix and each DNS server in them.
@@ -195,6 +228,15 @@ def ping( ns, addr, ttl=None ):
     else:
         m = re.search( r'ttl=(\d+)', out )
     return ( m.group( 1 ) if ttl else int( m.group( 1 ) ) ) if m else None
+
+
+def rtt( ns, addr ):
+    "The shortest round-trip time in ms of three pings from the stand-in ns"
+    out = subprocess.run( [ 'ip', 'netns', 'exec', ns, 'ping', '-n', '-c', '3',
+                            '-i', '0.2', addr ], stdout=subprocess.PIPE,
+                          universal_newlines=True ).stdout
+    m = re.search( r'= ([\d.]+)/', out )
+    return float( m.group( 1 ) ) if m else None
 
 
 def dns( name, qtype, ns=VMS[ 0 ], server='192.168.148.2' ):
@@ -521,6 +563,7 @@ class testInternetinabox( unittest.TestCase ):
         self.assertTrue( counted( quietRun( ipt + '-v -x -n -L INPUT' ),
                                   '198.18.65.2' ) )
         self.assertIsNone( ping( VMS[ 1 ], home[ 0 ] ) )
+        self.lines( dmz )
         self.cloud( dmz )
         # A reset that conntrack marks INVALID passes no NAT rule: homegw
         # and internet drop it, so that it does not leave with the address
@@ -662,6 +705,39 @@ class testInternetinabox( unittest.TestCase ):
             self.assertEqual( routerState(), ( [], [] ) )
         self.tearDown()
         self.assertHost( list( self.before ) )
+
+    def lines( self, dmz ):
+        """The delay of the long lines and the speed of the home line.
+           dmz: the addresses of the dmz stand-in."""
+        # From the home to dmz, the path crosses one of the two lines
+        # between the sites of each Tier-1 network and the peering link
+        groups = ( ( ( 't1acore2', 't1acore3' ), ( 't1acore4', 't1acore1' ) ),
+                   ( ( 't1apeer', 't1bpeer' ), ),
+                   ( ( 't1bcore2', 't1bcore3' ), ( 't1bcore4', 't1bcore1' ) ) )
+        least, most = ( 2 * sum( f( int( DELAYS[ l ][ :-2 ] ) for l in g )
+                                 for g in groups ) for f in ( min, max ) )
+        with self.subTest( 'delay of the long lines' ):
+            for addr in dmz:
+                best = rtt( VMS[ 0 ], addr )
+                print( 'round trip from the home to %s: %s ms, the long lines '
+                       'give %d ms' % ( addr, best, least ) )
+                self.assertTrue( best and least <= best < most + 100, best )
+        # A transfer of 3 seconds between the home and cpulimited, a host
+        # of the access provider behind accedge, down and up
+        host = self.net[ 'cpulimited' ]
+        addr = segments( 'cpulimited' )[ 's2' ][ 0 ].split( '/' )[ 0 ]
+        for down, limit in zip( ( True, False ),
+                                SPEEDS[ ( 'accedge', 'homegw' ) ] ):
+            with self.subTest( 'speed of the home line', down=down ):
+                srv = host.popen( [ sys.executable, '-c', SPEED,
+                                   'send' if down else 'receive', 'listen',
+                                   '3' ], universal_newlines=True )
+                out = inVm( VMS[ 0 ], sys.executable, '-c', SPEED,
+                            'receive' if down else 'send', addr, '3' )
+                out += srv.communicate( timeout=30 )[ 0 ]
+                print( 'home line %s: %s Mbit/s, limit %d'
+                       % ( 'down' if down else 'up', out.strip(), limit ) )
+                self.assertLess( float( out ), limit * 1.1 )
 
     def cloud( self, dmz ):
         """The hosting provider numbers its routers and the links between
