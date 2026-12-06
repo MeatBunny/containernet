@@ -221,7 +221,7 @@ class testInternetinabox( unittest.TestCase ):
                     "vtysh -c 'show isis neighbor'" ) ) )
             return ( up, adj )
 
-        result = until( lambda: routing() == ( 52, 16 ), 120 )
+        result = until( lambda: routing() == ( 228, 88 ), 120 )
         print( 'BGP sessions and IS-IS adjacencies: %s after %.0f s'
                % ( routing(), time.time() - start ) )
         self.assertTrue( result )
@@ -265,6 +265,11 @@ class testInternetinabox( unittest.TestCase ):
         found = self.lab()
         net = self.net
         home, dmz = found[ VMS[ 0 ] ], found[ VMS[ 1 ] ]
+        # 33 routers in five autonomous systems. lab() counted their BGP
+        # sessions and IS-IS adjacencies.
+        self.assertEqual( len( ROUTERS ), 33 )
+        self.assertEqual( len( { a for a, _, _ in ROUTERS.values() if a } ),
+                          5 )
         # DNS of the lab
         for name, qtype, addr in ( ( 'web.example', 1, WEB[ 0 ] ),
                                    ( 'web.example', 28, WEB[ 1 ] ),
@@ -272,7 +277,7 @@ class testInternetinabox( unittest.TestCase ):
                                      '198.18.80.2' ) ):
             self.assertEqual( until( lambda: dns( name, qtype ), 10 ),
                               [ addr ] )
-        # 9 routers from home to dmz. The NAT of homegw: the dmz stand-in
+        # 16 routers from home to dmz. The NAT of homegw: the dmz stand-in
         # sees the address of homegw at its provider, and the home network
         # has no route from the outside.
         ipt = 'ip netns exec %s iptables ' % VMS[ 1 ]
@@ -280,13 +285,13 @@ class testInternetinabox( unittest.TestCase ):
             'echo-request' )
         for v in 0, 1:
             self.assertEqual( until( lambda: ping( VMS[ 0 ], dmz[ v ] ), 10 ),
-                              55 )
+                              48 )
             self.assertEqual( until( lambda: ping( VMS[ 1 ], home[ 1 ] ),
-                                     10 ), 55 )
+                                     10 ), 48 )
         self.assertRegex( quietRun( ipt + '-v -x -n -L INPUT' ),
                           r'(?m)^\s*[1-9]\d*\s+\d+\s.*198\.18\.65\.2 ' )
         self.assertIsNone( ping( VMS[ 1 ], home[ 0 ] ) )
-        # The Compose network: IPv4 only for Docker, IPv6 from servergw
+        # The Compose network: IPv4 only for Docker, IPv6 from appgw
         self.assertEqual( quietRun( 'docker network inspect -f '
                                     '{{.EnableIPv6}} ' + APP ).strip(),
                           'false' )
@@ -296,7 +301,7 @@ class testInternetinabox( unittest.TestCase ):
                                     'scope global' ), '' )
 
         def web():
-            "The IPv6 addresses of web if it has its route from servergw"
+            "The IPv6 addresses of web if it has its route from appgw"
             return ( 'proto ra' in service( 'web', 'ip -6 route show default' )
                      and addrs6( service( 'web', 'ip -6 address' ),
                                  '2001:db8::/32' ) )
@@ -309,7 +314,7 @@ class testInternetinabox( unittest.TestCase ):
         for v in 0, 1:
             self.assertTrue( until( lambda: ping( VMS[ 0 ], WEB[ v ] ), 10 ) )
             self.assertEqual( until( lambda: ping( VMS[ 1 ], WEB[ v ] ), 10 ),
-                              63 )
+                              61 )
         # web reaches the dmz stand-in with its own IPv6 address
         # A counter rule in the stand-in counts the echo requests by source
         ip6t = 'ip netns exec %s ip6tables ' % VMS[ 1 ]
@@ -348,7 +353,7 @@ class testInternetinabox( unittest.TestCase ):
                           [ WEB[ 1 ] ] )
         # The failover: the peering link goes down, the path takes the AS
         # internet, then the link comes back
-        for status, hops in ( 'down', 54 ), ( 'up', 55 ):
+        for status, hops in ( 'down', 46 ), ( 'up', 48 ):
             net.configLinkStatus( 't1apeer', 't1bpeer', status )
             start = time.time()
             for v in 0, 1:

@@ -6,7 +6,7 @@ It has two purposes:
 - It is a showcase of the new features of Containernet.
 - It is an example of a fake internet for a lab. VMs on two libvirt networks get addresses, names and routes as on the real internet.
 
-The lab has 12 FRR routers in five autonomous systems, a home network behind NAT, a server network and a Docker Compose project.
+The lab has 33 FRR routers in five autonomous systems, a home network behind NAT, a server network and a Docker Compose project.
 Each network has IPv4 and IPv6.
 One exit leads to the real internet.
 
@@ -44,7 +44,7 @@ The lab needs a machine of at least this size:
 | Disk | 1 GB free | The router image `containernet_example:frr` uses 330 MB. |
 | Time | 3 minutes for the first start | The first start with the image build took 86 to 112 seconds until all 52 BGP sessions were up. A later start took 54 to 59 seconds. The stop took 11 to 17 seconds. |
 
-The measurements come from a test on a VM with 4 cores and 8 GB of memory.
+The measurements come from a test of the lab with 12 routers on a VM with 4 cores and 8 GB of memory.
 The minimum values have a margin of about two to three times.
 
 ## Start and stop
@@ -115,19 +115,43 @@ The table `LINKS` of the script holds each address of the lab.
 
 | AS | Role | Routers |
 |---|---|---|
-| 64496 | Access provider of the home network | `accedge`, `accborder` |
-| 64497 | Tier-1 network A | `t1aedge`, `t1apeer`, `t1acore` |
-| 64499 | Tier-1 network B | `t1bpeer`, `t1bedge`, `t1bcore` |
-| 64498 | Hosting provider of the server network and of the Compose project | `hostborder`, `servergw` |
-| 64500 | All other networks, with the exit | `internet` |
+| 64496 | Access provider of the home network | `accedge`, `accagg1`, `accagg2`, `acccore1`, `acccore2`, `accborder` |
+| 64497 | Tier-1 network A | `t1aedge`, `t1apeer`, `t1aedge2`, `t1acore1` to `t1acore4`, `t1arr1`, `t1arr2` |
+| 64499 | Tier-1 network B | `t1bpeer`, `t1bedge`, `t1bedge2`, `t1bcore1` to `t1bcore4`, `t1brr1`, `t1brr2` |
+| 64498 | Hosting provider of the server network and of the Compose project | `hostborder`, `hostcore1`, `hostcore2`, `servergw`, `appgw` |
+| 64500 | All other networks, with the exit | `internet`, `ineta`, `inetb` |
 
 The home gateway `homegw` runs no BGP.
 It has static default routes to its provider, as a real home router does.
+With it, the lab has 33 routers.
 
-- eBGP connects the autonomous systems. The two Tier-1 networks meet on the private peering link `t1apeer` to `t1bpeer`.
-- Inside each autonomous system, IS-IS carries the loopbacks and the links. iBGP runs between the loopbacks, as a full mesh.
-- The path from `cnet-home` to `cnet-dmz` has 9 routers: `homegw`, `accedge`, `accborder`, `t1aedge`, `t1apeer`, `t1bpeer`, `t1bedge`, `hostborder` and `servergw`.
-- When the peering link goes down, the traffic takes the path through the AS 64500. That path has 10 routers.
+The roles of the routers:
+
+- The access provider has the edge router `accedge` for its customers. The two aggregation routers `accagg1` and `accagg2` connect the edge to the two core routers `acccore1` and `acccore2`. `accborder` is the border router to Tier-1 network A.
+- Each Tier-1 network has two sites with two core routers each. The four core routers form a ring. In Tier-1 network A, `t1aedge` at the first site connects the access provider. `t1apeer` at the second site connects Tier-1 network B, and `t1aedge2` connects AS 64500. In Tier-1 network B, `t1bpeer` at the first site connects Tier-1 network A. `t1bedge` at the second site connects the hosting provider, and `t1bedge2` connects AS 64500.
+- The hosting provider has a border router, two core routers, and one router for each server network: `servergw` for `cnet-dmz` and `appgw` for the Compose project.
+- In AS 64500, `ineta` connects Tier-1 network A and `inetb` connects Tier-1 network B. `internet` between them holds the exit.
+
+eBGP connects the autonomous systems.
+The two Tier-1 networks meet on the private peering link `t1apeer` to `t1bpeer`.
+Inside each autonomous system, IS-IS carries the loopbacks and the links, and iBGP runs between the loopbacks.
+
+The access provider and the two Tier-1 networks use route reflectors for iBGP.
+A full mesh of 6 or 9 routers needs 15 or 36 iBGP sessions, and each new router needs a session to each other router.
+With two route reflectors, each router has two sessions, and the system has 9 or 15.
+Large provider networks work this way.
+In the access provider, the two core routers are the route reflectors.
+The Tier-1 networks have two route reflectors of their own, `t1arr1` and `t1arr2`, as large networks often have.
+Each of them hangs on the two core routers of one site.
+The direct link between these two core routers is shorter, so no packet passes a route reflector.
+The hosting provider with 5 routers and AS 64500 with 3 routers use a full mesh.
+
+Inside an autonomous system, several paths of the same length can lead to the same place.
+IS-IS then uses all of them.
+These paths have the same number of routers.
+
+- The path from `cnet-home` to `cnet-dmz` has 16 routers: `homegw`, `accedge`, `accagg1` or `accagg2`, `acccore1` or `acccore2`, `accborder`, `t1aedge`, two core routers of Tier-1 network A, `t1apeer`, `t1bpeer`, two core routers of Tier-1 network B, `t1bedge`, `hostborder`, `hostcore1` or `hostcore2`, and `servergw`.
+- When the peering link goes down, the traffic takes the path through the AS 64500: `t1aedge2`, `ineta`, `internet`, `inetb` and `t1bedge2`. That path has 18 routers.
 
 ## The exit to the internet
 
@@ -151,12 +175,12 @@ So a VM of the lab reaches each outside name over IPv6, as in many mobile networ
 The Docker network has no IPv6 on purpose.
 For a network with IPv6, Docker turns on IPv6 forwarding for the whole machine and leaves it on.
 A machine that learns its own IPv6 route from router advertisements then loses that route.
-So `servergw` gives the services their IPv6.
+So `appgw` gives the services their IPv6.
 
 The override file `examples/compose_network/internetinabox.yaml` does these things:
 
 - It names the bridge `cnet-inetbox0` and gives the network 198.51.100.0/24.
-- `com.docker.network.bridge.inhibit_ipv4` keeps the address 198.51.100.1 off the bridge. The router `servergw` holds it.
+- `com.docker.network.bridge.inhibit_ipv4` keeps the address 198.51.100.1 off the bridge. The router `appgw` holds it.
 - The endpoint sysctl `net.ipv6.conf.IFNAME.disable_ipv6=0` keeps IPv6 on in each service. Docker disables IPv6 on an interface that it gives no IPv6 address.
 - The service `web` has a fixed MAC address. Its SLAAC address is therefore fixed: 2001:db8:9ec3:2:42:c6ff:fe33:640a.
 - The services ask the DNS server of the lab at 203.0.113.2.
@@ -195,6 +219,7 @@ Not tested.
 ```
 containernet> t1aedge vtysh -c 'show bgp ipv4 unicast 203.0.113.0/24'
 containernet> t1apeer vtysh -c 'show isis neighbor'
+containernet> t1arr1 vtysh -c 'show bgp ipv4 unicast summary'
 containernet> cpulimited ping -c 2 notools
 containernet> cpulimited ping -c 2 2001:db8:9ec3:2:42:c6ff:fe33:640a
 containernet> dhcpdns curl -s tftp://198.51.100.10/marker

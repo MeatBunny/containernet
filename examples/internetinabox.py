@@ -6,7 +6,7 @@ Containernet 4.x
 
 The lab makes two libvirt networks: cnet-home (192.168.148.0/24 behind
 the NAT of a home gateway) and cnet-dmz (203.0.113.0/24). VMs can attach
-to both. 12 FRR routers in five autonomous systems connect them, with
+to both. 33 FRR routers in five autonomous systems connect them, with
 eBGP between the systems and IS-IS and iBGP inside them. The carriers
 have addresses from 198.18.0.0/15, the hosting provider from
 192.0.2.0/24. The Compose project of compose_network/ joins the lab on
@@ -65,42 +65,111 @@ APP, APPSWITCH = 'internetinabox_default', 's5'
 ROUTERS = {
     'homegw': ( None, None, None ),
     'accedge': ( 64496, '198.18.64.1', '2001:db8:4cbd:ff::1' ),
-    'accborder': ( 64496, '198.18.64.8', '2001:db8:4cbd:ff::2' ),
+    'accagg1': ( 64496, '198.18.64.4', '2001:db8:4cbd:ff::4' ),
+    'accagg2': ( 64496, '198.18.64.5', '2001:db8:4cbd:ff::5' ),
+    'acccore1': ( 64496, '198.18.64.6', '2001:db8:4cbd:ff::6' ),
+    'acccore2': ( 64496, '198.18.64.7', '2001:db8:4cbd:ff::7' ),
+    'accborder': ( 64496, '198.18.64.8', '2001:db8:4cbd:ff::8' ),
     't1aedge': ( 64497, '198.18.80.1', '2001:db8:e102:ff::1' ),
     't1apeer': ( 64497, '198.18.80.2', '2001:db8:e102:ff::2' ),
-    't1acore': ( 64497, '198.18.80.4', '2001:db8:e102:ff::3' ),
+    't1aedge2': ( 64497, '198.18.80.3', '2001:db8:e102:ff::3' ),
+    't1acore1': ( 64497, '198.18.80.4', '2001:db8:e102:ff::4' ),
+    't1acore2': ( 64497, '198.18.80.5', '2001:db8:e102:ff::5' ),
+    't1acore3': ( 64497, '198.18.80.6', '2001:db8:e102:ff::6' ),
+    't1acore4': ( 64497, '198.18.80.7', '2001:db8:e102:ff::7' ),
+    't1arr1': ( 64497, '198.18.80.8', '2001:db8:e102:ff::8' ),
+    't1arr2': ( 64497, '198.18.80.9', '2001:db8:e102:ff::9' ),
     't1bpeer': ( 64499, '198.18.96.1', '2001:db8:b964:ff::1' ),
     't1bedge': ( 64499, '198.18.96.2', '2001:db8:b964:ff::2' ),
-    't1bcore': ( 64499, '198.18.96.4', '2001:db8:b964:ff::3' ),
+    't1bedge2': ( 64499, '198.18.96.3', '2001:db8:b964:ff::3' ),
+    't1bcore1': ( 64499, '198.18.96.4', '2001:db8:b964:ff::4' ),
+    't1bcore2': ( 64499, '198.18.96.5', '2001:db8:b964:ff::5' ),
+    't1bcore3': ( 64499, '198.18.96.6', '2001:db8:b964:ff::6' ),
+    't1bcore4': ( 64499, '198.18.96.7', '2001:db8:b964:ff::7' ),
+    't1brr1': ( 64499, '198.18.96.8', '2001:db8:b964:ff::8' ),
+    't1brr2': ( 64499, '198.18.96.9', '2001:db8:b964:ff::9' ),
     'hostborder': ( 64498, '192.0.2.1', '2001:db8:9ec3:ff::1' ),
-    'servergw': ( 64498, '192.0.2.4', '2001:db8:9ec3:ff::2' ),
+    'hostcore1': ( 64498, '192.0.2.2', '2001:db8:9ec3:ff::2' ),
+    'hostcore2': ( 64498, '192.0.2.3', '2001:db8:9ec3:ff::3' ),
+    'servergw': ( 64498, '192.0.2.4', '2001:db8:9ec3:ff::4' ),
+    'appgw': ( 64498, '192.0.2.5', '2001:db8:9ec3:ff::5' ),
     'internet': ( 64500, '198.18.128.1', '2001:db8:3380:ff::1' ),
+    'ineta': ( 64500, '198.18.128.2', '2001:db8:3380:ff::2' ),
+    'inetb': ( 64500, '198.18.128.3', '2001:db8:3380:ff::3' ),
 }
+
+# The route reflectors. A system with route reflectors has iBGP only
+# between a reflector and each other router. A system without them has a
+# full mesh.
+REFLECTORS = { 'acccore1', 'acccore2', 't1arr1', 't1arr2', 't1brr1',
+               't1brr2' }
 
 # The links in the order of addLink(). Toward a switch: the IPv4 and IPv6
 # addresses of the node. Between two nodes: the two prefixes, the first
 # node gets .1 and ::1, the second .2 and ::2.
 LINKS = (
+    # AS 64496, the access provider, with the home network
     ( 'homegw', 's1', '192.168.148.1/24', '2001:db8:4cbd:1::1/64' ),
     ( 'accedge', 'homegw', '198.18.65.0/30', '2001:db8:4cbd:3::/64' ),
-    ( 'accedge', 'accborder', '198.18.65.4/30', '2001:db8:4cbd:4::/64' ),
     ( 'accedge', 's2', '198.18.66.1/24', '2001:db8:4cbd:2::1/64' ),
+    ( 'accedge', 'accagg1', '198.18.65.4/30', '2001:db8:4cbd:4::/64' ),
+    ( 'accedge', 'accagg2', '198.18.65.8/30', '2001:db8:4cbd:5::/64' ),
+    ( 'accagg1', 'acccore1', '198.18.65.24/30', '2001:db8:4cbd:a::/64' ),
+    ( 'accagg2', 'acccore2', '198.18.65.28/30', '2001:db8:4cbd:b::/64' ),
+    ( 'acccore1', 'acccore2', '198.18.65.32/30', '2001:db8:4cbd:c::/64' ),
+    ( 'acccore1', 'accborder', '198.18.65.36/30', '2001:db8:4cbd:d::/64' ),
+    ( 'acccore2', 'accborder', '198.18.65.40/30', '2001:db8:4cbd:e::/64' ),
+    # AS 64497, Tier-1 network A: two sites with two core routers each
     ( 't1aedge', 'accborder', '198.18.81.0/30', '2001:db8:e102:1::/64' ),
-    ( 't1aedge', 't1apeer', '198.18.81.4/30', '2001:db8:e102:2::/64' ),
-    ( 't1aedge', 't1acore', '198.18.81.8/30', '2001:db8:e102:4::/64' ),
-    ( 't1apeer', 't1acore', '198.18.81.12/30', '2001:db8:e102:3::/64' ),
+    ( 't1aedge', 't1acore1', '198.18.81.4/30', '2001:db8:e102:2::/64' ),
+    ( 't1aedge', 't1acore2', '198.18.81.8/30', '2001:db8:e102:3::/64' ),
+    ( 't1acore1', 't1acore2', '198.18.81.12/30', '2001:db8:e102:4::/64' ),
+    ( 't1acore2', 't1acore3', '198.18.81.16/30', '2001:db8:e102:5::/64' ),
+    ( 't1acore3', 't1acore4', '198.18.81.20/30', '2001:db8:e102:6::/64' ),
+    ( 't1acore4', 't1acore1', '198.18.81.24/30', '2001:db8:e102:7::/64' ),
+    ( 't1apeer', 't1acore3', '198.18.81.28/30', '2001:db8:e102:8::/64' ),
+    ( 't1apeer', 't1acore4', '198.18.81.32/30', '2001:db8:e102:9::/64' ),
     ( 't1apeer', 's3', '198.18.82.1/24', '2001:db8:e102:10::1/64' ),
-    ( 't1apeer', 't1bpeer', '198.18.81.36/30', '2001:db8:e102:5::/64' ),
-    ( 't1bpeer', 't1bedge', '198.18.97.0/30', '2001:db8:b964:1::/64' ),
-    ( 't1bpeer', 't1bcore', '198.18.97.4/30', '2001:db8:b964:3::/64' ),
-    ( 't1bedge', 't1bcore', '198.18.97.8/30', '2001:db8:b964:2::/64' ),
-    ( 't1bedge', 'hostborder', '198.18.97.32/30', '2001:db8:b964:4::/64' ),
-    ( 'hostborder', 'servergw', '192.0.2.64/30', '2001:db8:9ec3:3::/64' ),
+    ( 't1apeer', 't1bpeer', '198.18.81.36/30', '2001:db8:e102:a::/64' ),
+    ( 't1aedge2', 't1acore3', '198.18.81.40/30', '2001:db8:e102:b::/64' ),
+    ( 't1aedge2', 't1acore4', '198.18.81.44/30', '2001:db8:e102:c::/64' ),
+    ( 't1aedge2', 'ineta', '198.18.81.48/30', '2001:db8:e102:d::/64' ),
+    ( 't1arr1', 't1acore1', '198.18.81.52/30', '2001:db8:e102:e::/64' ),
+    ( 't1arr1', 't1acore2', '198.18.81.56/30', '2001:db8:e102:f::/64' ),
+    ( 't1arr2', 't1acore3', '198.18.81.60/30', '2001:db8:e102:11::/64' ),
+    ( 't1arr2', 't1acore4', '198.18.81.64/30', '2001:db8:e102:12::/64' ),
+    # AS 64499, Tier-1 network B, built as A
+    ( 't1bpeer', 't1bcore1', '198.18.97.0/30', '2001:db8:b964:1::/64' ),
+    ( 't1bpeer', 't1bcore2', '198.18.97.4/30', '2001:db8:b964:2::/64' ),
+    ( 't1bcore1', 't1bcore2', '198.18.97.8/30', '2001:db8:b964:3::/64' ),
+    ( 't1bcore2', 't1bcore3', '198.18.97.12/30', '2001:db8:b964:4::/64' ),
+    ( 't1bcore3', 't1bcore4', '198.18.97.16/30', '2001:db8:b964:5::/64' ),
+    ( 't1bcore4', 't1bcore1', '198.18.97.20/30', '2001:db8:b964:6::/64' ),
+    ( 't1bedge', 't1bcore3', '198.18.97.24/30', '2001:db8:b964:7::/64' ),
+    ( 't1bedge', 't1bcore4', '198.18.97.28/30', '2001:db8:b964:8::/64' ),
+    ( 't1bedge', 'hostborder', '198.18.97.32/30', '2001:db8:b964:9::/64' ),
+    ( 't1bedge2', 't1bcore3', '198.18.97.36/30', '2001:db8:b964:a::/64' ),
+    ( 't1bedge2', 't1bcore4', '198.18.97.40/30', '2001:db8:b964:b::/64' ),
+    ( 't1bedge2', 'inetb', '198.18.97.44/30', '2001:db8:b964:c::/64' ),
+    ( 't1brr1', 't1bcore1', '198.18.97.48/30', '2001:db8:b964:d::/64' ),
+    ( 't1brr1', 't1bcore2', '198.18.97.52/30', '2001:db8:b964:e::/64' ),
+    ( 't1brr2', 't1bcore3', '198.18.97.56/30', '2001:db8:b964:f::/64' ),
+    ( 't1brr2', 't1bcore4', '198.18.97.60/30', '2001:db8:b964:10::/64' ),
+    # AS 64498, the hosting provider
+    ( 'hostborder', 'hostcore1', '192.0.2.64/30', '2001:db8:9ec3:3::/64' ),
+    ( 'hostborder', 'hostcore2', '192.0.2.68/30', '2001:db8:9ec3:4::/64' ),
+    ( 'hostcore1', 'hostcore2', '192.0.2.72/30', '2001:db8:9ec3:5::/64' ),
+    ( 'servergw', 'hostcore1', '192.0.2.76/30', '2001:db8:9ec3:6::/64' ),
+    ( 'servergw', 'hostcore2', '192.0.2.80/30', '2001:db8:9ec3:7::/64' ),
     ( 'servergw', 's4', '203.0.113.1/24', '2001:db8:9ec3:1::1/64' ),
-    ( 'servergw', 's5', '198.51.100.1/24', '2001:db8:9ec3:2::1/64' ),
-    ( 'internet', 't1acore', '198.18.81.48/30', '2001:db8:3380:1::/64' ),
-    ( 'internet', 't1bcore', '198.18.97.44/30', '2001:db8:3380:2::/64' ),
+    ( 'appgw', 'hostcore1', '192.0.2.84/30', '2001:db8:9ec3:8::/64' ),
+    ( 'appgw', 'hostcore2', '192.0.2.88/30', '2001:db8:9ec3:9::/64' ),
+    ( 'appgw', 's5', '198.51.100.1/24', '2001:db8:9ec3:2::1/64' ),
+    # AS 64500, all other networks, with the exit
+    ( 'ineta', 'internet', '198.18.129.0/30', '2001:db8:3380:1::/64' ),
+    ( 'inetb', 'internet', '198.18.129.4/30', '2001:db8:3380:2::/64' ),
     ( 'uplinknat', 'internet', '198.18.129.8/30', '2001:db8:3380:3::/64' ),
+    # The hosts
     ( 'dhcpdns', 's1', '192.168.148.2/24', '2001:db8:4cbd:1::2/64' ),
     ( 'dhcpdns', 's4', '203.0.113.2/24', '2001:db8:9ec3:1::2/64' ),
     ( 'cpulimited', 's2', '198.18.66.10/24', '2001:db8:4cbd:2::10/64' ),
@@ -201,8 +270,8 @@ def frrConf( name ):
             # the host by this route
             nets += [ str( ip_interface( a ).network ) for a in ( v4, v6 ) ]
         if peer in ROUTERS and ROUTERS[ peer ][ 0 ] not in ( None, asn ):
-            nbrs += [ ( hop( name, peer, v ), ROUTERS[ peer ][ 0 ], False )
-                      for v in ( 4, 6 ) ]
+            nbrs += [ ( hop( name, peer, v ), ROUTERS[ peer ][ 0 ], False,
+                        False ) for v in ( 4, 6 ) ]
     if not asn:
         return '\n'.join( out ) + '\n'
     if mates:
@@ -213,12 +282,16 @@ def frrConf( name ):
                  'router isis ' + isis, ' is-type level-2-only',
                  ' metric-style wide',
                  ' net 49.0001.%s.%s.%s.00' % ( d[ :4 ], d[ 4:8 ], d[ 8: ] ) ]
-        nbrs += [ ( ROUTERS[ m ][ v ], asn, True ) for m in mates
+        # iBGP: a full mesh, or each reflector with all other routers
+        rrs = REFLECTORS.intersection( mates + [ name ] )
+        nbrs += [ ( ROUTERS[ m ][ v ], asn, True,
+                    name in rrs and m not in rrs ) for m in mates
+                  if not rrs or rrs.intersection( ( name, m ) )
                   for v in ( 1, 2 ) ]
     out += [ 'router bgp %d' % asn, ' bgp router-id ' + lo4,
              ' no bgp ebgp-requires-policy', ' no bgp default ipv4-unicast',
              ' timers bgp 3 9' ]
-    for addr, remote, ibgp in nbrs:
+    for addr, remote, ibgp, _ in nbrs:
         out += [ ' neighbor %s remote-as %d' % ( addr, remote ),
                  ' neighbor %s advertisement-interval 0' % addr ]
         if ibgp:
@@ -227,11 +300,14 @@ def frrConf( name ):
         out.append( ' address-family %s unicast' % family )
         out += [ '  network ' + n for n in nets
                  if ip_network( n ).version == v ]
-        for addr, _, ibgp in nbrs:
+        for addr, _, ibgp, client in nbrs:
             if ip_address( addr ).version == v:
                 out.append( '  neighbor %s activate' % addr )
                 if ibgp:
                     out.append( '  neighbor %s next-hop-self' % addr )
+                if client:
+                    out.append( '  neighbor %s route-reflector-client'
+                                % addr )
         out.append( ' exit-address-family' )
     return '\n'.join( out ) + '\n'
 
@@ -394,7 +470,7 @@ def accept( bridges, add=True ):
        to the Compose network, before the rules of Docker that drop a
        frame to a container from another interface. A rule goes only into
        a table that exists."""
-    app = ip_interface( segments( 'servergw' )[ APPSWITCH ][ 0 ] ).network
+    app = ip_interface( segments( 'appgw' )[ APPSWITCH ][ 0 ] ).network
     for ipt in 'iptables', 'ip6tables':
         conf = '/proc/sys/net/bridge/bridge-nf-call-' + ipt
         calls = os.path.exists( conf ) and open( conf ).read().strip() == '1'
