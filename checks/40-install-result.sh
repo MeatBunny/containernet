@@ -1,5 +1,5 @@
 #!/bin/bash
-# The README playbook install left OVS active and enabled at boot, the OVS test controller stopped and disabled, the Mininet packages (iproute2, xhost, pycodestyle), the OVS test controller program, mnexec with its version and man page, the Docker repository of the distribution rule, Docker and containerd active and enabled at boot (with Podman: the Podman packages and its API socket), NetworkManager (if active) with the unmanaged devices of the playbook and the lab devices unmanaged; the playbook also runs from a clone with another name, and mn --test pingall works
+# The README playbook install left OVS active and enabled at boot, the OVS test controller stopped and disabled, the Mininet packages (iproute2, xhost, pycodestyle), the OVS test controller program, mnexec with its version and man page, the Docker repository of the distribution rule (none when the playbook kept the Docker of the machine), Docker and containerd active and enabled at boot (with Podman: the Podman packages and its API socket), NetworkManager (if active) with the unmanaged devices of the playbook and the lab devices unmanaged; the playbook also runs from a clone with another name, and mn --test pingall works
 . "$CHECKS/lib.sh"
 trap clean_mn EXIT
 
@@ -61,11 +61,20 @@ else
         ubuntu | debian) os=$ID suite=${VERSION_CODENAME:-} ;;
         *) if [ -n "${UBUNTU_CODENAME:-}" ]; then os=ubuntu suite=$UBUNTU_CODENAME; else os=debian suite=$fb; fi ;;
     esac
-    echo "expected Docker repository: linux/$os $suite"; cat "$src" || fail "the playbook did not write $src"
-    grep -qx "URIs: https://download.docker.com/linux/$os" "$src" || fail "$src does not use linux/$os"
-    grep -qx "Suites: $suite" "$src" || fail "$src does not use suite $suite"
-    apt-cache policy docker-ce | sed -n '1,8p'
-    apt-cache policy docker-ce | grep -q "download.docker.com/linux/$os $suite" || fail "docker-ce does not come from linux/$os $suite"
+    # The playbook keeps a Docker package that was installed before it and
+    # then writes no repository. Without such a package it must write one.
+    kept=$(dpkg-query -W -f '${db:Status-Abbrev}${Package} ${Version}\n' docker-ce docker.io moby-engine 2> /dev/null | sed -n 's/^ii *//p')
+    if [ ! -e "$src" ] && [ -n "$kept" ]; then
+        echo "no $src, the playbook kept the Docker of the machine: $kept"
+        eng="Docker of the machine: $kept"
+    else
+        echo "expected Docker repository: linux/$os $suite"; cat "$src" || fail "the playbook did not write $src"
+        grep -qx "URIs: https://download.docker.com/linux/$os" "$src" || fail "$src does not use linux/$os"
+        grep -qx "Suites: $suite" "$src" || fail "$src does not use suite $suite"
+        apt-cache policy docker-ce | sed -n '1,8p'
+        apt-cache policy docker-ce | grep -q "download.docker.com/linux/$os $suite" || fail "docker-ce does not come from linux/$os $suite"
+        eng="Docker linux/$os $suite"
+    fi
     dv=$(sudo docker version --format '{{.Server.Version}}' 2>&1); echo "Docker server: $dv"
     [[ $dv =~ ^[0-9]+\. ]] || fail "the Docker server does not answer"
     # The package starts Docker, a system preset (Kali) can leave it off at boot
@@ -74,7 +83,6 @@ else
         echo "$u: is-enabled=$e is-active=$a"
         [ "$e" = enabled ] && [ "$a" = active ] || fail "$u is not enabled at boot and active"
     done
-    eng="Docker linux/$os $suite"
 fi
 
 # NetworkManager: the file of the playbook is in its configuration, and it
