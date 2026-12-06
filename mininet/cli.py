@@ -432,9 +432,11 @@ class CLI( Cmd ):
                      if arg in self.mn else arg
                      for arg in rest ]
             rest = ' '.join( rest )
-            # Run cmd on node:
+            # Run cmd on node. A Docker host whose container does not run
+            # sends nothing and prints an error line: nothing to wait for.
             node.sendCmd( rest )
-            self.waitForNode( node )
+            if node.waiting:
+                self.waitForNode( node )
         else:
             error( '*** Unknown command: %s\n' % line )
 

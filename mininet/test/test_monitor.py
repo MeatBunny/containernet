@@ -63,6 +63,39 @@ class testMonitor( unittest.TestCase ):
         self.assertEqual( result, ( None, None ) )
         self.assertLess( elapsed, 5 )
 
+    def testShellEnds( self ):
+        """Mininet.monitor() yields the rest of the output of a Docker
+           host whose shell ends, also without a newline. Then the host
+           leaves: the iterator ends when no host is left, and the idle
+           h1 gives None, None. No loop turns without a pause."""
+        net = self.lab()
+        d1 = net.hosts[ 1 ]
+        d1.sendCmd( 'echo hello; printf rest; kill -9 $$' )
+        start, cpu = time.time(), time.process_time()
+        lines = list( net.monitor( hosts=[ d1 ] ) )
+        idle = next( net.monitor( timeoutms=500 ) )
+        elapsed = time.time() - start
+        cpu = time.process_time() - cpu
+        signal.alarm( 0 )
+        # The next command gets a new shell
+        echo = d1.cmd( 'echo hi' )
+        net.stop()
+        self.assertEqual( lines, [ ( d1, 'hello\r' ), ( d1, 'rest' ) ] )
+        self.assertEqual( idle, ( None, None ) )
+        self.assertLess( elapsed, 5 )
+        self.assertLess( cpu, 1 )
+        self.assertEqual( echo, 'hi\r\n' )
+
+    def testSplitLine( self ):
+        "Mininet.monitor() yields a line that comes in two reads once"
+        net = self.lab()
+        h1 = net.hosts[ 0 ]
+        h1.cmd( '( sleep 1; printf ab; sleep 1; echo c ) &' )
+        result = next( net.monitor( hosts=[ h1 ] ) )
+        signal.alarm( 0 )
+        net.stop()
+        self.assertEqual( result, ( h1, 'abc\r' ) )
+
 
 if __name__ == '__main__':
     unittest.main()

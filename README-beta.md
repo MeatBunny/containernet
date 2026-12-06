@@ -344,6 +344,16 @@ The playbook option `-e containernet_engine=podman` installs Podman instead of D
 
 Containernet runs `ip`, `tc` and `ethtool` for a Docker host from the machine, inside the network namespace of the container. So the image of a Docker host needs `bash`, but not `ip` or `ifconfig`. A plain image such as `debian:13` works as a lab host.
 
+### The shell of a Docker host
+
+Containernet keeps a control shell in each node. For a Docker host, version 3 ran one `docker exec` program on the machine for each container, and this program held the shell for the life of the host. Version 4 holds the shell on a connection of its own to the socket of the engine, so no such program stays on the machine.
+
+- A Docker host uses less memory on the machine. In a measurement on Ubuntu 26.04, a Docker host with an FRR router used about 10 MB less, 37.7 MB in place of 47.8 MB.
+- `cmd()`, `sendCmd()` and the CLI work as before. A host whose shell ends leaves `Mininet.monitor()`.
+- When the shell of a Docker host ends, for example after `exit`, the command that ended it returns, and the next command starts a new shell. In version 3, the command that ended the shell never returned.
+- The same code serves Docker and Podman, because Podman offers the same API on its socket.
+- The engine must run on the machine, and the client must reach it on its local socket (`unix://`). `DOCKER_HOST` with a unix socket works. With an engine on another machine (`tcp://` or `ssh://`), the start of the shell stops with an error. Version 3 also needed a local engine, because Containernet enters the namespaces of each container by its process ID.
+
 ### LinuxRouter for IPv4 and IPv6
 
 `LinuxRouter` of `mininet.nodelib` is a node that forwards IPv4 and IPv6 packets between its links. When it stops, it restores the forwarding settings of the machine. `examples/linuxrouter.py` uses it.
@@ -372,7 +382,7 @@ Containernet keeps a control shell in each node. The `cmd()` method of a node se
 
 `d1.pexec( '<command>', timeout=... )` and `d1.popen( '<command>' )` run `docker exec` without allocating a pty by default (`tty=False`), keeping `stdout` and `stderr` separate and avoiding `SIGHUP` on backgrounded commands when the call returns. Pass `tty=True` when a command requires a pty. On a Docker host, `timeout=` kills the `docker exec` client process.
 
-`cleanup()` of a node closes its control shell and its terminal (pty). The container or the switch keeps running. A later `cmd()` of a Docker host starts a new control shell.
+`cleanup()` of a node closes its control shell and its terminal (pty). A Docker host has no such terminal on the machine: `cleanup()` closes only its connection to the engine, and the shell stays in the container with the commands that it started. The container or the switch keeps running. A later `cmd()` of a Docker host starts a new control shell.
 
 This script starts a service and exits. The lab keeps running until `mn -c` removes it:
 
