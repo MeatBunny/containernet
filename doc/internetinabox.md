@@ -32,6 +32,7 @@ These features of Containernet are part of the lab:
 - The `NAT` node `uplinknat` is the second of two NAT steps.
 - The router `internet` runs the NAT64 translator tayga with the tun device of the host.
 - The container `dhcpdns` serves DHCP, router advertisements and DNS, as the DHCP server of `examples/vmnet.py` does.
+- `dhcpdns` starts its service dnsmasq with `cmdDetached()`, outside its control shell, and logs to `/var/log/dnsmasq.log`. `pexec()` with a `timeout` waits at most 10 seconds for the start of dnsmasq.
 
 ## Preconditions
 
@@ -444,6 +445,14 @@ containernet> dhcpdns curl -s -g tftp://[2001:db8:9ec3:2:42:c6ff:fe33:640a]/mark
 
 The CLI replaces the node name `notools` with its address.
 The service `web` serves its marker over TFTP.
+
+The log of dnsmasq, with each DHCP lease:
+
+Not tested.
+
+```
+containernet> dhcpdns cat /var/log/dnsmasq.log
+```
 
 The home behind the CG-NAT:
 

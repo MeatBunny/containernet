@@ -1007,7 +1007,18 @@ def dhcpdns( server ):
         # A VM can drop a DHCP reply with a partial checksum: compute the
         # checksum in software, as vmnet.py does
         server.netCmd( 'ethtool -K %s tx off' % intf )
-    info( server.cmd( 'dnsmasq ' + ' '.join( args ) ) )
+    # dnsmasq is a service: it starts outside the control shell and stays
+    # in the foreground, with its output in a log file. It ends with the
+    # container. The lab waits at most 10 seconds for its start.
+    log = '/var/log/dnsmasq.log'
+    server.cmdDetached( 'exec dnsmasq --keep-in-foreground --log-facility=- '
+                        '%s > %s 2>&1' % ( ' '.join( args ), log ) )
+    try:
+        server.pexec( [ 'sh', '-c', 'until grep -qs "started, version" %s; '
+                        'do sleep 0.1; done' % log ], timeout=10 )
+    except subprocess.TimeoutExpired:
+        raise Exception( 'internetinabox: dnsmasq did not start:\n' +
+                         server.cmd( 'cat ' + log ) ) from None
 
 
 def virsh( *args, **kwargs ):

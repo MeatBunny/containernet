@@ -487,6 +487,13 @@ class testInternetinabox( unittest.TestCase ):
         self.assertEqual( len( { a for a, _, _ in ROUTERS.values() if a } ),
                           5 )
         self.routers()
+        # dnsmasq runs outside the control shell of dhcpdns and logs to a
+        # file, with its offers to the stand-ins on its three networks
+        with self.subTest( 'dnsmasq started by cmdDetached()' ):
+            self.assertEqual( set( re.findall(
+                r'DHCPOFFER\((dhcpdns-eth\d)\)', net[ 'dhcpdns' ].cmd(
+                    'cat /var/log/dnsmasq.log' ) ) ),
+                { 'dhcpdns-eth%d' % i for i in range( 3 ) } )
         net[ 'dhcpdns' ].netCmd( 'iptables -A OUTPUT -d %s -p udp --dport '
                                  '53' % ROUTERS[ 'internet' ][ 1 ] )
         # DNS of the lab: a name of each organisation with its IPv4 and
@@ -630,9 +637,12 @@ class testInternetinabox( unittest.TestCase ):
         # TFTP from the lab to the service
         for url in ( 'tftp://%s/marker' % WEB[ 0 ],
                      'tftp://[%s]/marker' % WEB[ 1 ] ):
+            # A TFTP request without an answer can wait long: the
+            # timeout ends it
             self.assertTrue( until( lambda: 'marker of the service web' in
-                                    net[ 'dhcpdns' ].cmd( 'curl -s -g ' +
-                                                          url ), 10 ) )
+                                    net[ 'dhcpdns' ].pexec(
+                                        'curl -s -g ' + url,
+                                        timeout=10 )[ 0 ], 10 ) )
         # The exit: the gateway of this machine, over IPv4 and over NAT64,
         # and DNS64 for an outside name. It needs a gateway that answers
         # ping and a DNS answer from the outside for this machine.
