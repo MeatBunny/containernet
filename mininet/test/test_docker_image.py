@@ -10,6 +10,7 @@ import io
 import os
 import shlex
 import shutil
+import signal
 import tempfile
 import time
 import unittest
@@ -121,10 +122,19 @@ class testDockerImage( unittest.TestCase ):
             opts = [ 'apparmor=unconfined', 'no-new-privileges' ]
             d = net.addDocker( 'd1', dimage=IMAGE, security_opt=opts )
             hc = d.dcli.inspect_container( d.dc )[ 'HostConfig' ]
-            self.assertEqual( hc[ 'SecurityOpt' ], opts )
+            # Docker keeps the order of the options, Podman reports them
+            # in an order of its own
+            self.assertCountEqual( hc[ 'SecurityOpt' ], opts )
             self.assertEqual(
                 d.cmd( 'grep NoNewPrivs /proc/1/status' ).split(),
                 [ 'NoNewPrivs:', '1' ] )
+            # Where AppArmor runs, no profile confines the main process of
+            # the container: "unconfined", or a stack in the mode
+            # unconfined, such as "crun//&unconfined (unconfined)"
+            if os.path.isdir( '/sys/kernel/security/apparmor' ):
+                label = d.cmd( 'cat /proc/1/attr/apparmor/current' ).strip()
+                self.assertTrue( label == 'unconfined' or
+                                 label.endswith( '(unconfined)' ), label )
         finally:
             net.stop()
 
@@ -203,7 +213,9 @@ class testDockerImage( unittest.TestCase ):
                                    stop_signal='SIGRTMIN+3',
                                    stop_timeout=20 )
                 config = d.dcli.inspect_container( d.dc )[ 'Config' ]
-                self.assertEqual( config.get( 'StopSignal' ), 'SIGRTMIN+3' )
+                # Docker reports the name of the signal, Podman its number
+                self.assertIn( config.get( 'StopSignal' ),
+                               ( 'SIGRTMIN+3', str( signal.SIGRTMIN + 3 ) ) )
             finally:
                 net.stop()
             self.assertTrue( os.path.exists( os.path.join( out, 'stopped' ) ) )
