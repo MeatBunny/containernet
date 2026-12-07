@@ -13,6 +13,8 @@ PREFIX ?= /usr
 BINDIR ?= $(PREFIX)/bin
 MANDIR ?= $(PREFIX)/share/man/man1
 CC ?= cc
+# pyflakes3 on the Debian family, pyflakes on Rocky Linux (EPEL)
+PYFLAKES = $(shell command -v pyflakes3 > /dev/null && echo pyflakes3 || echo pyflakes)
 
 CFLAGS += -Wall -Wextra
 
@@ -23,12 +25,12 @@ clean:
 
 codecheck: $(PYSRC)
 	-echo "Running code check"
-	pyflakes3 $(PYSRC)
+	$(PYFLAKES) $(PYSRC)
 	pycodestyle --repeat --ignore=$(P8IGN) $(PYSRC)
 
 errcheck: $(PYSRC)
 	-echo "Running check for errors only"
-	pyflakes3 $(PYSRC)
+	$(PYFLAKES) $(PYSRC)
 
 test: $(MININET) $(TEST)
 	-echo "Running tests"
