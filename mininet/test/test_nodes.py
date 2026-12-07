@@ -26,7 +26,7 @@ from mininet.net import Containernet, Mininet
 from mininet.node import ( CPULimitedHost, Controller, Docker, Node, OVSBridge,
                            OVSSwitch, RemoteController )
 from mininet.nodelib import LinuxBridge, LinuxRouter
-from mininet.term import makeTerm
+from mininet.term import makeTerm, tunnelX11
 from mininet.topo import LinearTopo
 from mininet.util import errRun, waitListening
 
@@ -596,6 +596,37 @@ class testNodes( unittest.TestCase ):
             net.start()
             self.assertEqual( d1.cmd( 'echo hi' ), 'hi\r\n' )
         finally:
+            net.stop()
+
+    def testX11TunnelListens( self ):
+        """tunnelX11() returns when its tunnel listens in the host, so an
+           X client that starts at once connects at its first try"""
+        net = Mininet( controller=None )
+        h1 = net.addHost( 'h1' )
+        net.start()
+        server = socket.socket()
+        server.setsockopt( socket.SOL_SOCKET, socket.SO_REUSEADDR, 1 )
+        server.bind( ( '127.0.0.1', 6078 ) )
+        server.listen()
+        server.settimeout( 20 )
+        _display, tunnel = tunnelX11( h1, display='localhost:78' )
+        try:
+            # The sockets of h1 at once: LISTEN (0A) on port 6078, in hex
+            lines = []
+            for name in 'tcp', 'tcp6':
+                with open( '/proc/%d/net/%s' % ( h1.pid, name ) ) as f:
+                    lines += [ s.split() for s in f.readlines()[ 1: ] ]
+            self.assertTrue( [ s for s in lines if s[ 3 ] == '0A' and
+                               s[ 1 ].endswith( ':%04X' % 6078 ) ] )
+            h1.cmd( 'echo x11 | socat -u - TCP:localhost:6078' )
+            conn, _addr = server.accept()
+            conn.settimeout( 10 )
+            self.assertEqual( conn.recv( 10 ), b'x11\n' )
+            conn.close()
+        finally:
+            server.close()
+            tunnel.kill()
+            tunnel.wait()
             net.stop()
 
 
