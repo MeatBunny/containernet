@@ -808,7 +808,9 @@ class testCustomTopologies( unittest.TestCase ):
         # 198.18.0.0/15 keeps it apart from the networks of the host.
         net = TreeContainerNet(2, 2, dimage="containernet_example:debian13",
                                ipBase="198.18.7.0/24")
-        net.addNAT().configDefault()
+        nat = net.addNAT()
+        nat.configDefault()
+        natIntf = nat.defaultIntf().name
         net.start()
 
         # Assert that we can reach a container in the other network.
@@ -817,6 +819,10 @@ class testCustomTopologies( unittest.TestCase ):
 
         # We only stop this network, tearDown will take care of the extra container.
         net.stop()
+        # With firewalld, the NAT took its lab side out of the zone trusted.
+        trusted = subprocess.run('firewall-cmd --zone=trusted --list-interfaces',
+                                 shell=True, capture_output=True, text=True)
+        self.assertNotIn(natIntf, trusted.stdout.split())
 
     @staticmethod
     def tearDown():

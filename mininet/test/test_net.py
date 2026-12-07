@@ -4,13 +4,16 @@
    a bridge without a controller."""
 
 import signal
+import subprocess
 import sys
+import time
 import unittest
 
 from mininet.clean import cleanup
 from mininet.net import Mininet
 from mininet.node import OVSBridge
 from mininet.topo import SingleSwitchTopo
+from mininet.util import quietRun
 
 # A TCP reset from argv[1] to port 80 of argv[2], for a connection that
 # nobody knows. conntrack marks it INVALID.
@@ -166,6 +169,79 @@ class testNet( unittest.TestCase ):
         net.stop()
         self.assertIn( 'CPULimitedHost', str( cm.exception ) )
         self.assertEqual( jobs.strip(), '' )
+
+
+def firewalldRuns():
+    "Is firewalld active?"
+    return subprocess.call( [ 'systemctl', 'is-active', '-q',
+                              'firewalld' ] ) == 0
+
+
+def trusted():
+    "The interfaces of the firewalld zone trusted"
+    return quietRun( 'firewall-cmd --zone=trusted --list-interfaces' ).split()
+
+
+@unittest.skipUnless( firewalldRuns(), 'firewalld does not run' )
+class testNatFirewalld( unittest.TestCase ):
+    "The NAT and firewalld, which runs on a Rocky Linux server"
+
+    @staticmethod
+    def natLab( **params ):
+        "Start h1 and the NAT nat0 on the bridge s1, return the time"
+        start = time.monotonic()
+        # The NAT gives the host an address in ipBase. The test range
+        # 198.18.0.0/15 keeps it apart from the networks of the host.
+        net = Mininet( topo=SingleSwitchTopo( 1 ), switch=OVSBridge,
+                       controller=None, ipBase='198.18.11.0/24' )
+        net.addNAT( **params ).configDefault()
+        net.start()
+        return net, time.monotonic() - start
+
+    @staticmethod
+    def tearDown():
+        cleanup()
+        subprocess.call( [ 'systemctl', 'start', 'firewalld' ] )
+        quietRun( 'firewall-cmd -q --zone=trusted'
+                  ' --remove-interface=nat0-eth0' )
+
+    def testTrustedOfUser( self ):
+        "An interface that was in the zone trusted stays there"
+        quietRun( 'firewall-cmd -q --zone=trusted --add-interface=nat0-eth0' )
+        net, _t = self.natLab()
+        net.stop()
+        self.assertIn( 'nat0-eth0', trusted() )
+
+    def testCleanupAfterInterrupt( self ):
+        """The cleanup of an interrupted lab, as mn -c or mn after Ctrl-C
+           does it, takes the lab side of the NAT out of the zone trusted"""
+        self.natLab()
+        self.assertIn( 'nat0-eth0', trusted() )
+        cleanup()
+        self.assertNotIn( 'nat0-eth0', trusted() )
+
+    def testNatInNamespace( self ):
+        """A NAT in its own network namespace leaves the firewalld of the
+           machine alone: the machine has no interface of its name"""
+        net, _t = self.natLab( inNamespace=True )
+        zone = trusted()
+        net.stop()
+        self.assertNotIn( 'nat0-eth0', zone )
+
+    def testFirewalldStopped( self ):
+        """The NAT does not wait for firewall-cmd when firewalld is
+           stopped, also when it stops while the lab runs"""
+        net, _t = self.natLab()
+        self.assertIn( 'nat0-eth0', trusted() )
+        subprocess.check_call( [ 'systemctl', 'stop', 'firewalld' ] )
+        start = time.monotonic()
+        net.stop()
+        times = { 'stop after firewalld stopped': time.monotonic() - start }
+        net, times[ 'start without firewalld' ] = self.natLab()
+        start = time.monotonic()
+        net.stop()
+        times[ 'stop without firewalld' ] = time.monotonic() - start
+        self.assertLess( max( times.values() ), 5, times )
 
 
 if __name__ == '__main__':

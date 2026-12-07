@@ -105,6 +105,7 @@ class NAT( Node ):
         self.subnet = subnet
         self.localIntf = localIntf
         self.forwardState = self.cmd( 'sysctl -n net.ipv4.ip_forward' ).strip()
+        self.trusted = False  # the lab side is in the firewalld zone trusted
 
     def rules( self ):
         """Return the NAT rules as ( table, add option, rule ) tuples.
@@ -127,6 +128,12 @@ class NAT( Node ):
                    "POSTROUTING -s %s '!' -d %s %s -j MASQUERADE" %
                    ( subnet, subnet, tag ) ) ]
 
+    def firewalldRuns( self ):
+        """Is firewalld active? Ask systemd: without the daemon, each
+           firewall-cmd waits 10 s for D-Bus."""
+        return self.cmd( 'systemctl is-active firewalld 2>/dev/null'
+                         ).strip() == 'active'
+
     # pylint: disable=arguments-differ
     def config( self, **params ):
         """Configure the NAT and iptables"""
@@ -142,6 +149,20 @@ class NAT( Node ):
             self.cmd( 'iptables -t', table, '-C', rule,
                       '|| iptables -t', table, add, rule )
 
+        # firewalld filters in a table of its own: it forwards a packet
+        # from an interface outside of its zones only to the interfaces of
+        # its default zone. Put the lab side into the zone trusted for the
+        # time of the lab, as the rules above open the forwarding. Only an
+        # interface that the NAT put there leaves the zone at the stop.
+        # In a namespace of its own, the lab side is no interface of the
+        # machine, but firewall-cmd would reach the firewalld of the machine.
+        if not self.trusted and not self.inNamespace and self.firewalldRuns():
+            self.trusted = 'added' in self.cmd(
+                'firewall-cmd -q --zone=trusted --query-interface={0}'
+                ' 2>/dev/null || {{ firewall-cmd -q --zone=trusted'
+                ' --add-interface={0} 2>/dev/null && echo added; }}'
+                .format( self.localIntf ) )
+
         # Instruct the kernel to perform forwarding
         self.cmd( 'sysctl net.ipv4.ip_forward=1' )
 
@@ -150,6 +171,10 @@ class NAT( Node ):
         # Remove NAT rules
         for table, _add, rule in self.rules():
             self.cmd( 'iptables -t', table, '-D', rule )
+        if self.trusted and self.firewalldRuns():
+            self.cmd( 'firewall-cmd -q --zone=trusted --remove-interface=%s'
+                      ' 2>/dev/null' % self.localIntf )
+        self.trusted = False
         # Put the forwarding state back to what it was
         self.cmd( 'sysctl net.ipv4.ip_forward=%s' % self.forwardState )
         super( NAT, self ).terminate()
