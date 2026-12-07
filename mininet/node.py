@@ -996,26 +996,35 @@ class Docker ( Host ):
             stop_signal=defaults['stop_signal'],
         )
 
-        # start the container
-        self.dcli.start(self.dc)
-        debug("Docker container %s started\n" % name)
+        # The node joins the network only after its start: a container of
+        # a failed start would block its name for each later start
+        try:
+            # start the container
+            self.dcli.start(self.dc)
+            debug("Docker container %s started\n" % name)
 
-        # fetch information about new container
-        self.dcinfo = self.dcli.inspect_container(self.dc)
-        self.did = self.dcinfo.get("Id")
-        # Podman leaves out the DNS servers of a container without a
-        # network. Write them, as Docker does.
-        if self.dns and self.network_mode == 'none':
-            sh = ('[ "$(sed -n "s/^nameserver //p" /etc/resolv.conf)" = "$(printf "%s\\n" "$@")" ] || '
-                  'printf "nameserver %s\\n" "$@" > /etc/resolv.conf')
-            self.dcli.exec_start(self.dcli.exec_create(
-                self.dc, ['sh', '-c', sh, 'sh'] + list(self.dns), user='root'))
+            # fetch information about new container
+            self.dcinfo = self.dcli.inspect_container(self.dc)
+            self.did = self.dcinfo.get("Id")
+            # Podman leaves out the DNS servers of a container without a
+            # network. Write them, as Docker does.
+            if self.dns and self.network_mode == 'none':
+                sh = ('[ "$(sed -n "s/^nameserver //p" /etc/resolv.conf)" = "$(printf "%s\\n" "$@")" ] || '
+                      'printf "nameserver %s\\n" "$@" > /etc/resolv.conf')
+                self.dcli.exec_start(self.dcli.exec_create(
+                    self.dc, ['sh', '-c', sh, 'sh'] + list(self.dns), user='root'))
 
-        # call original Node.__init__
-        Host.__init__(self, name, **kwargs)
+            # call original Node.__init__
+            Host.__init__(self, name, **kwargs)
 
-        # let's initially set our resource limits
-        self.update_resources(**self.resources)
+            # let's initially set our resource limits
+            self.update_resources(**self.resources)
+        except BaseException:
+            try:
+                self.dcli.remove_container(self.dc, force=True, v=True)
+            except docker.errors.APIError:
+                pass  # the error of the start counts
+            raise
 
     def build(self, **kwargs):
         # docker-py keeps the build containers unless told otherwise
