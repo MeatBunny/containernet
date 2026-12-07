@@ -89,10 +89,21 @@ class testCompose( unittest.TestCase ):
         p.expect( pexpect.EOF )
         p.close()
         self.assertEqual( p.exitstatus, 0 )
-        self.assertEqual(
-            sorted( compose( 'ps', '--status', 'running',
-                             '--services' ).split() ),
-            [ 'web', 'worker' ] )
+        self.assertEqual( self.runningServices(), [ 'web', 'worker' ] )
+
+    def runningServices( self ):
+        """The services of the project with a running container. podman-compose
+           has no options --status and --services for ps, so ask the engine
+           for the state and the service label of each container."""
+        ids = compose( 'ps', '-q' ).split()
+        self.assertTrue( ids, 'the project has no container' )
+        out = subprocess.check_output(
+            [ 'docker', 'inspect', '--format',
+              '{{.State.Status}} '
+              '{{index .Config.Labels "com.docker.compose.service"}}' ] + ids,
+            universal_newlines=True )
+        return sorted( line.split()[ 1 ] for line in out.splitlines()
+                       if line.split()[ 0 ] == 'running' )
 
     def testProject( self ):
         "A lab container fetches the marker of a Compose service"

@@ -1,16 +1,20 @@
 #!/bin/bash
-# The README playbook install left OVS active and enabled at boot, the OVS test controller stopped and disabled, the Mininet packages (iproute2, xhost, pycodestyle), the OVS test controller program, mnexec with its version and man page, the Docker repository of the distribution rule (none when the playbook kept the Docker of the machine), Docker and containerd active and enabled at boot (with Podman: the Podman packages and its API socket), NetworkManager (if active) with the unmanaged devices of the playbook and the lab devices unmanaged; the playbook also runs from a clone with another name, and mn --test pingall works
+# The README playbook install left OVS active and enabled at boot, the OVS test controller stopped and disabled, the Mininet packages (iproute2, xhost, pycodestyle), the OVS test controller program (on Rocky Linux built by the playbook from the source of the installed OVS, and not again by a second run), mnexec with its version and man page, the Docker repository of the distribution rule (none when the playbook kept the Docker of the machine), Docker and containerd active and enabled at boot (with Podman: the Podman packages and its API socket), NetworkManager (if active) with the unmanaged devices of the playbook and the lab devices unmanaged; the playbook also runs from a clone with another name, and mn --test pingall works
 . "$CHECKS/lib.sh"
 trap clean_mn EXIT
 
 . /etc/os-release
 echo "system: $PRETTY_NAME (ID=$ID ID_LIKE=${ID_LIKE:-} VERSION_CODENAME=${VERSION_CODENAME:-} UBUNTU_CODENAME=${UBUNTU_CODENAME:-})"
 
+# The names of Rocky Linux: the unit of Open vSwitch, the packages, the path of ip
+ovs=openvswitch-switch pkgs="iproute2 x11-xserver-utils pycodestyle" ip=/usr/bin/ip
+[ "$ID" != rocky ] || ovs=openvswitch pkgs="iproute xhost python3-pycodestyle" ip=/usr/sbin/ip
+
 # Open vSwitch: the playbook enables and starts it
-e=$(systemctl is-enabled openvswitch-switch 2>&1); a=$(systemctl is-active openvswitch-switch 2>&1)
-echo "openvswitch-switch: is-enabled=$e is-active=$a"
-[ "$e" = enabled ] || fail "openvswitch-switch is not enabled at boot ($e)"
-[ "$a" = active ] || fail "openvswitch-switch is not active ($a)"
+e=$(systemctl is-enabled $ovs 2>&1); a=$(systemctl is-active $ovs 2>&1)
+echo "$ovs: is-enabled=$e is-active=$a"
+[ "$e" = enabled ] || fail "$ovs is not enabled at boot ($e)"
+[ "$a" = active ] || fail "$ovs is not active ($a)"
 root ovs-vsctl show > /dev/null || fail "ovs-vsctl show fails"
 # The test controller of OVS listens on the port of the Mininet controller
 # systemctl writes notes for a SysV service to stderr: only the state counts
@@ -20,14 +24,35 @@ echo "openvswitch-testcontroller: is-enabled=$e is-active=$a"
 [ "$a" != active ] || fail "openvswitch-testcontroller is active"
 
 # Mininet packages
-for p in iproute2 x11-xserver-utils pycodestyle; do
-    s=$(dpkg-query -W -f '${Status} ${Version}' "$p" 2>&1); echo "package $p: $s"
-    case $s in *"ok installed"*) ;; *) fail "package $p is not installed" ;; esac
+for p in $pkgs; do
+    pkg_installed "$p" || fail "package $p is not installed"
 done
-for f in /usr/bin/ip /usr/sbin/bridge /usr/bin/xhost /usr/bin/pycodestyle; do
+for f in $ip /usr/sbin/bridge /usr/bin/xhost /usr/bin/pycodestyle; do
     ls -l "$f" || fail "$f is missing"
 done
 c=$(command -v ovs-testcontroller) && ls -l "$c" || fail "the OVS test controller ovs-testcontroller is not on the PATH"
+# Rocky Linux: the playbook builds ovs-testcontroller from the source release
+# of the installed Open vSwitch and installs only this program. No package
+# owns it, it has the version and the run directory of ovs-vswitchd, it links
+# no library of the build, it has the SELinux label of its path, and the build
+# directory is gone.
+if [ "$ID" = rocky ]; then
+    [ "$c" = /usr/bin/ovs-testcontroller ] || fail "ovs-testcontroller is $c, not /usr/bin/ovs-testcontroller"
+    # "ovs-vswitchd (Open vSwitch) 3.5.3-5.el10s": the release of the package follows the version
+    want=$(ovs-vswitchd --version | head -n 1 | awk '{print $NF}'); want=${want%%-*}
+    have=$(ovs-testcontroller --version | head -n 1); echo "ovs-vswitchd $want, $have"
+    [ "$have" = "ovs-testcontroller (Open vSwitch) $want" ] || fail "ovs-testcontroller is not of the version $want of ovs-vswitchd"
+    unowned=$(for f in /usr/bin/ovs-* /usr/sbin/ovs-*; do rpm -qf "$f" > /dev/null 2>&1 || echo "$f"; done)
+    echo "programs of Open vSwitch that no package owns: $unowned"
+    [ "$unowned" = "$c" ] || fail "the programs of Open vSwitch that no package owns are not only $c: $unowned"
+    l=$(ldd "$c"); echo "$l"
+    ! grep -i openvswitch <<< "$l" || fail "$c links a library of the build"
+    r=$(strings "$c" | grep -x '/var/run/openvswitch'); echo "run directory in $c: $r"
+    [ -n "$r" ] || fail "$c does not use the run directory /var/run/openvswitch of ovs-vswitchd"
+    ls -Z "$c"; l=$(sudo restorecon -nv "$c")
+    [ -z "$l" ] || fail "the SELinux label of $c is not the label of its path: $l"
+    b=$(ls -d /tmp/*.ovs-testcontroller 2> /dev/null); [ -z "$b" ] || fail "the build directory is left: $b"
+fi
 
 # mnexec: version from mininet/net.py, man page of mnexec
 v=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' mininet/net.py)
@@ -43,8 +68,7 @@ if [ "$ENGINE" = podman ]; then
     # Podman: the packages of the distribution, no Docker repository, the
     # Docker API of Podman for root, which the Python code uses
     for p in podman podman-docker podman-compose; do
-        s=$(dpkg-query -W -f '${Status} ${Version}' "$p" 2>&1); echo "package $p: $s"
-        case $s in *"ok installed"*) ;; *) fail "package $p is not installed" ;; esac
+        pkg_installed "$p" || fail "package $p is not installed"
     done
     [ ! -e "$src" ] || fail "the playbook wrote $src for Podman"
     e=$(systemctl is-enabled podman.socket 2>&1); a=$(systemctl is-active podman.socket 2>&1)
@@ -128,6 +152,11 @@ echo "== ${PLAY[*]} $n/ansible/install.yml"
 download "$CHECK_DIR/play.log" "${PLAY[@]}" "$n/ansible/install.yml"; rc=$?
 grep -A1 'PLAY RECAP' "$CHECK_DIR/play.log"; echo "exit code $rc"
 [ "$rc" = 0 ] && grep -q 'failed=0' "$CHECK_DIR/play.log" || { grep -A3 -m 3 'fatal:' "$CHECK_DIR/play.log"; fail "the playbook failed in a clone named my-net"; }
+# Rocky Linux: the second run keeps the controller of the right version
+if [ "$ID" = rocky ]; then
+    t=$(grep -A1 -F 'TASK [Build ovs-testcontroller]' "$CHECK_DIR/play.log"); echo "$t"
+    grep -q '^skipping:' <<< "$t" || fail "the second run of the playbook built ovs-testcontroller again"
+fi
 # The installed system runs a network (on other Debian-based distributions, mn works only if OVS runs)
 root mn --test pingall > "$CHECK_DIR/mn.log" 2>&1; rc=$?
 grep 'Results' "$CHECK_DIR/mn.log"; echo "mn --test pingall exit code $rc"
