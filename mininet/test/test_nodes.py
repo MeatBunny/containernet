@@ -338,6 +338,31 @@ class testNodes( unittest.TestCase ):
         finally:
             net.stop()
 
+    def testShellOutputHasNoColor( self ):
+        """cmd() of a host, a node in the root namespace and a Docker host
+           returns ip output without color codes, although the shell of
+           each runs on a pty"""
+        net = Containernet( controller=None )
+        h1 = net.addHost( 'h1', ip='10.0.0.1/24' )
+        d1 = net.addDocker( 'd1', ip='10.0.0.2/24', dimage=IMAGE )
+        s1 = net.addSwitch( 's1', cls=OVSBridge )
+        net.addLink( h1, s1 )
+        net.addLink( d1, s1 )
+        try:
+            net.start()
+            for node in h1, s1, d1:
+                self.assertEqual( node.cmd( 'test -t 1 && echo pty' ).strip(),
+                                  'pty', node )
+                for cmd in 'ip -o address', 'ip -o link', 'ip route':
+                    out = node.cmd( cmd )
+                    self.assertTrue( out.strip(), ( node, cmd ) )
+                    self.assertNotIn( '\x1b', out, ( node, cmd, out ) )
+            # setARP() reads the interface from ip route get in the shell
+            h1.setARP( d1.IP(), d1.MAC() )
+            self.assertIn( 'PERMANENT', h1.cmd( 'ip neigh show', d1.IP() ) )
+        finally:
+            net.stop()
+
     def testLinkCustomNamesInNamespace( self ):
         """addLink() with custom container interface names such as eth0 creates
            each endpoint directly in its target namespace without colliding
