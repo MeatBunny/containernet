@@ -4,7 +4,19 @@
 
 Containernet is a fork of the [Mininet](http://mininet.org) network emulator. Mininet builds a virtual network of hosts, switches and links on one Linux machine. Containernet uses [Docker](https://www.docker.com) containers as the hosts of this network. With it, you can build emulators and testbeds for networks and cloud systems.
 
-This file describes the 4.x beta line of an unofficial fork of Containernet. Version 4 keeps the core Python API of Mininet and Containernet 3: `Containernet`, `addDocker()`, `addSwitch()`, `addLink()` and the command line interface (CLI). Version 4 adds new features: a lab can include network devices of the machine, VMs and Docker Compose networks. Version 4 also removes parts that do not work on current systems. [Breaking changes](#breaking-changes) lists what changed or went away.
+This file describes the 4.x beta line of an unofficial fork of Containernet. Version 4 keeps the core Python API of Mininet and Containernet 3: `Containernet`, `addDocker()`, `addSwitch()`, `addLink()` and the command line interface (CLI). These are the main changes of version 4:
+
+- Network devices of the machine, VMs and Docker Compose networks can join a lab. `net.addExternal()` attaches them to a lab switch, also while the lab runs, and `net.removeExternal()` takes them off. See [Devices of the machine and VMs on a lab switch](#devices-of-the-machine-and-vms-on-a-lab-switch) and [Docker Compose networks in a lab](#docker-compose-networks-in-a-lab).
+- `privatePids=True` lets a plain host run services as a separate machine does, without an image and without an engine. The host gets its own process list, host name and IPC objects, and its stop ends every process in it, also a daemon that detached itself. It also starts about twice as fast as a Docker host. See [Hosts with their own processes, host name and IPC](#hosts-with-their-own-processes-host-name-and-ipc).
+- Containernet holds the shell of each Docker host on its own connection to the engine. No `docker exec` program for each container stays on the machine, and a Docker host uses about 10 MB less memory. See [The shell of a Docker host](#the-shell-of-a-docker-host).
+- The image of a Docker host needs no network tools, and with `shell='sh'` no `bash`. A container publishes no port by default. New options of `addDocker()` run systemd as the main process, and `Containernet( dockerNetMode='none' )` keeps the containers off the Docker networks. `cmdDetached()` starts a service without the control shell, and `popen()` and `pexec()` of a Docker host run without a pty by default. See [Lab images without network tools](#lab-images-without-network-tools), [New options of addDocker()](#new-options-of-adddocker) and [Detached commands](#detached-commands).
+- Podman can replace Docker as the engine, as a best effort. See [Podman as a second engine](#podman-as-a-second-engine).
+- `LinuxRouter` forwards IPv4 and IPv6 between its links. See [LinuxRouter for IPv4 and IPv6](#linuxrouter-for-ipv4-and-ipv6).
+- `mn -c` removes only the Open vSwitch bridges and the containers of Containernet. Other bridges and containers of the machine stay. See [A cleanup that keeps other bridges and containers](#a-cleanup-that-keeps-other-bridges-and-containers).
+- Version 4 runs on current systems only: Python 3, cgroup v2, `iproute2` and the test controller of Open vSwitch, with one install path through the playbook. Parts that did not work on current systems are gone. See [Supported systems](#supported-systems), [Current system tools](#current-system-tools) and [Breaking changes](#breaking-changes).
+- `make testall` runs the whole test suite in a throwaway machine. See [Tests in throwaway machines](#tests-in-throwaway-machines).
+- `examples/internetinabox.py` emulates a small internet with 36 routers, three libvirt networks for VMs with a home PC next to the VMs of each home, and a Compose project. The router of the first home is OpenWrt in a Docker host, with its own DHCP, DNS, firewall and web interface. It shows most of these changes in one lab. Without the option `--libvirt`, it runs on plain Linux bridges and needs no libvirt. See [A fake internet in a box](#a-fake-internet-in-a-box).
+
 
 ## Terms in this file
 
@@ -314,7 +326,7 @@ Version 4 can attach network devices of the machine to a lab. It also removes pa
 
 ### Devices of the machine and VMs on a lab switch
 
-`net.addExternal( name, switch )` of the class `Containernet` connects a lab switch to a network device that already exists on the machine before the lab starts. The device can be a plain network interface, a Linux bridge, the bridge of a libvirt network or a Docker network with the driver `bridge`. The switch must be an `OVSSwitch`. The method returns the new port of the switch.
+`net.addExternal( name, switch )` of the class `Containernet` connects a lab switch to a network device that already exists on the machine. The device can be a plain network interface, a Linux bridge, the bridge of a libvirt network or a Docker network with the driver `bridge`. The switch must be an `OVSSwitch`. The method returns the new port of the switch.
 
 ```python
 net.addExternal( 'virbr5', s1 )
