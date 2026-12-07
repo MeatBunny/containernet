@@ -104,6 +104,20 @@ class Cleanup:
                              for link in links[ i : i + n ] )
             sh( '( %s ) 2> /dev/null' % cmd )
 
+        # A NAT puts its lab side into the run-time zone trusted of
+        # firewalld, and only its stop takes it out: take out each removed
+        # link, but not an entry of the permanent configuration. Without
+        # firewalld, each firewall-cmd would wait 10 s.
+        if links and sh( 'systemctl is-active firewalld 2> /dev/null'
+                         ).strip() == 'active':
+            zone = sh( 'firewall-cmd --zone=trusted --list-interfaces' )
+            keep = sh( 'firewall-cmd --permanent --zone=trusted'
+                       ' --list-interfaces' )
+            removed = set( links ) & set( zone.split() )
+            for intf in removed - set( keep.split() ):
+                sh( 'firewall-cmd -q --zone=trusted --remove-interface=%s'
+                    % intf )
+
         info( "*** Removing the veth pairs of addExternal() and makeIntfPair()\n" )
         # One delete removes both ends cnxv<n>a/b or cnxvl<n>a/b
         seen = set()
