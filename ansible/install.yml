@@ -15,14 +15,34 @@
     docker_fallback_release: trixie
     docker_repo_os: "{{ ansible_facts['distribution'] | lower if ansible_facts['distribution'] in ['Ubuntu', 'Debian'] else ('ubuntu' if ubuntu_codename.stdout else 'debian') }}"
     docker_repo_suite: "{{ ansible_facts['distribution_release'] if ansible_facts['distribution'] in ['Ubuntu', 'Debian'] else (ubuntu_codename.stdout or docker_fallback_release) }}"
+    # Rocky Linux 10 with Podman works on a best-effort basis. Its Open vSwitch
+    # comes from the NFV SIG of CentOS, in packages named by the OVS release.
+    ovs_rocky_package: openvswitch3.5
   tasks:
     - name: Check the container engine
       ansible.builtin.assert:
         that: containernet_engine in ['docker', 'podman']
         fail_msg: "containernet_engine must be docker or podman, not {{ containernet_engine }}"
 
+    # The Red Hat family: only Rocky Linux 10, only with Podman
+    - name: Check the system of the Red Hat family
+      when: ansible_facts['os_family'] == 'RedHat'
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['distribution'] == 'Rocky'
+          - ansible_facts['distribution_major_version'] == '10'
+        fail_msg: "Of the Red Hat family, the playbook installs only on Rocky Linux 10, not on {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}."
+
+    - name: Check the container engine of Rocky Linux
+      when: ansible_facts['os_family'] == 'RedHat'
+      ansible.builtin.assert:
+        that: containernet_engine == 'podman'
+        fail_msg: "On Rocky Linux, Containernet works only with Podman. Run the playbook with -e containernet_engine=podman."
+
     - name: Check the Podman version of the distribution
-      when: containernet_engine == 'podman'
+      when:
+        - containernet_engine == 'podman'
+        - ansible_facts['os_family'] != 'RedHat'
       block:
         - name: Update the apt cache
           ansible.builtin.apt:
@@ -43,6 +63,7 @@
             podman_candidate.stdout | regex_replace('^[0-9]+:', '') is version('5.1', '<')
 
     - name: Install the packages
+      when: ansible_facts['os_family'] != 'RedHat'
       ansible.builtin.apt:
         name:
           - build-essential
@@ -79,9 +100,46 @@
         update_cache: true
         cache_valid_time: 3600
 
+    # Rocky Linux 10: EPEL and the NFV SIG of CentOS (Open vSwitch) have
+    # release packages in the repository extras of Rocky. help2man is in CRB.
+    - name: Add the repositories EPEL and NFV SIG Open vSwitch on Rocky Linux
+      when: ansible_facts['os_family'] == 'RedHat'
+      ansible.builtin.dnf:
+        name:
+          - epel-release
+          - centos-release-nfv-openvswitch
+
+    - name: Install the packages on Rocky Linux
+      when: ansible_facts['os_family'] == 'RedHat'
+      ansible.builtin.dnf:
+        name:
+          - ethtool
+          - gcc
+          - git
+          - help2man
+          - iperf
+          - iproute
+          - iproute-tc
+          - iptables-nft
+          - iputils
+          - libcgroup-tools
+          - make
+          - openssh-clients
+          - "{{ ovs_rocky_package }}"
+          - psmisc
+          - python3-devel
+          - python3-pip
+          - python3-pycodestyle
+          - python3-pyflakes
+          - python3-setuptools
+          - socat
+          - xhost
+          - xterm
+        enablerepo: crb
+
     - name: Gather the installed packages
       ansible.builtin.package_facts:
-        manager: apt
+        manager: "{{ 'rpm' if ansible_facts['os_family'] == 'RedHat' else 'apt' }}"
 
     - name: Get the Ubuntu release of an Ubuntu-based distribution
       ansible.builtin.shell:
@@ -150,7 +208,17 @@
 
         # podman-docker gives the docker command and the link /run/docker.sock
         - name: Install Podman, podman-docker and podman-compose
+          when: ansible_facts['os_family'] != 'RedHat'
           ansible.builtin.apt:
+            name:
+              - podman
+              - podman-docker
+              - podman-compose
+
+        # podman-compose is in EPEL
+        - name: Install Podman, podman-docker and podman-compose on Rocky Linux
+          when: ansible_facts['os_family'] == 'RedHat'
+          ansible.builtin.dnf:
             name:
               - podman
               - podman-docker
@@ -196,7 +264,7 @@
 
     - name: Start Open vSwitch and enable it at boot
       ansible.builtin.service:
-        name: openvswitch-switch
+        name: "{{ 'openvswitch' if ansible_facts['os_family'] == 'RedHat' else 'openvswitch-switch' }}"
         state: started
         enabled: true
       tags:
@@ -228,7 +296,7 @@
     # the veth pairs of addExternal(), all Open vSwitch devices by driver,
     # and LinuxBridge switches named s1 to s99 (globs know only * and ?).
     - name: Keep NetworkManager away from the lab devices
-      when: "'network-manager' in ansible_facts['packages']"
+      when: "'network-manager' in ansible_facts['packages'] or 'NetworkManager' in ansible_facts['packages']"
       ansible.builtin.copy:
         dest: /etc/NetworkManager/conf.d/99-containernet.conf
         mode: "0644"
