@@ -49,6 +49,8 @@ The current beta is `4.0.0b1`. The command `mn --version` prints it.
 
 The complete test suite passes on each of these systems before a change goes into this branch. Other Debian-based distributions can work, but nobody tests them. Ubuntu 22.04 is not supported.
 
+Rocky Linux 10 with Podman is an unofficial system. Containernet works on it, but it is not part of the regular tests. [Install on Rocky Linux 10](#install-on-rocky-linux-10-unofficial) has the install, and [doc/podman.md](doc/podman.md#rocky-linux-10-unofficial) has its limits.
+
 ## Requirements
 
 - A machine with one of the supported systems. A VM is fine.
@@ -124,6 +126,18 @@ sudo make install-manpages PYTHON=venv/bin/python3
 ```
 
 Each new shell needs the venv again. Activate it with `source venv/bin/activate` in the clone. After the install, go to [Get started](#get-started).
+
+#### Install on Rocky Linux 10 (unofficial)
+
+On Rocky Linux 10, the direct installation works with Podman only. The playbook is the same. Install Ansible and git with `dnf`. Rocky Linux has no package `ansible`, so install `ansible-core`:
+
+```bash
+sudo dnf install -y ansible-core git
+git clone -b 4.x-beta https://github.com/MeatBunny/containernet.git
+sudo ansible-playbook -i "localhost," -c local containernet/ansible/install.yml -e containernet_engine=podman
+```
+
+Then create the venv and run `pip install` as above. On Rocky Linux, the playbook adds the repositories EPEL and the NFV SIG of CentOS (for Open vSwitch), and it builds the controller `ovs-testcontroller` from the source of Open vSwitch, because no Rocky package has it. SELinux stays in the mode enforcing, and firewalld can stay on. [doc/podman.md](doc/podman.md#rocky-linux-10-unofficial) describes the build and the limits of SELinux, for example for volumes.
 
 ### Option 2: Nested Docker deployment
 
@@ -282,7 +296,7 @@ In this script:
 - `d1` has no limits.
 - `d2` can use 25,000 microseconds of CPU time in each period of 50,000 microseconds, so at most half of one CPU.
 - `d3` shows the second way to add a Docker host: `addHost()` with `cls=Docker`. `cpu_shares=20` gives it a low CPU weight. The default weight of Docker is 1024, so `d3` gets less CPU time than the other containers when the CPU is busy.
-- `d4` sees the root directory `/` of the machine at `/mnt/vol1`, with read and write access. The format is the same as for `docker run -v`.
+- `d4` sees the root directory `/` of the machine at `/mnt/vol1`, with read and write access. The format is the same as for `docker run -v`. On Rocky Linux, SELinux denies `d4` most of these files, unless `d4` also gets `security_opt=['label=disable']`, see [doc/podman.md](doc/podman.md#selinux).
 
 A link with `cls=TCLink` can limit the bandwidth and add delay, packet loss and jitter. This link has a delay of 100 ms and a bandwidth of 1 Mbit/s:
 

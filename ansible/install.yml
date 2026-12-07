@@ -15,7 +15,7 @@
     docker_fallback_release: trixie
     docker_repo_os: "{{ ansible_facts['distribution'] | lower if ansible_facts['distribution'] in ['Ubuntu', 'Debian'] else ('ubuntu' if ubuntu_codename.stdout else 'debian') }}"
     docker_repo_suite: "{{ ansible_facts['distribution_release'] if ansible_facts['distribution'] in ['Ubuntu', 'Debian'] else (ubuntu_codename.stdout or docker_fallback_release) }}"
-    # Rocky Linux 10 with Podman works on a best-effort basis. Its Open vSwitch
+    # Rocky Linux 10 with Podman is an unofficial system (doc/podman.md). Its Open vSwitch
     # comes from the NFV SIG of CentOS, in packages named by the OVS release.
     ovs_rocky_package: openvswitch3.5
     # No package of Rocky Linux has ovs-testcontroller, the controller of

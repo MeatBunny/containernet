@@ -11,6 +11,7 @@ A test ran each block with the mark "tested" in the same form.
 
 - Podman 5.1 or later from the distribution.
 - Debian 13, Ubuntu 26.04 or later, Kali Linux, or another Debian-based distribution with such a Podman.
+  Rocky Linux 10 works too, as an unofficial system, see [Rocky Linux 10 (unofficial)](#rocky-linux-10-unofficial).
 - No Docker on the same machine. Both engines claim the `docker` command and the Docker socket.
 
 The tests passed with Podman 5.4.2 on Debian 13, Podman 5.7.0 on Ubuntu 26.04 and Podman 5.8.6 on Kali.
@@ -34,7 +35,8 @@ It also does these steps:
 - It starts `podman.socket` and enables it at boot. `docker.from_env()` finds this socket through `/run/docker.sock`.
 
 The playbook stops if Docker is installed.
-It also stops before it installs anything if the distribution offers no Podman 5.1 or later.
+On the Debian family, it also stops before it installs anything if the distribution offers no Podman 5.1 or later.
+On Rocky Linux, it does not check the version of Podman.
 
 A later run of the playbook needs the same option.
 Without the option, the playbook stops with the message "Podman is installed. Run the playbook with -e containernet_engine=podman."
@@ -84,8 +86,154 @@ These differences stay:
 - Podman makes the bridge of a network with its first running container and removes it when the last one stops. So `addExternal()` of a Podman network needs a running container in the network.
 - Podman refuses `removeDocker()` of a container while another container shares one of its namespaces. The call gives an error line, the container stops, and `net.stop()` removes it after the other container.
 
+## Rocky Linux 10 (unofficial)
+
+Rocky Linux 10 with Podman is an unofficial system.
+Containernet works on it, but it is not part of the regular tests, so a change can break it without notice.
+It is not one of the supported systems of [README-beta.md](../README-beta.md#supported-systems).
+Only Podman works on Rocky Linux. The playbook stops if you do not give it `-e containernet_engine=podman`.
+
+The whole test suite passed on a Rocky Linux 10.3 server with Podman 6.1.4, Open vSwitch 3.5.3, SELinux in the mode enforcing and firewalld running. Besides the tests that skip with Podman on each system, only the checks that need a virtual X display, such as `47-xterm-xauthority`, were skipped, see [Skipped tests](#skipped-tests). SELinux gives the limits below.
+
+### Install on Rocky Linux
+
+Rocky Linux has no package `ansible`. Install `ansible-core` and git:
+
+Tested.
+
+```bash
+sudo dnf install -y ansible-core git
+```
+
+Then clone the repository and run the playbook with Podman:
+
+Tested.
+
+```bash
+git clone -b 4.x-beta https://github.com/MeatBunny/containernet.git
+sudo ansible-playbook -i "localhost," -c local containernet/ansible/install.yml -e containernet_engine=podman
+```
+
+Then create the venv and run `pip install`, as [README-beta.md](../README-beta.md#option-1-direct-installation) shows.
+
+On Rocky Linux, the playbook does these steps in place of the steps for Debian:
+
+- It adds the repositories EPEL and the NFV SIG of CentOS (Open vSwitch) with their release packages from the repository `extras` of Rocky Linux.
+  It installs `help2man` from the repository CRB.
+- It installs Open vSwitch as the package `openvswitch3.5` of the NFV SIG, in the version of `ovs_source_version`, not the newest, and starts the unit `openvswitch`.
+- It installs `podman`, `podman-docker` and `podman-compose` (EPEL).
+- It builds `ovs-testcontroller`, see below.
+
+### The controller ovs-testcontroller
+
+`Controller`, the default controller of Containernet, runs `ovs-testcontroller` of Open vSwitch.
+The Debian family has it in the package `openvswitch-testcontroller`.
+No package of Rocky Linux, EPEL or the NFV SIG has it.
+So the playbook builds it from the source release of Open vSwitch:
+
+- The source is the release tarball of the installed version from `https://www.openvswitch.org/releases/`.
+  The Open vSwitch project publishes no checksum and no signature for its tarballs. It signs the git tag of each release.
+  The playbook holds the SHA-256 checksum of the tarball in `ovs_source_sha256`, and the download fails if the checksum differs.
+  Before the checksum went into the playbook, the files of the tarball were compared with the signed tag `v3.5.3`: each file of the tag is in the tarball with the same content. The other files of the tarball are made by autotools, for example `configure`.
+- The playbook builds only the program `ovs-testcontroller` and the library of Open vSwitch that it links statically.
+  It needs no package beyond `gcc`, `make` and `python3`, which the playbook installs anyway.
+  The build has no SSL support and no capability support (`--disable-ssl --disable-libcapng`).
+  The program uses `/var/run/openvswitch` for its control socket, as `ovs-vswitchd` of the package.
+- It installs only `/usr/bin/ovs-testcontroller` and removes the build directory.
+  Nothing of the build replaces a file of the package `openvswitch3.5`.
+  `/usr/bin` is on the `PATH` of `sudo`. The `sudo` of Rocky Linux has no `/usr/local/bin` on its `PATH`.
+- The build (`configure` and `make`) took about 60 seconds in a test VM with 4 CPUs.
+- A later run of the playbook builds again only if `ovs-testcontroller --version` does not show the version of the source.
+
+If the NFV SIG no longer has this version, the playbook stops when it installs the packages.
+If an update of the system, for example `dnf upgrade`, brings another version of Open vSwitch, a later run of the playbook stops before the build with this message:
+
+```txt
+Open vSwitch 3.5.4 is installed, but the playbook builds ovs-testcontroller from the source of Open vSwitch 3.5.3. Set ovs_source_version and ovs_source_sha256 in ansible/install.yml to the release 3.5.4, as doc/podman.md shows.
+```
+
+The playbook stops at this task, so its later tasks do not run. The installed `ovs-testcontroller` stays as it is.
+To update the playbook to the new version, for example 3.5.4:
+
+1. Download `https://www.openvswitch.org/releases/openvswitch-3.5.4.tar.gz` and compute its checksum with `sha256sum`.
+2. Check the tarball against the signed tag `v3.5.4` of `https://github.com/openvswitch/ovs`: `git verify-tag v3.5.4` with the key of the release manager, then compare the files of the tag (`git archive v3.5.4`) with the files of the tarball.
+3. Set `ovs_source_version` to `3.5.4` and `ovs_source_sha256` to the checksum in `ansible/install.yml`, and run the playbook again.
+
+### SELinux
+
+SELinux stays in the mode enforcing. The playbook does not change the policy.
+`ovs-testcontroller` runs as root in the domain of the user who starts Containernet (`unconfined_t`). It needs no label of its own and no port rule. The audit log had no denial for it in the tests.
+
+`ovs-vswitchd` runs in the confined domain `openvswitch_t`.
+The policy lets it connect to the ports of the types `openflow_port_t` (6633 and 6653) and `openvswitch_port_t` (6634), and listen only on `openvswitch_port_t`.
+The playbook cannot label the ports that a lab uses in advance: the user chooses them, and a label on a range takes these ports from all other services.
+This gives three limits:
+
+- The controller of a switch must listen on 6633, 6634 or 6653.
+  The default port of `Controller` and of `RemoteController` is 6653, and the examples `controllers.py` and `controllers2.py` use 6633 and 6634.
+  For a controller on another port, for example 6699, `ovs-vswitchd` cannot connect: the switch does not reach the controller, and a ping in the lab fails.
+  The audit log shows `avc: denied { name_connect } for comm="ovs-vswitchd" dest=6699`. Add the port to the type:
+
+  Tested.
+
+  ```bash
+  sudo semanage port -a -t openflow_port_t -p tcp 6699
+  ```
+
+- `mn` and `Mininet( listenPort=... )` ask each switch to listen on a port from 6654 on, for `ovs-ofctl` over TCP.
+  These ports have the type `unreserved_port_t` (6667 and 6697: `ircd_port_t`), so SELinux does not let `ovs-vswitchd` listen there.
+  The lab works: Containernet and the command `dpctl` of its CLI reach a switch through its local socket, not through this port.
+  `/var/log/openvswitch/ovs-vswitchd.log` shows `socket_util|ERR|6654: bind: Permission denied` for each switch, and `ovs-ofctl show tcp:127.0.0.1:6654` gets no answer.
+  To allow these ports, for example for 10 switches:
+
+  Tested.
+
+  ```bash
+  sudo semanage port -a -t openvswitch_port_t -p tcp 6654-6663
+  ```
+
+- A container runs in the domain `container_t`. It can only write a host folder of a volume with the label `container_file_t`.
+  Without it, a write fails with `Permission denied`, for example `touch: cannot touch '/data/x': Permission denied`.
+  Give the volume the option `z`: Podman then labels the folder for containers. For example, `volumes=['/srv/lab:/data:z']`.
+  Give `z` only to a folder that belongs to the lab. Never give it to a system folder such as `/`, `/home` or `/usr`: Podman would relabel each file in it, and services of the system can fail after that.
+  Docker and Podman on the Debian family, which has no SELinux, accept `z` too.
+
+The volume `/:/mnt/vol1:rw` of the example `d4` in [README-beta.md](../README-beta.md#write-a-topology-script) needs one more option on Rocky Linux.
+Without it, the container starts, but SELinux denies it most of the files: `cat /mnt/vol1/etc/hostname` gives `Permission denied`, and so does a write to `/mnt/vol1/tmp`.
+The option `z` is no remedy here, see above. Turn the SELinux separation off for this one container instead, with the security option `label=disable`. The container then reads and writes the files of the volume as root on the machine does.
+
+Tested.
+
+```python
+d4 = net.addDocker('d4', dimage="containernet_example:debian13", volumes=["/:/mnt/vol1:rw"], security_opt=['label=disable'])
+```
+
+### firewalld
+
+firewalld runs on a Rocky Linux server by default, and it can stay on.
+The tests passed with firewalld running in its default zone `public`, also the tests of the `NAT` node, which forwards the packets of a lab to the outside, and of `addExternal()`.
+
+The lab side of the `NAT` node, for example the interface `nat0-eth0`, is in no zone of firewalld.
+firewalld forwards a packet from such an interface only to the interfaces of its default zone, so it would reject the packets of the lab to a container network of the machine.
+So while firewalld runs, the `NAT` node puts its lab side into the zone `trusted` for the time of the lab, at run time only, and takes it out at its stop.
+This opens the lab side as the rules of the NAT do on a machine without firewalld.
+If the interface was in the zone `trusted` before the lab, it stays there after the stop.
+If the lab did not stop, for example after `kill -9`, `mn -c` takes the interface out of the zone, as does the cleanup of `mn` after Ctrl-C during the start. An interface of the permanent configuration of the zone stays.
+A `NAT` node in a network namespace of its own (`inNamespace=True`) leaves firewalld alone.
+When firewalld is stopped, disabled, masked or not installed, the `NAT` node leaves firewalld alone.
+If firewalld starts, restarts or reloads while the lab runs, the lab side is in no zone again, and the lab hosts no longer reach the container networks of the machine. The path to the outside still works. Stop and start the lab again.
+
+### CPU limits
+
+The kernel of Rocky Linux 10 has `CONFIG_IRQ_TIME_ACCOUNTING`, which the kernel of Debian 13 has not.
+So the kernel does not bill the packet processing in softirq to the cgroup of a host, and the CPU limit of a `CPULimitedHost` covers only the work of its programs.
+In a test VM with 4 CPUs, iperf between two hosts without a limit used 0.71 CPU in the cgroup of the client on Rocky Linux and 1.00 CPU on Debian 13. The softirq time of 0.4 CPU of the machine was billed to no host on Rocky Linux.
+With the same CPU limit, a host on Rocky Linux therefore sends more than on Debian 13.
+
 ## Skipped tests
 
 Two tests of Containernet have a skip for Podman: `testLab` and `testScript` of `examples/test/test_internetinabox.py`.
 The example `examples/internetinabox.py` needs Docker, see [internetinabox.md](internetinabox.md).
 With Podman, the example ends at its start with a message and changes nothing. `testPodman` of the same file tests that.
+
+On Rocky Linux, the checks `47-xterm-xauthority` and `54-xterm-privatepids` are skipped: they need a virtual X display, Xvfb or Xvnc, and no repository of Rocky Linux 10 (BaseOS, AppStream, CRB) and no repository of EPEL has one. They have only Xwayland, which needs a Wayland compositor.
