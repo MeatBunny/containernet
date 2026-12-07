@@ -15,7 +15,7 @@ The lab has 36 routers.
 34 of them form five autonomous systems, the two others are home gateways.
 It has two home networks, a server network and a Docker Compose project.
 Each home network has a home PC, a container next to the VMs there.
-One home network is behind the NAT of its home gateway.
+One home network is behind OpenWrt, the system of many real home routers, with its own DHCP, DNS, firewall and web interface.
 The other one is behind the NAT of its home gateway and the carrier-grade NAT (CG-NAT) of its provider.
 Each network has IPv4 and IPv6.
 One exit leads to the real internet.
@@ -30,7 +30,8 @@ These features of Containernet are part of the lab:
 - `net.addExternal()` attaches three bridges and a Docker network to lab switches. The bridges are the bridges of the libvirt networks, or the plain Linux bridges of the default form. The commands in [Commands in the CLI](#commands-in-the-cli) detach one with `net.removeExternal()` while the lab runs, and attach it again with `addExternal()`.
 - The Docker network joins the lab after `net.start()`.
 - The Compose project runs unchanged, with the method of [compose-networks.md](compose-networks.md).
-- The routers are plain hosts with their own PID, UTS and IPC namespaces (`privatePids=True`). The 35 routers with FRR run the programs of a Docker image without a container. [The routers](#the-routers) explains it.
+- The routers but `homegw` are plain hosts with their own PID, UTS and IPC namespaces (`privatePids=True`). The 34 routers with FRR run the programs of a Docker image without a container. [The routers](#the-routers) explains it.
+- The home router `homegw` is OpenWrt in a Docker host, on the image of the OpenWrt project. The image has no `bash`, and `shell='sh'` of `addDocker()` gives the node the shell of the image. The init of OpenWrt is the main process of the container, which is not privileged. See [The OpenWrt home](#the-openwrt-home).
 - The host `cpulimited` is a `CPULimitedHost` with a cgroup v2 limit.
 - The host `notools` runs on the image `debian:13`, which has no `ip` and no `ping`.
 - `Containernet( dockerNetMode='none' )` keeps each container off the Docker networks: its lab links are its only network.
@@ -45,6 +46,7 @@ These features of Containernet are part of the lab:
 ## Preconditions
 
 - Containernet, installed by the playbook as [README-beta.md](../README-beta.md#installation) says.
+- Docker can pull the image `openwrt/rootfs:x86-64-25.12.6` of the OpenWrt project at the first start. The image is for x86-64 machines. The lab was tested only on x86-64.
 - libvirt with the command `virsh`, only for the option `--libvirt`. The install of Containernet does not install libvirt. With `--libvirt` and without a working libvirt, the example ends with a message. Without the option, the example does not use libvirt. See [Without libvirt](#without-libvirt).
 - Docker Compose, the command `docker compose`. Without it, the example ends with a message.
 - The command `pivot_root` for the routers. The playbook installs it with the package `util-linux-extra`. Without it, the example ends with a message.
@@ -56,10 +58,10 @@ The lab needs a machine of at least this size:
 
 | Resource | Minimum | Measured |
 |---|---|---|
-| Memory | 4 GB free | While the lab ran with its routing up, the machine used about 1.37 GB more than before. |
+| Memory | 4 GB free | While the lab ran with its routing up, the machine used about 1.34 GB more than before. |
 | CPU | 2 cores | While the routing came up, the routers used up to 1.2 cores. At rest, they used less than 0.2 cores. |
-| Disk | 2 GB free | The router image `containernet_example:frr3` uses 362 MB with the containerd image store of Docker 29, or about 248 MB with the older image store. Its unpacked copy uses 256 MB. The image `containernet_example:systemd` of `vps1` uses 212 MB. |
-| Time | 3 minutes for the first start | The build of the router image took about 26 seconds, the unpack of the image about 5 seconds. The start of the lab took 28 to 29 seconds. All 122 BGP sessions (61 router pairs, each with an IPv4 and an IPv6 session) and 47 IS-IS adjacencies were up 31 to 33 seconds later. The stop took about 5 seconds. |
+| Disk | 2 GB free | The router image `containernet_example:frr3` uses 362 MB with the containerd image store of Docker 29, or about 248 MB with the older image store. Its unpacked copy uses 256 MB. The image `containernet_example:systemd` of `vps1` uses 212 MB. The image of OpenWrt uses about 20 MB, its download about 5 MB. |
+| Time | 3 minutes for the first start | The build of the router image took about 26 seconds, the unpack of the image about 5 seconds. The start of the lab took about 36 seconds. All 122 BGP sessions (61 router pairs, each with an IPv4 and an IPv6 session) and 47 IS-IS adjacencies were up about 33 seconds later. The stop took about 10 seconds, of which OpenWrt takes about 4.5 seconds to power off. |
 
 The measurements come from tests on machines with 4 cores and 8 or 16 GB of memory.
 The CPU values come from a test with the routers in Docker hosts.
@@ -90,7 +92,7 @@ The example does these steps:
 1. It makes the plain Linux bridges `cnet-home0`, `cnet-cgn0` and `cnet-cloud0`. With `--libvirt`, it defines and starts the libvirt networks `cnet-home`, `cnet-cgn` and `cnet-cloud` with these bridges. One line of its output names the form.
 2. It starts the Compose project of `examples/compose_network/` with the override file `internetinabox.yaml`.
 3. It builds the images `containernet_example:frr3` from `examples/example-containers/Dockerfile.frr` and `containernet_example:systemd` from `Dockerfile.systemd` in the same directory, if they are missing. It unpacks the router image to `/var/cache/internetinabox/<image ID>`, if that directory is missing.
-4. It starts the lab and the CLI.
+4. It starts the lab and the CLI. At the start of the lab, Docker pulls the image of OpenWrt if it is missing.
 
 `exit` in the CLI stops the lab, the Compose project and the three networks.
 The example removes the three bridges, or undefines the three libvirt networks.
@@ -131,16 +133,17 @@ The build also stops if `frr` does not come from the repository of the FRR proje
 
 ## The routers
 
-The lab has four kinds of node:
+The lab has five kinds of node:
 
 | Kind | Nodes | Use |
 |---|---|---|
-| `LinuxRouter` of the library | `homegw` | A simple home gateway: static routes, NAT, router advertisements, no program of an image |
-| `InetboxRouter` of the example | the 35 other routers | FRR, and in some routers tayga, unbound, Kea or dhcpcd, from the router image without a container |
-| Docker hosts | `dhcpdns`, `notools`, `vps1`, `homepc`, `cgnhomepc` | The DHCP and DNS server, a host on an image without tools, a rented server with systemd, and the two home PCs |
+| OpenWrt in a Docker host | `homegw` | A real home router: its own init, DHCP, DNS, router advertisements, DHCPv6 prefix delegation, NAT, a firewall and a web interface |
+| `LinuxRouter` of the library | `cgnhomegw` | A simple home gateway: static routes, NAT, a firewall, router advertisements, no program of an image |
+| `InetboxRouter` of the example | the 34 other routers | FRR, and in some routers tayga, unbound or Kea, from the router image without a container |
+| Other Docker hosts | `dhcpdns`, `notools`, `vps1`, `homepc`, `cgnhomepc` | The DHCP and DNS server, a host on an image without tools, a rented server with systemd, and the two home PCs |
 | Compose project and VMs | `web`, `worker`, the VMs on the libvirt networks | Services and machines that join the lab from outside |
 
-Each router is a plain Mininet host with `privatePids=True`: it has its own network, mount, PID, UTS and IPC namespaces.
+Each router but `homegw` is a plain Mininet host with `privatePids=True`: it has its own network, mount, PID, UTS and IPC namespaces.
 A router sees only its own processes in `/proc`, `hostname` prints the name of the router, and the stop of the lab ends each process of each router, also the daemons of FRR.
 A router in a plain host starts about twice as fast as a router in a container and needs about the same memory.
 In a measurement on Ubuntu 26.04 with one FRR router in each node, a router in a plain host with `privatePids=True` cost about 37.2 MB of memory on the machine and started in 0.21 seconds, a router in a Docker host about 37.7 MB and 0.45 seconds.
@@ -153,14 +156,16 @@ The `InetboxRouter` runs the programs of the router image `containernet_example:
 - These mounts are in the mount namespace of the router. The host does not see them, and they end with the last process of the router.
 - Each command in a router runs in this root: a command of the CLI, `cmd()`, `popen()` and `pexec()`. `netCmd()` runs a program of the host in the network namespace of the router, because the image has no `iptables` and no `sysctl`.
 
-`homegw` is a `LinuxRouter` with `privatePids=True`: it runs the programs of the host.
-It has static default routes and the NAT rule.
-A small Python program of the example sends its router advertisements on `cnet-home`: they give the VMs their IPv6 default route.
+`cgnhomegw` is a `LinuxRouter` with `privatePids=True`: it runs the programs of the host.
+It has static default routes, the NAT rule and the firewall rules.
+A small Python program of the example sends its router advertisements on `cnet-cgn`: they give the VMs their IPv6 default route.
 `privatePids=True` ends this program with the stop of the lab.
 
-A router is not a container, so `docker exec` does not reach it.
+`homegw` is OpenWrt in a Docker host. [The OpenWrt home](#the-openwrt-home) explains it.
+
+A router but `homegw` is not a container, so `docker exec` does not reach it.
 Run a command in a router in the CLI, for example `t1aedge vtysh -c 'show bgp summary'`.
-`docker exec` works only for `dhcpdns`, `notools`, `vps1`, the home PCs and the Compose services.
+`docker exec` works only for `homegw`, `dhcpdns`, `notools`, `vps1`, the home PCs and the Compose services.
 
 The copy of the image uses about 256 MB on the disk.
 These commands remove it and the image:
@@ -176,8 +181,8 @@ sudo docker image rm containernet_example:frr3
 
 | Network | IPv4 | IPv6 | Kind |
 |---|---|---|---|
-| `cnet-home` | 192.168.148.0/24 | 2001:db8:4cbd:1::/64 | libvirt network, bridge `cnet-home0`, behind the NAT of `homegw` |
-| `cnet-cgn` | 192.168.217.0/24 | 2001:db8:4cbd:100::/64, from the delegated prefix 2001:db8:4cbd:100::/56 | libvirt network, bridge `cnet-cgn0`, behind the NAT of `cgnhomegw` and the CG-NAT of `acccgn` |
+| `cnet-home` | 192.168.148.0/24 | 2001:db8:4cbd:200::/64, from the delegated prefix 2001:db8:4cbd:200::/56 | libvirt network, bridge `cnet-home0`, behind OpenWrt in `homegw` |
+| `cnet-cgn` | 192.168.217.0/24 | 2001:db8:4cbd:100::/64, from the fixed prefix 2001:db8:4cbd:100::/56 | libvirt network, bridge `cnet-cgn0`, behind the NAT of `cgnhomegw` and the CG-NAT of `acccgn` |
 | `cnet-cloud` | 203.0.113.0/24 | 2001:db8:9ec3:1::/64 | libvirt network, bridge `cnet-cloud0`, the public network of the hosting provider |
 | Compose | 198.51.100.0/24 | 2001:db8:9ec3:2::/64 | Docker network `internetinabox_default`, bridge `cnet-inetbox0` |
 | Loopbacks, links and LANs of the routers | 198.18.0.0/15, 192.0.2.0/24 and 240.0.0.0/16, see below | /64 prefixes of 2001:db8::/32 | lab links |
@@ -212,7 +217,7 @@ The lab keeps 198.18.0.0/20 and 198.19.0.0/16 free.
 The three libvirt networks have no address of the host, no DHCP of libvirt and no NAT of libvirt.
 The lab serves them.
 In the default form, the bridge in the column "Kind" is the network.
-A VM on `cnet-home` gets an address from 192.168.148.100 to 192.168.148.199 and a SLAAC address.
+A VM on `cnet-home` gets an address from 192.168.148.100 to 192.168.148.199 and a SLAAC address from OpenWrt.
 A VM on `cnet-cgn` gets an address from 192.168.217.100 to 192.168.217.199 and a SLAAC address.
 A VM on `cnet-cloud` gets an address from 203.0.113.100 to 203.0.113.199 and a SLAAC address.
 The table `LINKS` of the script holds each address of the lab.
@@ -229,7 +234,7 @@ The table `LINKS` of the script holds each address of the lab.
 
 The two home gateways `homegw` and `cgnhomegw` run no BGP.
 Each has static default routes to its provider, as a real home router does.
-`homegw` has them in the kernel, `cgnhomegw` in FRR.
+`homegw` has them in the configuration of OpenWrt, `cgnhomegw` in the kernel.
 With them, the lab has 36 routers.
 
 The roles of the routers:
@@ -347,6 +352,85 @@ It carries only the port:
 
 So each packet of `vps1` to the lab or to the outside goes through the lab and its exit.
 
+## The OpenWrt home
+
+`cnet-home` is a home network as most homes have it: a home router of its own between the home and the access provider.
+`homegw` is that router.
+It runs OpenWrt, the open source system of many real home routers, from the image of the OpenWrt project.
+So a VM on `cnet-home` meets the same router as at home.
+The router gives it its addresses and answers its DNS queries, translates IPv4, routes IPv6, blocks connections from the outside and has a web interface.
+
+### The container
+
+The image `openwrt/rootfs:x86-64-25.12.6` is the stable release OpenWrt 25.12.6 for x86-64.
+The example names the fixed tag of the release: the tags `x86-64` and `x86-64-SNAPSHOT` move to new builds.
+To use another release, change the tag `OPENWRT` in `examples/internetinabox.py`.
+
+`addDocker()` gives the container these options:
+
+- `shell='sh'`: the image has no `bash`. The control shell of the node is the shell of BusyBox. A command of the CLI for `homegw` runs in this shell.
+- `dcmd='/sbin/init'`: procd, the init of OpenWrt, is the main process, as on a real router. It starts the services of OpenWrt.
+- `stop_signal='SIGUSR2'` and `stop_timeout=10`: at the stop of the lab, procd gets the signal that powers it off. It stops its services and ends with exit code 0.
+- `tmpfs=['/tmp']`: OpenWrt keeps its state in `/tmp`, in memory as on a real router.
+- `sysctls` with the forwarding of IPv4 and IPv6: the container is not privileged, so `/proc/sys` is read-only in it, and OpenWrt cannot set the forwarding itself. The engine sets it.
+
+The container is not privileged on purpose.
+A privileged OpenWrt changes kernel settings of the whole machine from its `/etc/sysctl.d`, for example `kernel.panic`.
+Without privileges, procd cannot start a service in its jail `ujail`.
+The example removes `/sbin/ujail` at the start, and procd then starts each service without the jail.
+procd also logs `failed adding instance cgroup` for each service, because it cannot make cgroups.
+The services run anyway.
+
+OpenWrt keeps its configuration in UCI files in `/etc/config`.
+When procd has finished its start, the example writes the configuration of the lab and restarts the network, the firewall, dnsmasq and odhcpd of OpenWrt:
+
+- The home network `lan` on `homegw-eth0`: 192.168.148.1/24, and the first /64 of the delegated prefix.
+- The WAN `wan` on `homegw-eth1`: the static addresses 198.18.65.2/30 and 2001:db8:4cbd:3::2/64 with the default routes to `accedge`, as the provider gives them, and the DNS server of the lab, `dhcpdns`, as upstream.
+- `wan6` on the same link: DHCPv6 for the prefix only.
+- dnsmasq of OpenWrt: the DHCP range 192.168.148.100 to 192.168.148.199, the domain `home1.cust.homeisp.example`, and the home PC with a static lease and a host name.
+- dnsmasq treats the documentation ranges as private, and the lab numbers its public networks from them. So the example turns off two options of dnsmasq. The rebind protection would drop each answer of the lab DNS with such an address, and `boguspriv` would answer each reverse lookup of such an address with "no such name".
+
+The firewall and the other settings are the defaults of OpenWrt.
+
+### What the home gets
+
+- IPv4: dnsmasq of OpenWrt gives a VM an address from 192.168.148.100 to 192.168.148.199 by DHCP, with 192.168.148.1 as gateway and DNS server. OpenWrt masquerades the home to its WAN address 198.18.65.2.
+- IPv6: OpenWrt asks its provider for a prefix by DHCPv6 prefix delegation, as RIPE-690 and RFC 7084 describe it. Kea in `accedge` is the DHCPv6 server, odhcp6c of OpenWrt the client. The pool of Kea holds only the prefix 2001:db8:4cbd:200::/56, so the home gets the same prefix at each start. `accedge` routes the /56 to `homegw` by a static route: Kea does not make routes.
+- OpenWrt puts the first /64 of the prefix on the home network, 2001:db8:4cbd:200::1/64. odhcpd of OpenWrt sends router advertisements with this /64 and with OpenWrt as DNS server. A VM makes its address by SLAAC. odhcpd also offers DHCPv6 addresses, as OpenWrt does by default, so a VM that asks gets one more address.
+- DNS: OpenWrt answers the names of its home, `pc.home1.cust.homeisp.example` and the DHCP host names of the VMs in the domain `home1.cust.homeisp.example`. It asks `dhcpdns` for each other name.
+- The firewall: the home can open each connection to the outside, and the answers come back. OpenWrt rejects a connection from the outside into the home. Over IPv6, echo requests and the ICMPv6 errors reach the home, as RFC 4890 asks. Over IPv4, the home network has no route from the outside anyway.
+- The web interface LuCI is on http://192.168.148.1/ for the home. The firewall closes it toward the outside. The user `root` has no password, as on a new OpenWrt router, for LuCI and for SSH on port 22.
+
+### Commands for the OpenWrt home
+
+Not tested.
+
+```
+containernet> homegw cat /etc/openwrt_release
+containernet> homegw ubus call network.interface.wan6 status
+containernet> homegw ip -6 address show dev homegw-eth0
+containernet> accedge cat /var/log/kea-dhcp6.log
+containernet> homegw cat /tmp/dhcp.leases
+containernet> homegw logread -e dnsmasq
+containernet> homegw uci show dhcp
+containernet> homegw nft list chain inet fw4 forward_wan
+```
+
+`ubus` shows the delegated prefix of `wan6`, `ip` its first /64 on the home network.
+The log of Kea in `accedge` shows the delegation.
+`dhcp.leases` has the lease of each VM and of the home PC.
+
+The web interface: with `--libvirt`, open http://192.168.148.1/ in the browser of a VM on `cnet-home`.
+In both forms, this command on the machine asks LuCI from the network namespace of the home PC:
+
+Not tested.
+
+```
+sudo nsenter -t "$(sudo docker inspect -f '{{.State.Pid}}' mn.homepc)" -n curl -s -o /dev/null -w '%{http_code}\n' http://192.168.148.1/cgi-bin/luci/
+```
+
+It prints 403: LuCI answers with its login form.
+
 ## The home behind the CG-NAT
 
 `cnet-cgn` is a home network as many access providers run it today.
@@ -373,15 +457,15 @@ RFC 6598 asks this of a provider.
 The routers of AS 64496 and the router `internet` have a blackhole route for 100.64.0.0/10.
 So a packet to another address of the shared address space ends in the lab and does not leave by the exit.
 
-### IPv6: a delegated prefix
+### IPv6: a fixed prefix
 
-The provider follows RIPE-690, the best current practice of the RIPE community for IPv6 prefixes of end users, and RFC 7084 for the home gateway:
+The provider follows RIPE-690, the best current practice of the RIPE community for IPv6 prefixes of end users:
 
 - The home gets a persistent /56: 2001:db8:4cbd:100::/56.
-- It gets the prefix by DHCPv6 prefix delegation. Kea in `accedge2` is the DHCPv6 server, dhcpcd in `cgnhomegw` the client. The pool of Kea holds only this one prefix, so the home gets the same prefix at each start.
-- dhcpcd puts the first /64 of the prefix on the home network: 2001:db8:4cbd:100::1/64.
-- `cgnhomegw` sends router advertisements with this /64 and the DNS server 2001:db8:4cbd:100::2. A VM makes its address by SLAAC. `dhcpdns` sends no router advertisements on `cnet-cgn`, so the prefix on the network always comes from the delegation.
-- `accedge2` routes the /56 to `cgnhomegw`. The route is static, as the prefix is persistent. Kea does not make routes.
+- The prefix is fixed. `cgnhomegw` has it in its configuration: a `LinuxRouter` runs the programs of the host, and the host has no DHCPv6 client for it. The OpenWrt home gets its prefix by DHCPv6 prefix delegation.
+- `cgnhomegw` puts the first /64 of the prefix on the home network: 2001:db8:4cbd:100::1/64. For the rest of the /56, it has a route that rejects.
+- `cgnhomegw` sends router advertisements with this /64. `dhcpdns` sends router advertisements with the same /64 and the DNS server 2001:db8:4cbd:100::2, with the router lifetime 0. A VM makes its address by SLAAC.
+- `accedge2` routes the /56 to `cgnhomegw`. The route is static, as the prefix is persistent.
 - The WAN link has a global /64 from the provider, 2001:db8:4cbd:6::/64, as RIPE-690 recommends.
 
 The WAN addresses and the default routes of `cgnhomegw` are static, as with `homegw`.
@@ -398,7 +482,7 @@ A real home gateway gets them by DHCPv4, by router advertisements or by DHCPv6.
 A VM on `cnet-cgn` gets:
 
 - an IPv4 address from 192.168.217.100 to 192.168.217.199 by DHCP, with the gateway 192.168.217.1 and the DNS server 192.168.217.2,
-- a SLAAC address in 2001:db8:4cbd:100::/64, the default route and the DNS server 2001:db8:4cbd:100::2 from the router advertisements of `cgnhomegw`.
+- a SLAAC address in 2001:db8:4cbd:100::/64, the default route from the router advertisements of `cgnhomegw`, and the DNS server 2001:db8:4cbd:100::2 from those of `dhcpdns`.
 
 [Attach a VM](#attach-a-vm) shows the interface element.
 Use `cnet-cgn` as the network.
@@ -458,6 +542,7 @@ The stop removes these rules.
 ## DNS
 
 `dhcpdns` is the DNS server of the lab.
+In the OpenWrt home, OpenWrt answers DNS and asks `dhcpdns` for the names of the lab and of the outside.
 Each organisation of the lab has a domain of its own under `example`:
 
 | Organisation | AS | Domain |
@@ -480,7 +565,7 @@ The names follow these rules:
 - `vps1.bigcloud.example` is the rented server `vps1`.
 - `nat64.restofworld.example` is the NAT64 translator tayga in `internet`. `cpulimited` and `notools` are `demo-cpu.homeisp.example` and `demo-notools.westcarrier.example`.
 - `pc.home1.cust.homeisp.example` is the home PC `homepc`, `pc.home2.cust.homeisp.example` is `cgnhomepc`. Each name has the IPv4 address of the PC in its home and its IPv6 address.
-- A VM gets its DHCP host name in the domain `example`.
+- A VM on `cnet-cgn` or `cnet-cloud` gets its DHCP host name in the domain `example`. A VM on `cnet-home` gets it in the domain `home1.cust.homeisp.example`, from OpenWrt. Only OpenWrt knows this name.
 
 `dhcpdns` answers the names of `example` and the reverse lookups of the ranges of the lab itself, also for an address without a name.
 These ranges are the ones in [Limits](#limits) and 2001:db8::/32.
@@ -531,13 +616,15 @@ Not tested.
 ```
 containernet> py acccgn.netCmd( 'iptables -t nat -v -n -L POSTROUTING' )
 containernet> cgnhomegw ip -6 address show dev cgnhomegw-eth0
-containernet> accedge2 cat /var/log/kea-dhcp6.log
-containernet> cgnhomegw cat /var/log/dhcpcd.log
+containernet> cgnhomegw ip6tables -v -n -L FORWARD
 ```
 
 The router image has no `iptables`.
-The example sets the NAT rules with the `iptables` of the host in the network namespace of the router.
+The example sets the NAT rules of `acccgn` with the `iptables` of the host in the network namespace of the router.
 `netCmd()` runs a command in the same way.
+`cgnhomegw` runs the programs of the host, so its `ip6tables` is the one of the host.
+
+[Commands for the OpenWrt home](#commands-for-the-openwrt-home) shows the first home.
 
 The failover:
 
@@ -572,7 +659,7 @@ Each home network has a home PC: a Docker host on the router image `containernet
 
 | PC | Network | IPv4 | IPv6 | Name |
 |---|---|---|---|---|
-| `homepc` | `cnet-home` | 192.168.148.10 | 2001:db8:4cbd:1:42:c0ff:fea8:940a | `pc.home1.cust.homeisp.example` |
+| `homepc` | `cnet-home` | 192.168.148.10 | 2001:db8:4cbd:200:42:c0ff:fea8:940a | `pc.home1.cust.homeisp.example` |
 | `cgnhomepc` | `cnet-cgn` | 192.168.217.10 | 2001:db8:4cbd:100:42:c0ff:fea8:d90a | `pc.home2.cust.homeisp.example` |
 
 A PC hangs on the bridge of its home network, as a VM there does.
@@ -585,7 +672,7 @@ With `--libvirt`, the bridge is the bridge of the libvirt network.
 
 A PC gets its addresses as a VM does:
 
-- dhcpcd asks for an IPv4 address by DHCP. dnsmasq in `dhcpdns` gives the PC a fixed address for its fixed MAC address, with the gateway and the DNS server of the network.
+- dhcpcd asks for an IPv4 address by DHCP. The DHCP server of the home gives the PC a fixed address for its fixed MAC address, with the gateway and the DNS server of the network. In the first home, this is OpenWrt, with a static lease. In the second home, it is dnsmasq in `dhcpdns`.
 - The kernel of the PC makes its IPv6 address by SLAAC from the router advertisements of the home gateway. The fixed MAC address gives a fixed address.
 
 The PC behind the CG-NAT shows the NAT steps.
@@ -593,7 +680,7 @@ A server of the lab sees the first PC at the address of `homegw` toward its prov
 It sees `cgnhomepc` at an address of the pool of the CG-NAT, 192.52.193.0/24.
 Over IPv6, each PC reaches the other one at its own address.
 Over IPv4, no PC reaches the other home: each home is behind its NAT.
-The firewall of `cgnhomegw` stops a TCP connection from `homepc` into its home.
+The firewall of each home gateway stops a TCP connection from the other home.
 
 In the CLI, with a VM on `cnet-home` next to `homepc` and a VM on `cnet-cloud`:
 
@@ -605,13 +692,13 @@ containernet> cgnhomepc ping -6 -c 2 vps1.bigcloud.example
 containernet> homepc ping -c 2 <address of the VM on cnet-home>
 containernet> homepc ping -c 2 <address of the VM on cnet-cloud>
 containernet> homepc cat /var/log/dhcpcd.log
-containernet> dhcpdns cat /tmp/leases
+containernet> homegw cat /tmp/dhcp.leases
 ```
 
 The first ping crosses the lab to the Compose service `web`, the second one goes to the rented server over IPv6.
 The third ping stays on the bridge of the home: its reply has the TTL 64.
 The fourth one crosses 16 routers.
-The PC takes the DNS server of the lab from DHCP, so names work in it.
+The PC takes the DNS server of its home from DHCP, so names work in it.
 
 ## Attach a VM
 
@@ -661,7 +748,7 @@ That happens for example after SIGKILL or a power loss.
 - The lab containers and switches.
 
 The routers end with the example, also after SIGKILL: their shells lose their terminal.
-With them end their processes, their mounts, their NAT rules, the firewall of `cgnhomegw`, Kea and dhcpcd.
+With them end their processes, their mounts, their NAT rules, the firewall of `cgnhomegw`, its router advertisements and Kea.
 `mn -c` also ends the routers of a lab that still runs.
 The copy of the image in `/var/cache/internetinabox` stays for the next start.
 
@@ -697,6 +784,8 @@ sudo ip link del cnet-cloud0
 - No IPv6 packet leaves the lab. The lab reaches the outside over IPv6 only through NAT64.
 - The CG-NAT of `acccgn` is a SNAT rule of iptables with paired pooling. It has no limit of ports for each customer, no port control protocol and no log of the translations. RFC 6888 asks for these.
 - The firewall of `cgnhomegw` drops a connection from the outside at once. RFC 6092 recommends to answer a TCP connection attempt with an ICMPv6 error after 6 seconds.
+- OpenWrt runs from its image for x86-64. The lab was tested only on x86-64 machines.
+- OpenWrt in `homegw` runs its services without the jail `ujail` and without cgroups of its own, as it is not privileged. The user `root` of OpenWrt has no password, and its web interface and SSH are open to `cnet-home`.
 - The example needs Docker. Podman 5.4 refuses the MAC address of a service network in the override file. With a later Podman, the bridge of the Compose network takes router advertisements. So with Podman, the example ends at its start with a message and changes nothing.
 - The port 18080 of `vps1` must be free on the loopback of the machine. Else the start of the example fails.
-- The routers are plain hosts. Their programs run as root of the host with all capabilities. Their namespaces separate their network, mounts, processes, host name and IPC objects, but they do not limit the rights of these programs as a container does.
+- The routers but `homegw` are plain hosts. Their programs run as root of the host with all capabilities. Their namespaces separate their network, mounts, processes, host name and IPC objects, but they do not limit the rights of these programs as a container does.
