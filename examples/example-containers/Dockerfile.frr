@@ -3,13 +3,35 @@
 # example builds it at its first start.
 FROM debian:13
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# FRR comes from the Debian package repository of the FRR project, the
+# other programs from Debian. FRR_LINE is the release line: frr-10.7 gets
+# the fixes of FRR 10.7 and no new major or minor version. The lines for
+# Debian 13 are the directories of https://deb.frrouting.org/frr/dists/trixie/
+# (frr-stable and frr-10 follow the newest release). To change the line,
+# set FRR_LINE to another one and give the image a new tag in
+# internetinabox.py (FRR), so that the example builds it again.
+ARG FRR_LINE=frr-10.7
+# The fingerprint of the key that signs the repository. apt takes only
+# signatures of this key from keys.gpg: if the project signs with another
+# key, apt-get update fails and the build stops.
+ARG FRR_KEY=A90FC36D9429409798E9C2D874DEED43AB194DBF
+
+ADD https://deb.frrouting.org/frr/keys.gpg /usr/share/keyrings/frrouting.gpg
+RUN chmod 644 /usr/share/keyrings/frrouting.gpg \
+    && printf '%s\n' 'Types: deb' 'URIs: http://deb.frrouting.org/frr' \
+        'Suites: trixie' "Components: $FRR_LINE" \
+        "Signed-By: /usr/share/keyrings/frrouting.gpg $FRR_KEY" \
+        > /etc/apt/sources.list.d/frr.sources \
+    && apt-get update && apt-get install -y --no-install-recommends \
     dhcpcd-base \
     frr \
     iputils-ping \
     kea-dhcp6-server \
     tayga \
     unbound \
+    && apt-cache policy frr \
+    && apt-cache policy frr | grep -A1 '^ \*\*\* ' \
+        | grep -q " http://deb.frrouting.org/frr trixie/$FRR_LINE " \
     && rm -rf /var/lib/apt/lists/*
 
 CMD /bin/bash

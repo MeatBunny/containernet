@@ -20,7 +20,8 @@ organisation of the lab has a DNS domain of its own under example, the
 table NAMES holds the name of each node.
 
 The example needs libvirt (virsh) and Docker Compose. It builds the
-router image containernet_example:frr2 at its first start.
+router image containernet_example:frr3, with FRR from the release line
+frr-10.7 of the Debian repository of the FRR project, at its first start.
 
     sudo env PATH="$PATH" python3 examples/internetinabox.py
     containernet> t1aedge vtysh -c 'show bgp ipv4 unicast 203.0.113.0/24'
@@ -54,7 +55,7 @@ from mininet.nodelib import NAT
 from mininet.util import ensureRoot, quietRun
 
 HERE = os.path.dirname( os.path.abspath( __file__ ) )
-FRR = 'containernet_example:frr2'
+FRR = 'containernet_example:frr3'
 DEBIAN = 'containernet_example:debian13'
 
 # The libvirt networks, the bridges and the lab switches. Each libvirt

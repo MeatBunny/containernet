@@ -44,8 +44,8 @@ The lab needs a machine of at least this size:
 |---|---|---|
 | Memory | 4 GB free | While the lab ran, the machine used about 2 GB more than before. The 36 router containers used 1.24 GB together: 34 MB on average, from 17 MB (`homegw`) to 43 MB (a route reflector). |
 | CPU | 2 cores | While the routing came up, the routers used up to 1.2 cores. At rest, they used less than 0.2 cores. |
-| Disk | 1 GB free | The router image `containernet_example:frr2` uses 247 MB, or 361 MB with the containerd image store of Docker 29. |
-| Time | 3 minutes for the first start | The image build took about 10 seconds. The start of the lab took 13 to 17 seconds. All 122 BGP sessions (61 router pairs, each with an IPv4 and an IPv6 session) and 47 IS-IS adjacencies were up 33 to 34 seconds later. The stop took 4 to 5 seconds. |
+| Disk | 1 GB free | The router image `containernet_example:frr3` uses 362 MB with the containerd image store of Docker 29, or about 248 MB with the older image store. |
+| Time | 3 minutes for the first start | The build of the router image took about 26 seconds. The start of the lab took 13 to 17 seconds. All 122 BGP sessions (61 router pairs, each with an IPv4 and an IPv6 session) and 47 IS-IS adjacencies were up 33 to 34 seconds later. The stop took 4 to 5 seconds. |
 
 The measurements come from tests on GitHub machines with 4 cores and 16 GB of memory.
 The minimum values have a margin of about two times.
@@ -64,7 +64,7 @@ The example does these steps:
 
 1. It defines and starts the libvirt networks `cnet-home`, `cnet-cgn` and `cnet-dmz`.
 2. It starts the Compose project of `examples/compose_network/` with the override file `internetinabox.yaml`.
-3. It builds the image `containernet_example:frr2` from `examples/example-containers/Dockerfile.frr`, if the image is missing.
+3. It builds the image `containernet_example:frr3` from `examples/example-containers/Dockerfile.frr`, if the image is missing.
 4. It starts the lab and the CLI.
 
 `exit` in the CLI stops the lab, the Compose project and the three libvirt networks.
@@ -78,9 +78,30 @@ A second Ctrl-C during the stop stops no part of the stop.
 SIGHUP comes for example when the terminal of the example closes.
 An error during the start also stops all parts.
 
-An older release of the example used the image `containernet_example:frr`.
-The example does not use it any more.
-`docker image rm containernet_example:frr` removes it.
+Older releases of the example used the images `containernet_example:frr` and `containernet_example:frr2`.
+The example does not use them any more.
+`sudo docker image rm containernet_example:frr containernet_example:frr2` removes them.
+
+### The router image
+
+The image is Debian 13 with FRR from the [Debian repository of the FRR project](https://deb.frrouting.org/).
+The other programs of the image are the packages of Debian.
+FRR comes from the release line `frr-10.7`.
+Such a line gets the fixes of its release, here FRR 10.7.1 and later 10.7 releases, and no new major or minor version.
+The lab was tested with FRR 10.7.1.
+The lines `frr-stable` and `frr-10` follow the newest release.
+The FRR project fixes bugs in its two newest releases and security faults in the releases of the last year, and it makes a new release every four months.
+
+`Dockerfile.frr` names the line once, in the build argument `FRR_LINE`.
+To use another line, change `FRR_LINE` and the image tag `FRR` in `examples/internetinabox.py`.
+The example builds the image only when the tag is missing.
+The directories of https://deb.frrouting.org/frr/dists/trixie/ are the lines for Debian 13.
+
+apt takes the packages of the repository only with a signature of the key that `Dockerfile.frr` names by its fingerprint, `FRR_KEY`.
+If the FRR project signs with another key, the build stops at `apt-get update`.
+`FRR_KEY` is the key that signs the file `InRelease` of the repository. `keys.gpg` of the repository holds it, but the page https://deb.frrouting.org/ does not list it: the page lists three other keys.
+So the page cannot confirm a new key either. `gpg --list-packets` on the signature of `InRelease` shows the fingerprint of the new key. Have the FRR project confirm it, then change `FRR_KEY`.
+The build also stops if `frr` does not come from the repository of the FRR project.
 
 ## The networks
 
