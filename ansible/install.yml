@@ -18,6 +18,13 @@
     # Rocky Linux 10 with Podman works on a best-effort basis. Its Open vSwitch
     # comes from the NFV SIG of CentOS, in packages named by the OVS release.
     ovs_rocky_package: openvswitch3.5
+    # No package of Rocky Linux has ovs-testcontroller, the controller of
+    # Mininet. The playbook builds it from this source release of Open
+    # vSwitch, which must be the version of the installed Open vSwitch. The
+    # project signs its git tags, not its tarballs: the files of this tarball
+    # match the signed tag v3.5.3. doc/podman.md says how to update both values.
+    ovs_source_version: 3.5.3
+    ovs_source_sha256: b57109dc3cdb41586371e20dfc610c49c26305c39e170e010a7ddf7e1b567ce8
   tasks:
     - name: Check the container engine
       ansible.builtin.assert:
@@ -125,7 +132,8 @@
           - libcgroup-tools
           - make
           - openssh-clients
-          - "{{ ovs_rocky_package }}"
+          # The version of the source of ovs-testcontroller, not the newest
+          - "{{ ovs_rocky_package }}-{{ ovs_source_version }}"
           - psmisc
           - python3-devel
           - python3-pip
@@ -133,6 +141,8 @@
           - python3-pyflakes
           - python3-setuptools
           - socat
+          # unarchive of the source of ovs-testcontroller
+          - tar
           - xhost
           - xterm
         enablerepo: crb
@@ -291,6 +301,80 @@
         enabled: false
       tags:
         - notindocker
+
+    # Rocky Linux: build only ovs-testcontroller, statically linked, with the
+    # run directory of the packaged Open vSwitch. Nothing else of the build is
+    # installed, and the build directory goes away. A second run builds only
+    # when the installed program is not of the version of Open vSwitch.
+    - name: Build ovs-testcontroller on Rocky Linux
+      when: ansible_facts['os_family'] == 'RedHat'
+      block:
+        - name: Stop if the source release is not the version of Open vSwitch
+          vars:
+            ovs_version: "{{ ansible_facts['packages'][ovs_rocky_package][0]['version'] }}"
+          ansible.builtin.assert:
+            that: ovs_version == ovs_source_version
+            fail_msg: "Open vSwitch {{ ovs_version }} is installed, but the playbook builds ovs-testcontroller from the source of Open vSwitch {{ ovs_source_version }}. Set ovs_source_version and ovs_source_sha256 in ansible/install.yml to the release {{ ovs_version }}, as doc/podman.md shows."
+
+        - name: Get the version of ovs-testcontroller
+          ansible.builtin.command:
+            cmd: /usr/bin/ovs-testcontroller --version
+          register: ovs_testcontroller_version
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: Build and install ovs-testcontroller
+          when: ('ovs-testcontroller (Open vSwitch) ' ~ ovs_source_version) not in (ovs_testcontroller_version.stdout | default('')).splitlines()
+          block:
+            - name: Make a build directory
+              ansible.builtin.tempfile:
+                state: directory
+                suffix: .ovs-testcontroller
+              register: ovs_build
+
+            - name: Download the source release of Open vSwitch
+              ansible.builtin.get_url:
+                url: "https://www.openvswitch.org/releases/openvswitch-{{ ovs_source_version }}.tar.gz"
+                dest: "{{ ovs_build.path }}/openvswitch.tar.gz"
+                checksum: "sha256:{{ ovs_source_sha256 }}"
+                mode: "0644"
+
+            - name: Unpack the source
+              ansible.builtin.unarchive:
+                src: "{{ ovs_build.path }}/openvswitch.tar.gz"
+                dest: "{{ ovs_build.path }}"
+                remote_src: true
+
+            # The rule "all" of Open vSwitch first makes BUILT_SOURCES, the
+            # generated headers. The rule from stdin does the same for the one
+            # program. --localstatedir=/var gives the run directory
+            # /var/run/openvswitch, where the program makes its control socket.
+            - name: Build ovs-testcontroller
+              ansible.builtin.shell:
+                cmd: |
+                  set -e
+                  ./configure --prefix=/usr --localstatedir=/var --sysconfdir=/etc --disable-ssl --disable-libcapng
+                  make -j "$(nproc)" -f Makefile -f - ovs-testcontroller-only <<'EOF'
+                  ovs-testcontroller-only: $(BUILT_SOURCES) config.h ; $(MAKE) $(AM_MAKEFLAGS) utilities/ovs-testcontroller
+                  EOF
+                chdir: "{{ ovs_build.path }}/openvswitch-{{ ovs_source_version }}"
+              changed_when: true
+
+            # /usr/bin, as mnexec: the sudo of Rocky Linux has no
+            # /usr/local/bin on its PATH
+            - name: Install ovs-testcontroller
+              ansible.builtin.copy:
+                src: "{{ ovs_build.path }}/openvswitch-{{ ovs_source_version }}/utilities/ovs-testcontroller"
+                dest: /usr/bin/ovs-testcontroller
+                remote_src: true
+                mode: "0755"
+          always:
+            - name: Remove the build directory
+              when: ovs_build.path is defined
+              ansible.builtin.file:
+                path: "{{ ovs_build.path }}"
+                state: absent
 
     # NetworkManager leaves the lab devices alone: the links <node>-eth<n>,
     # the veth pairs of addExternal(), all Open vSwitch devices by driver,

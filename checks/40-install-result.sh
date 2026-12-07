@@ -1,5 +1,5 @@
 #!/bin/bash
-# The README playbook install left OVS active and enabled at boot, the OVS test controller stopped and disabled, the Mininet packages (iproute2, xhost, pycodestyle), the OVS test controller program, mnexec with its version and man page, the Docker repository of the distribution rule (none when the playbook kept the Docker of the machine), Docker and containerd active and enabled at boot (with Podman: the Podman packages and its API socket), NetworkManager (if active) with the unmanaged devices of the playbook and the lab devices unmanaged; the playbook also runs from a clone with another name, and mn --test pingall works
+# The README playbook install left OVS active and enabled at boot, the OVS test controller stopped and disabled, the Mininet packages (iproute2, xhost, pycodestyle), the OVS test controller program (on Rocky Linux built by the playbook from the source of the installed OVS, and not again by a second run), mnexec with its version and man page, the Docker repository of the distribution rule (none when the playbook kept the Docker of the machine), Docker and containerd active and enabled at boot (with Podman: the Podman packages and its API socket), NetworkManager (if active) with the unmanaged devices of the playbook and the lab devices unmanaged; the playbook also runs from a clone with another name, and mn --test pingall works
 . "$CHECKS/lib.sh"
 trap clean_mn EXIT
 
@@ -31,6 +31,28 @@ for f in $ip /usr/sbin/bridge /usr/bin/xhost /usr/bin/pycodestyle; do
     ls -l "$f" || fail "$f is missing"
 done
 c=$(command -v ovs-testcontroller) && ls -l "$c" || fail "the OVS test controller ovs-testcontroller is not on the PATH"
+# Rocky Linux: the playbook builds ovs-testcontroller from the source release
+# of the installed Open vSwitch and installs only this program. No package
+# owns it, it has the version and the run directory of ovs-vswitchd, it links
+# no library of the build, it has the SELinux label of its path, and the build
+# directory is gone.
+if [ "$ID" = rocky ]; then
+    [ "$c" = /usr/bin/ovs-testcontroller ] || fail "ovs-testcontroller is $c, not /usr/bin/ovs-testcontroller"
+    # "ovs-vswitchd (Open vSwitch) 3.5.3-5.el10s": the release of the package follows the version
+    want=$(ovs-vswitchd --version | head -n 1 | awk '{print $NF}'); want=${want%%-*}
+    have=$(ovs-testcontroller --version | head -n 1); echo "ovs-vswitchd $want, $have"
+    [ "$have" = "ovs-testcontroller (Open vSwitch) $want" ] || fail "ovs-testcontroller is not of the version $want of ovs-vswitchd"
+    unowned=$(for f in /usr/bin/ovs-* /usr/sbin/ovs-*; do rpm -qf "$f" > /dev/null 2>&1 || echo "$f"; done)
+    echo "programs of Open vSwitch that no package owns: $unowned"
+    [ "$unowned" = "$c" ] || fail "the programs of Open vSwitch that no package owns are not only $c: $unowned"
+    l=$(ldd "$c"); echo "$l"
+    ! grep -i openvswitch <<< "$l" || fail "$c links a library of the build"
+    r=$(strings "$c" | grep -x '/var/run/openvswitch'); echo "run directory in $c: $r"
+    [ -n "$r" ] || fail "$c does not use the run directory /var/run/openvswitch of ovs-vswitchd"
+    ls -Z "$c"; l=$(sudo restorecon -nv "$c")
+    [ -z "$l" ] || fail "the SELinux label of $c is not the label of its path: $l"
+    b=$(ls -d /tmp/*.ovs-testcontroller 2> /dev/null); [ -z "$b" ] || fail "the build directory is left: $b"
+fi
 
 # mnexec: version from mininet/net.py, man page of mnexec
 v=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' mininet/net.py)
@@ -130,6 +152,11 @@ echo "== ${PLAY[*]} $n/ansible/install.yml"
 download "$CHECK_DIR/play.log" "${PLAY[@]}" "$n/ansible/install.yml"; rc=$?
 grep -A1 'PLAY RECAP' "$CHECK_DIR/play.log"; echo "exit code $rc"
 [ "$rc" = 0 ] && grep -q 'failed=0' "$CHECK_DIR/play.log" || { grep -A3 -m 3 'fatal:' "$CHECK_DIR/play.log"; fail "the playbook failed in a clone named my-net"; }
+# Rocky Linux: the second run keeps the controller of the right version
+if [ "$ID" = rocky ]; then
+    t=$(grep -A1 -F 'TASK [Build ovs-testcontroller]' "$CHECK_DIR/play.log"); echo "$t"
+    grep -q '^skipping:' <<< "$t" || fail "the second run of the playbook built ovs-testcontroller again"
+fi
 # The installed system runs a network (on other Debian-based distributions, mn works only if OVS runs)
 root mn --test pingall > "$CHECK_DIR/mn.log" 2>&1; rc=$?
 grep 'Results' "$CHECK_DIR/mn.log"; echo "mn --test pingall exit code $rc"
