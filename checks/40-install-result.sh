@@ -6,11 +6,15 @@ trap clean_mn EXIT
 . /etc/os-release
 echo "system: $PRETTY_NAME (ID=$ID ID_LIKE=${ID_LIKE:-} VERSION_CODENAME=${VERSION_CODENAME:-} UBUNTU_CODENAME=${UBUNTU_CODENAME:-})"
 
+# The names of Rocky Linux: the unit of Open vSwitch, the packages, the path of ip
+ovs=openvswitch-switch pkgs="iproute2 x11-xserver-utils pycodestyle" ip=/usr/bin/ip
+[ "$ID" != rocky ] || ovs=openvswitch pkgs="iproute xhost python3-pycodestyle" ip=/usr/sbin/ip
+
 # Open vSwitch: the playbook enables and starts it
-e=$(systemctl is-enabled openvswitch-switch 2>&1); a=$(systemctl is-active openvswitch-switch 2>&1)
-echo "openvswitch-switch: is-enabled=$e is-active=$a"
-[ "$e" = enabled ] || fail "openvswitch-switch is not enabled at boot ($e)"
-[ "$a" = active ] || fail "openvswitch-switch is not active ($a)"
+e=$(systemctl is-enabled $ovs 2>&1); a=$(systemctl is-active $ovs 2>&1)
+echo "$ovs: is-enabled=$e is-active=$a"
+[ "$e" = enabled ] || fail "$ovs is not enabled at boot ($e)"
+[ "$a" = active ] || fail "$ovs is not active ($a)"
 need "ovs-vsctl show fails" root ovs-vsctl show > /dev/null
 # The test controller of OVS listens on the port of the Mininet controller
 # systemctl writes notes for a SysV service to stderr: only the state counts
@@ -20,11 +24,10 @@ echo "openvswitch-testcontroller: is-enabled=$e is-active=$a"
 [ "$a" != active ] || fail "openvswitch-testcontroller is active"
 
 # Mininet packages
-for p in iproute2 x11-xserver-utils pycodestyle; do
-    s=$(dpkg-query -W -f '${Status} ${Version}' "$p" 2>&1); echo "package $p: $s"
-    case $s in *"ok installed"*) ;; *) fail "package $p is not installed" ;; esac
+for p in $pkgs; do
+    pkg_installed "$p" || fail "package $p is not installed"
 done
-for f in /usr/bin/ip /usr/sbin/bridge /usr/bin/xhost /usr/bin/pycodestyle; do
+for f in $ip /usr/sbin/bridge /usr/bin/xhost /usr/bin/pycodestyle; do
     ls -l "$f" || fail "$f is missing"
 done
 c=$(command -v ovs-testcontroller) && ls -l "$c" || fail "the OVS test controller ovs-testcontroller is not on the PATH"
@@ -43,8 +46,7 @@ if [ "$ENGINE" = podman ]; then
     # Podman: the packages of the distribution, no Docker repository, the
     # Docker API of Podman for root, which the Python code uses
     for p in podman podman-docker podman-compose; do
-        s=$(dpkg-query -W -f '${Status} ${Version}' "$p" 2>&1); echo "package $p: $s"
-        case $s in *"ok installed"*) ;; *) fail "package $p is not installed" ;; esac
+        pkg_installed "$p" || fail "package $p is not installed"
     done
     [ ! -e "$src" ] || fail "the playbook wrote $src for Podman"
     e=$(systemctl is-enabled podman.socket 2>&1); a=$(systemctl is-active podman.socket 2>&1)

@@ -45,10 +45,40 @@ skip() { echo "SKIP: $*"; exit 77; }
 need() { local t=$1; shift; "$@" || fail "$t"; }
 # clean_mn: remove each network that the check started. Use it in a trap.
 clean_mn() { root mn -c > /dev/null 2>&1 || true; }
+# pkg_installed <package>: print the state and the version of an installed
+# package. Exit code 1 if it is not installed. dpkg on the Debian family, rpm
+# on Rocky Linux.
+pkg_installed() {
+    local s
+    if command -v dpkg-query > /dev/null; then
+        s=$(dpkg-query -W -f '${Status} ${Version}' "$1" 2>&1); echo "package $1: $s"
+        case $s in *"ok installed"*) ;; *) return 1 ;; esac
+    else
+        s=$(rpm -q "$1" 2>&1); echo "package $1: $s"
+        rpm -q "$1" > /dev/null 2>&1
+    fi
+}
+# rpm_of <package>: the Rocky Linux name of a Debian package, "-" if Rocky
+# Linux 10 has none.
+rpm_of() { case $1 in xvfb | x11-utils) echo - ;; xauth) echo xorg-x11-xauth ;; *) echo "$1" ;; esac; }
 # apt_helper <package...>: install helper packages that the check needs and
-# that the install of Containernet does not give. Say so in the output.
+# that the install of Containernet does not give. Say so in the output. The
+# names are the Debian names. On Rocky Linux, dnf installs them by rpm_of, and
+# the check is skipped if Rocky Linux has no such package.
 apt_helper() {
-    local p missing=()
+    local p r missing=()
+    if ! command -v dpkg-query > /dev/null; then
+        for p in "$@"; do
+            r=$(rpm_of "$p")
+            [ "$r" != - ] || skip "Rocky Linux 10 has no package for $p"
+            rpm -q "$r" > /dev/null 2>&1 || missing+=("$r")
+        done
+        [ ${#missing[@]} = 0 ] && return
+        echo "NOTE: the check installs the helper packages ${missing[*]}"
+        sudo dnf -q -y install "${missing[@]}" > "$CHECK_DIR/apt.log" 2>&1 ||
+            { tail -n 5 "$CHECK_DIR/apt.log"; skip "the helper packages ${missing[*]} do not install"; }
+        return
+    fi
     for p in "$@"; do dpkg-query -W -f '${Status}' "$p" 2>/dev/null | grep -q 'ok installed' || missing+=("$p"); done
     [ ${#missing[@]} = 0 ] && return
     echo "NOTE: the check installs the helper packages ${missing[*]}"
