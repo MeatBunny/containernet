@@ -26,8 +26,9 @@ from mininet.net import Containernet, Mininet
 from mininet.node import ( CPULimitedHost, Controller, Docker, Node, OVSBridge,
                            OVSSwitch, RemoteController )
 from mininet.nodelib import LinuxBridge, LinuxRouter
+from mininet.term import makeTerm
 from mininet.topo import LinearTopo
-from mininet.util import errRun
+from mininet.util import errRun, waitListening
 
 IMAGE = 'containernet_example:debian13'
 
@@ -524,10 +525,11 @@ class testNodes( unittest.TestCase ):
     def testBackgroundWithoutMarker( self ):
         """cmd() of a command that ends in & returns also when its PID
            never comes: a syntax error, a left side of && that fails, and
-           an interrupt before the &. On a host and a Docker host, and
-           the shell runs the next command."""
+           an interrupt before the &. On a host, a Docker host with bash
+           and one with sh, and the shell runs the next command."""
         net = Containernet( controller=None )
-        nodes = [ net.addHost( 'h1' ), net.addDocker( 'd1', dimage=IMAGE ) ]
+        nodes = [ net.addHost( 'h1' ), net.addDocker( 'd1', dimage=IMAGE ),
+                  net.addDocker( 'd2', dimage=IMAGE, shell='sh' ) ]
         signal.signal( signal.SIGALRM, hang )
         try:
             net.start()
@@ -546,6 +548,200 @@ class testNodes( unittest.TestCase ):
         finally:
             signal.alarm( 0 )
             net.stop()
+
+    def testDockerBashByPath( self ):
+        """A Docker host with shell='/bin/bash' runs bash as one with
+           shell='bash': no rc file and no line editing"""
+        net = Containernet( controller=None )
+        signal.signal( signal.SIGALRM, hang )
+        signal.alarm( 60 )
+        try:
+            d1 = net.addDocker( 'd1', dimage=IMAGE, shell='/bin/bash' )
+            net.start()
+            self.assertEqual( d1.cmd( 'echo hi' ), 'hi\r\n' )
+        finally:
+            signal.alarm( 0 )
+            net.stop()
+
+
+class testDockerPosixShell( unittest.TestCase ):
+    """Docker hosts with shell='sh': dash in the example image, and
+       BusyBox ash in alpine, which has no bash and no stty"""
+
+    @classmethod
+    def setUpClass( cls ):
+        cls.net = Containernet( controller=None, switch=OVSBridge )
+        try:
+            cls.hosts = [
+                cls.net.addDocker( 'dash', ip='10.0.0.1', dimage=IMAGE,
+                                   shell='sh' ),
+                cls.net.addDocker( 'ash', ip='10.0.0.2',
+                                   dimage='alpine:latest', shell='sh' ) ]
+            cls.h1 = cls.net.addHost( 'h1', ip='10.0.0.3' )
+            s1 = cls.net.addSwitch( 's1' )
+            for node in cls.hosts + [ cls.h1 ]:
+                cls.net.addLink( node, s1 )
+            cls.net.start()
+        except BaseException:
+            # tearDownClass() does not run after a failed setUpClass()
+            cleanup()
+            raise
+
+    @classmethod
+    def tearDownClass( cls ):
+        cls.net.stop()
+        cleanup()
+
+    def testShell( self ):
+        """cmd() returns the output alone, also of a long line. The node
+           shell, a command of cmdDetached(), pexec( shell=True ), util/m
+           and the xterm run sh. sh is also the main process."""
+        m = os.path.join( os.path.dirname( os.path.abspath( __file__ ) ),
+                          '..', '..', 'util', 'm' )
+        for d in self.hosts:
+            with self.subTest( host=d.name ):
+                self.assertEqual( d.cmd( 'echo hi' ), 'hi\r\n' )
+                self.assertEqual( d.cmd( 'echo', 'x' * 300 ),
+                                  'x' * 300 + '\r\n' )
+                self.assertEqual(
+                    d.cmd( 'echo "$0" "$BASH_VERSION" "$NO_COLOR"' ),
+                    'sh  1\r\n' )
+                execId = d.cmdDetached( 'echo "$0" > /tmp/detached' )
+                for _ in range( 50 ):
+                    if not d.dcli.exec_inspect( execId )[ 'Running' ]:
+                        break
+                    time.sleep( .1 )
+                self.assertEqual( d.cmd( 'cat /tmp/detached' ), 'sh\r\n' )
+                self.assertEqual( d.pexec( 'echo "$0"', shell=True ),
+                                  ( 'sh\n', '', 0 ) )
+                self.assertEqual( subprocess.run(
+                    [ m, d.name ], input='echo "$0"\n', timeout=60,
+                    stdout=subprocess.PIPE, universal_newlines=True ).stdout,
+                    'sh\n' )
+                with mock.patch( 'subprocess.Popen' ) as popen:
+                    makeTerm( d )
+                self.assertEqual( popen.call_args[ 0 ][ 0 ][ -1 ],
+                                  'env TERM=ansi docker exec -it mn.%s sh'
+                                  % d.name )
+                self.assertEqual( d.dcli.inspect_container( d.dc )
+                                  [ 'Config' ][ 'Cmd' ], [ 'sh' ] )
+
+    def testCommands( self ):
+        """A command in the background gives no output and its PID, and
+           its end while the shell waits changes no later output. A
+           syntax error and an empty command return.
+           sendInt() stops a command and the shell stays, monitor()
+           returns the output of a running command in parts, and 20000
+           lines come back whole"""
+        for d in self.hosts:
+            with self.subTest( host=d.name ):
+                d.cmd( 'sleep .2 &' )
+                time.sleep( 1 )
+                self.assertEqual( d.cmd( 'echo hi' ), 'hi\r\n' )
+                d.sendCmd( 'sleep .2 & echo x' )
+                time.sleep( 1 )
+                self.assertEqual( d.waitOutput(), 'x\r\n' )
+                self.assertIn( 'syntax error', d.cmd( 'fi' ).lower() )
+                self.assertEqual( d.cmd( '' ), '' )
+                self.assertEqual( d.cmd( 'sleep 60 &' ), '' )
+                self.assertIsNotNone( d.lastPid )
+                # BusyBox ash loses its prompt when a background job ends
+                # while it prints it, so wait for the job in the command
+                self.assertEqual(
+                    d.cmd( 'kill {0}; wait {0} 2>/dev/null; echo killed'
+                           .format( d.lastPid ) ), 'killed\r\n' )
+                pid = d.cmd( 'echo $$' )
+                d.sendCmd( 'sleep 60' )
+                start = time.monotonic()
+                time.sleep( 1 )
+                d.sendInt()
+                d.waitOutput()
+                self.assertLess( time.monotonic() - start, 10 )
+                self.assertEqual( d.cmd( 'echo $$' ), pid )
+                d.sendCmd( 'for i in 1 2 3; do echo $i; sleep .3; done' )
+                parts = []
+                while d.waiting and len( parts ) < 100:
+                    parts.append( d.monitor( timeoutms=5000 ) )
+                self.assertEqual( ''.join( parts ), '1\r\n2\r\n3\r\n' )
+                self.assertGreater( len( [ p for p in parts if p ] ), 1,
+                                    parts )
+                self.assertEqual( d.cmd( 'seq 20000' ).split(),
+                                  [ str( i ) for i in range( 1, 20001 ) ] )
+
+    def testInterruptAtOnce( self ):
+        """sendInt() at once after sendCmd() ends the wait, as on a host
+           with bash, also when the shell did not read the command yet,
+           and the next command runs. sleep 5: a shell can miss an
+           interrupt that comes while it starts a command. 100 times:
+           BusyBox ash loses its prompt only when the interrupt comes
+           while it prints it."""
+        signal.signal( signal.SIGALRM, hang )
+        for d in self.hosts:
+            for cmd in 'sleep 5', 'echo hi':
+                with self.subTest( host=d.name, cmd=cmd ):
+                    signal.alarm( 60 )
+                    try:
+                        for _ in range( 100 ):
+                            d.sendCmd( cmd )
+                            d.sendInt()
+                            d.waitOutput()
+                            self.assertEqual( d.cmd( 'echo ok' ),
+                                              'ok\r\n' )
+                    finally:
+                        signal.alarm( 0 )
+
+    def testMonitorLate( self ):
+        """Mininet.monitor() yields the lines of a background command that
+           come after the prompt, as for a host with bash"""
+        for d in self.hosts:
+            with self.subTest( host=d.name ):
+                d.sendCmd( '( sleep 2; echo late1; sleep 1; echo late2 ) & '
+                           'echo now' )
+                lines = []
+                for host, line in self.net.monitor( [ d ], timeoutms=5000 ):
+                    if host is None:
+                        break
+                    lines.append( line.strip( '\r' + chr( 127 ) ) )
+                    if lines[ -1 ] == 'late2':
+                        break
+                # A new shell for the next test
+                d.cleanup()
+                self.assertEqual( [ s for s in lines
+                                    if s in ( 'now', 'late1', 'late2' ) ],
+                                  [ 'now', 'late1', 'late2' ], lines )
+
+    def testRestart( self ):
+        """exit ends the shell and the next command starts a new one.
+           cleanup() closes its socket, and 20 rounds of a new shell and
+           cleanup() leave no file descriptor open here."""
+        for d in self.hosts:
+            with self.subTest( host=d.name ):
+                pid = d.cmd( 'echo $$' )
+                d.cmd( 'exit' )
+                self.assertNotEqual( d.cmd( 'echo $$' ), pid )
+                before = len( os.listdir( '/proc/self/fd' ) )
+                fd = d.stdout.fileno()
+                d.cleanup()
+                self.assertRaises( OSError, os.fstat, fd )
+                for _ in range( 20 ):
+                    d.startShell()
+                    self.assertEqual( d.cmd( 'echo hi' ), 'hi\r\n' )
+                    d.cleanup()
+                self.assertLessEqual( len( os.listdir( '/proc/self/fd' ) ),
+                                      before - 1 )
+                d.startShell()
+
+    def testWaitListening( self ):
+        """waitListening() from a host without bash: True for a port
+           that listens, False after the timeout for a closed port"""
+        self.h1.cmd( '%s -m http.server 8080 --bind 10.0.0.3 '
+                     '> /dev/null 2>&1 &' % sys.executable )
+        for d in self.hosts:
+            with self.subTest( host=d.name ):
+                self.assertTrue( waitListening( d, self.h1, 8080,
+                                                timeout=10 ) )
+                self.assertFalse( waitListening( d, self.h1, 8081,
+                                                 timeout=1 ) )
 
 
 if __name__ == '__main__':

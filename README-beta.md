@@ -342,7 +342,19 @@ The playbook option `-e containernet_engine=podman` installs Podman instead of D
 
 ### Lab images without network tools
 
-Containernet runs `ip`, `tc` and `ethtool` for a Docker host from the machine, inside the network namespace of the container. So the image of a Docker host needs `bash`, but not `ip` or `ifconfig`. A plain image such as `debian:13` works as a lab host.
+Containernet runs `ip`, `tc` and `ethtool` for a Docker host from the machine, inside the network namespace of the container. So the image of a Docker host needs no `ip` and no `ifconfig`. A plain image such as `debian:13` works as a lab host.
+
+By default, the image needs `bash` and `stty`. With `shell='sh'`, a Docker host uses a POSIX shell in place of `bash`, for example dash or the ash of BusyBox. Then the image needs neither `bash` nor `stty`. So plain images such as `alpine` and `busybox` work too, and so does an OpenWrt image:
+
+```python
+r1 = net.addDocker( 'r1', dimage='openwrt/rootfs:x86-64-25.12.6', shell='sh' )
+```
+
+The shell runs the commands of `cmd()`, `cmdDetached()` and `popen( ..., shell=True )`. The `xterm` of the CLI and `util/m` start it too. Without `dcmd`, it is also the main process of the container. Some limits stay:
+
+- A command runs in the shell of the node. A command in bash syntax, for example with `[[` or `source`, fails in a POSIX shell.
+- `waitListening()` with such a host as the client runs `bash` of the machine in the network namespace of the container. A server name then resolves on the machine, not in the container.
+- BusyBox ash prints an empty line and a new prompt when a command in the background ends while the shell waits for input. Containernet leaves this out of the output of the next command. A `monitor()` of the host between two commands can still return the empty line. When such a command ends while ash prints its prompt, the prompt can get lost, see [Known limits](#known-limits).
 
 ### The shell of a Docker host
 
@@ -371,6 +383,8 @@ Some options help to run a container with systemd as its main process (PID 1):
 - `stop_signal` sets the signal that stops the main process of a container, for example `stop_signal='SIGRTMIN+3'` for systemd. `stop_timeout` gives the main process that many seconds after the signal. After that time, the engine kills it. Without `stop_timeout`, the stop of the lab kills each container at once, with no time for a clean shutdown.
 
 `cgroup_parent` sets the parent cgroup of a container. Without it, the container uses the parent cgroup that Docker uses by default.
+
+`shell` names the shell of the node in the container. The default is `bash`. `shell='sh'` uses a POSIX shell, for an image without `bash`. The section [Lab images without network tools](#lab-images-without-network-tools) has the details.
 
 By default, each container also gets an interface `eth0` on a Docker network, in addition to its lab links. `Containernet( dockerNetMode='none' )` gives `network_mode='none'` to each `addDocker()` call that sets no `network_mode` itself. Then the lab links are the only network of these containers. A `network_mode` that a host sets itself takes priority.
 
@@ -534,6 +548,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - `OVSSwitch.detach( intf )` removes `intf` from the switch's interface maps (`delIntf()`) when the switch owns it, matching `net.removeExternal()` and `intf.delete()`. Pass `switch.addIntf( intf )` before `switch.attach( intf )` if re-attaching a detached port.
 - The `NAT` node drops a packet from the lab that the connection tracking of Linux marks as invalid, for example a TCP reset for an unknown connection. Version 3 forwarded such a packet without address translation, so it left the machine with its lab address.
 - `Docker.popen()` and `Docker.pexec()` run `docker exec` without a pty by default (`tty=False`), keeping `stdout` and `stderr` separate and avoiding `SIGHUP` on backgrounded commands. Pass `tty=True` for the old behavior.
+- `popen( ..., shell=True )` of a Docker host runs the command in the shell of the node, `bash` by default. Version 3 ran the shell of `$SHELL` of the machine in the container.
 
 ### Known limits
 
@@ -543,6 +558,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - The option `--libvirt` of `examples/internetinabox.py` needs libvirt, which the install does not bring. Without the option, the example runs on plain Linux bridges, without VMs.
 - A `CPULimitedHost` needs cgroup v2. On a system that boots with cgroup v1, `CPULimitedHost` raises an error.
 - The nested Docker deployment does not support resource limits for containers.
+- With `shell='sh'` and BusyBox ash, as in Alpine and OpenWrt images, `cmd()` can hang when a background command of the host ends at the moment ash prints its prompt: ash then prints no prompt. After a `kill` of such a command, this happened up to about once in 100 times. End a background command with `kill <pid>; wait <pid> 2>/dev/null` in one command, or use an image with bash or dash.
 - Podman needs Podman 5.1 or later and no Docker on the same machine. [doc/podman.md](doc/podman.md) lists the supported systems and the differences from Docker.
 
 ## Tests

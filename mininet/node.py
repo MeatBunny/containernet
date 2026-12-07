@@ -45,6 +45,7 @@ import signal
 import select
 import shlex
 import socket
+import termios
 import docker
 from functools import wraps
 from re import findall
@@ -468,7 +469,10 @@ class Node:
             # popen( cmd, arg1, arg2... )
             cmd = list( args )
         if shell:
-            cmd = [ os.environ[ 'SHELL' ], '-c' ] + [ ' '.join( cmd ) ]
+            # shell can also name the shell program
+            if not isinstance( shell, str ):
+                shell = os.environ[ 'SHELL' ]
+            cmd = [ shell, '-c' ] + [ ' '.join( cmd ) ]
         # Attach to our namespace  using mnexec -a
         cmd = defaults.pop( 'mncmd' ) + cmd
         popen = self._popen( cmd, **defaults )
@@ -788,9 +792,16 @@ class Docker ( Host ):
     client = None
 
     def __init__(self, name, dimage=None, dcmd=None, build_params={},
-                 **kwargs):
+                 shell='bash', **kwargs):
         """
         Creates a Docker container as Mininet host.
+
+        shell: the shell of the node in the container, for cmd(),
+        cmdDetached(), popen( shell=True ) and the xterm. 'bash' by
+        default. Another name, for example 'sh', starts a POSIX shell such
+        as dash or BusyBox ash: then the image needs no bash and no stty.
+        A command runs in this shell, so bash syntax works only in bash.
+        Without dcmd, the shell is also the main process of the container.
 
         Resource limitations based on CFS scheduler:
         * cpu.cfs_quota_us: the total available run-time within a period (in microseconds)
@@ -812,7 +823,12 @@ class Docker ( Host ):
         """
         self.dimage = dimage
         self.dnameprefix = "mn"
-        self.dcmd = dcmd if dcmd is not None else "/bin/bash"
+        self.dshell = shell
+        # bash by any path: the other shells take the path of a POSIX shell
+        self.dbash = os.path.basename( shell ) == 'bash'
+        if dcmd is None:
+            dcmd = "/bin/bash" if shell == 'bash' else shell
+        self.dcmd = dcmd
         self.dc = None  # pointer to the dict containing 'Id' and 'Warnings' keys of the container
         self.dcinfo = None
         self.did = None  # Id of running container
@@ -1070,9 +1086,10 @@ class Docker ( Host ):
 
     # Command support via shell process in namespace
     def startShell( self, *args, **kwargs ):
-        """Start the shell for running commands: an exec of bash with a
-           pty in the container, held through the API of the engine. The
-           shell is the socket of the exec, no client process runs here."""
+        """Start the shell for running commands: an exec of the shell of
+           the node with a pty in the container, held through the API of
+           the engine. The shell is the socket of the exec, no client
+           process runs here."""
         if self.shell:
             error( "%s: shell is already running\n" % self.name )
             return
@@ -1080,11 +1097,22 @@ class Docker ( Host ):
         # -s: pass $* to shell, and make process easy to find in ps
         # prompt is set to sentinel chr( 127 )
         # NO_COLOR: ip and tc print no color codes on the pty
-        cmd = [ 'env', 'PS1=' + chr( 127 ), 'NO_COLOR=1', 'bash', '--norc',
-                '--noediting', '-is', 'mininet:' + self.name ]
+        if self.dbash:
+            cmd = [ 'env', 'PS1=' + chr( 127 ), 'NO_COLOR=1', self.dshell,
+                    '--norc', '--noediting', '-is', 'mininet:' + self.name ]
+        else:
+            # A POSIX shell has no --norc and no --noediting. Without ENV
+            # it reads no rc file. PS2 is empty: no prompt for a continued
+            # line. It prints its PID and waits for a line, so that
+            # _echoOff() can switch the echo off first.
+            cmd = [ self.dshell, '-c', 'echo $$; read _; unset ENV; '
+                    'export PS1="$1" PS2= NO_COLOR=1; exec "$0" -is "$2"',
+                    self.dshell, chr( 127 ), 'mininet:' + self.name ]
         self.shell, early = self._startExec( cmd )
         self.stdin = self.stdout = self.shell
         self.pid = self._get_pid()
+        if not self.dbash:
+            early = self._echoOff( early )
         self.pollOut = select.poll()
         # The engine ends the socket for writing when the exec ends
         self.pollOut.register( self.stdout, select.POLLIN | select.POLLRDHUP )
@@ -1097,6 +1125,8 @@ class Docker ( Host ):
         self.lastCmd = None
         self.lastPid = None
         self.readbuf = ''
+        self.syncBuf = None
+        self.cutPrompt = True
         # Wait for the prompt, also in the output that came with the reply
         # of the engine. read() ends the wait at the end of the socket.
         self.waiting = True
@@ -1109,11 +1139,44 @@ class Docker ( Host ):
                              % ( self.name, out ) )
         self.waiting = False
         # +m: disable job control notification
-        self.cmd( 'unset HISTFILE; stty -echo; set +m' )
+        if self.dbash:
+            self.cmd( 'unset HISTFILE; stty -echo; set +m' )
+        else:
+            self.cmd( 'unset HISTFILE; set +m' )
+
+    def _echoOff( self, out ):
+        """Switch off the echo of the pty of a new POSIX shell from this
+           machine: an image without stty works, and BusyBox ash leaves
+           out its line editing, which sends a cursor query after the
+           prompt. The shell printed its PID in the container and waits.
+           The pty is its stdin, seen through the root of the container.
+           out: the bytes of the shell so far
+           returns: the bytes after the PID"""
+        while b'\n' not in out:
+            data = self.shell.recv( 1024 )
+            if not data:
+                break
+            out += data
+        line, _, rest = out.partition( b'\n' )
+        if not line.strip().isdigit():
+            self.cleanup()
+            raise Exception( '%s: the shell %s ended at its start: %s'
+                             % ( self.name, self.dshell,
+                                 out.decode( errors='replace' ) ) )
+        fd = os.open( '/proc/%d/root/proc/%d/fd/0' % (
+            self.pid, int( line.strip() ) ), os.O_RDWR | os.O_NOCTTY )
+        try:
+            attrs = termios.tcgetattr( fd )
+            attrs[ 3 ] &= ~termios.ECHO
+            termios.tcsetattr( fd, termios.TCSANOW, attrs )
+        finally:
+            os.close( fd )
+        self.shell.sendall( b'\n' )
+        return rest
 
     def cleanup( self ):
         """Close the shell. The container keeps running, and so does the
-           bash of the exec with the commands that it started: the engine
+           shell of the exec with the commands that it started: the engine
            keeps the pty of an exec open when its connection closes."""
         if self.shell:
             # The fd leaves the maps before a new socket can reuse it
@@ -1202,7 +1265,58 @@ class Docker ( Host ):
         self._check_shell()
         if not self.shell:
             return
-        Host.sendCmd( self, *args, **kwargs )
+        if self.dbash:
+            Host.sendCmd( self, *args, **kwargs )
+            return
+        # BusyBox ash prints an empty line and a prompt when a signal
+        # comes while it waits for a command, for example SIGCHLD of a
+        # background command that ends. So a line before the command
+        # prints the mark \002, and read() leaves out the output up to
+        # the mark and the prompt after it.
+        if len( args ) == 1 and isinstance( args[ 0 ], list ):
+            args = args[ 0 ]
+        cmd = ' '.join( str( arg ) for arg in args )
+        self.syncBuf = ''
+        self.cutPrompt = True
+        Host.sendCmd( self, "printf '\\002'\n" + cmd, **kwargs )
+        self.lastCmd = cmd
+
+    def sendInt( self, intr=chr( 3 ) ):
+        """Interrupt running command. The interrupt drops the input that
+           the shell has not read yet: a POSIX shell first prints the mark
+           of sendCmd(), else the wait for it would not end. One byte at a
+           time: the output after the mark stays in the socket."""
+        while self.syncBuf is not None and self.waiting:
+            self.read( 1 )
+        Host.sendInt( self, intr )
+        if not self.dbash:
+            # BusyBox ash loses its prompt when the interrupt comes while
+            # it prints it, and acts on the interrupt only after it reads
+            # the next line, which it drops: an empty line gives it that
+            # line, and the prompt comes after it.
+            self.write( '\n' )
+
+    def read( self, size=1024 ):
+        """Buffered read from the shell, potentially blocking. After
+           sendCmd() to a POSIX shell, only the output after its mark."""
+        data = Host.read( self, size )
+        if self.syncBuf is not None:
+            self.syncBuf += data
+            _, mark, data = self.syncBuf.partition( '\x02' + chr( 127 ) )
+            if not mark:
+                # The mark can come in two reads
+                self.syncBuf = self.syncBuf[ -1: ]
+                return ''
+            self.syncBuf = None
+        if not self.dbash and self.cutPrompt and chr( 127 ) in data:
+            # The rest came after the end of the command, for example
+            # the empty line and the prompt of BusyBox ash. Only the first
+            # prompt of a command: later output, as of a command in the
+            # background, comes whole, also after a prompt that readline()
+            # keeps in readbuf.
+            self.cutPrompt = False
+            data = data[ :data.index( chr( 127 ) ) + 1 ]
+        return data
 
     def popen( self, *args, **kwargs ):
         """Return a Popen() object in node's namespace
@@ -1216,6 +1330,9 @@ class Docker ( Host ):
         if tty:
             mncmd.append( "-t" )
         mncmd.append( "%s.%s" % ( self.dnameprefix, self.name ) )
+        # shell=True: the shell of the node, not the $SHELL of this machine
+        if kwargs.get( 'shell' ):
+            kwargs[ 'shell' ] = self.dshell
         return Host.popen( self, *args, mncmd=mncmd, **kwargs )
 
     def cmd(self, *args, **kwargs ):
@@ -1228,15 +1345,15 @@ class Docker ( Host ):
         return self.waitOutput( verbose )
 
     def cmdDetached( self, *args ):
-        """Run a command in bash in the container through the engine,
-           without the control shell and its pty, and return at once.
-           For a service or a setup command without output: no call
-           waits on its files, and it keeps running when the script
-           exits without net.stop(). Its output goes nowhere.
+        """Run a command in the shell of the node in the container
+           through the engine, without the control shell and its pty, and
+           return at once. For a service or a setup command without
+           output: no call waits on its files, and it keeps running when
+           the script exits without net.stop(). Its output goes nowhere.
            args: command and arguments, as for cmd()
            returns: the ID of the exec, for self.dcli.exec_inspect()"""
         cmd = ' '.join( str( arg ) for arg in args )
-        execId = self.dcli.exec_create( self.dc, [ 'bash', '-c', cmd ],
+        execId = self.dcli.exec_create( self.dc, [ self.dshell, '-c', cmd ],
                                         stdout=False, stderr=False )
         self.dcli.exec_start( execId, detach=True )
         return execId[ 'Id' ]

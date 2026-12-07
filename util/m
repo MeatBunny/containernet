@@ -16,6 +16,12 @@ docker=docker
 docker ps --format '{{.Names}}' 2> /dev/null | grep -qx "mn.$host" || docker="sudo docker"
 container=`$docker ps --format '{{.Names}}' | grep -x "mn.$host"`
 pid=`ps ax | grep "mininet:$host$" | grep bash | grep -v mnexec | awk '{print $1};'`
+# The shell of a Docker host: the program of its node shell, else bash
+shell=bash
+if [ "$container" != "" ]; then
+  shell=`ps -eo args= | grep -- "-is mininet:$host$" | awk '{print $1; exit}'`
+  shell=${shell:-bash}
+fi
 
 if [ "$container" == "" ]; then
   if echo $pid | grep -q ' '; then
@@ -30,7 +36,7 @@ if [ "$container" == "" ] && [ "$pid" == "" ]; then
 fi
 
 if [ -z $2 ]; then
-  cmd='bash'
+  cmd=$shell
   # docker exec -i reads all of the input, so only the shell gets it
   input=-i
 else
@@ -54,7 +60,7 @@ fi
 
 if [ "$container" != "" ]; then
   [ -n "$input" ] && [ -t 0 ] && [ -t 1 ] && [ -t 2 ] && input=-it
-  cmd="$docker exec $input $container bash -c '$cmd'"
+  cmd="$docker exec $input $container $shell -c '$cmd'"
 else
   cmd="exec sudo $cgexec mnexec -a $pid $cmd"
 fi

@@ -76,11 +76,13 @@ def x11Env( node, display=None ):
            universal_newlines=True ).communicate( cookies )
     return dict( environ, XAUTHORITY=path )
 
-def makeTerm( node, title='Node', term='xterm', display=None, cmd='bash'):
+def makeTerm( node, title='Node', term='xterm', display=None, cmd=None ):
     """Create an X11 tunnel to the node and start up a terminal.
        node: Node object
        title: base title
        term: 'xterm'
+       cmd: the command in the terminal, by default bash, and the shell
+       of a Docker host
        returns: two Popen objects, tunnel and terminal"""
     title = '"%s: %s"' % ( title, node.name )
     if not node.inNamespace:
@@ -105,7 +107,7 @@ def makeTerm( node, title='Node', term='xterm', display=None, cmd='bash'):
         from subprocess import Popen, PIPE
         term = Popen( cmds[ term ] +
                       [ 'env TERM=ansi docker exec -it %s.%s %s' % (
-                          node.dnameprefix, node.name, cmd ) ],
+                          node.dnameprefix, node.name, cmd or node.dshell ) ],
                       stdout=PIPE, stdin=PIPE, stderr=PIPE )
         if term:
             return [ term ]
@@ -125,8 +127,8 @@ def makeTerm( node, title='Node', term='xterm', display=None, cmd='bash'):
     display, tunnel = tunnelX11( node, display )
     if display is None:
         return []
-    term = node.popen( cmds[ term ] +
-                       [ display, '-e', 'env TERM=ansi %s' % cmd ],
+    term = node.popen( cmds[ term ] + [ display, '-e',
+                       'env TERM=ansi %s' % ( cmd or 'bash' ) ],
                        env=env )
     return [ tunnel, term ] if tunnel else [ term ]
 

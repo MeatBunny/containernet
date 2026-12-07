@@ -714,6 +714,11 @@ def waitListening( client=None, server='127.0.0.1', port=80, timeout=None ):
        returns True if server is listening"""
     runCmd = ( client.cmd if client else
                partial( quietRun, shell=True ) )
+    # A Docker host with another shell may have no bash: the bash of this
+    # machine connects, in the network namespace of the container. A
+    # server name then resolves on this machine.
+    if getattr( client, 'dshell', 'bash' ) != 'bash':
+        runCmd = client.netCmd
     # pylint: disable=maybe-no-member
     serverIP = server if isinstance( server, str ) else server.IP()
     # bash connects through /dev/tcp, in the namespace of the client
