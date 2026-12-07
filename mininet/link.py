@@ -91,8 +91,7 @@ class Intf:
         # backgrounded output from the cli.
         output, _err, _exitCode = self.node.netPexec(
             [ 'ip', 'address', 'show', 'dev', self.name ] )
-        # ip on a terminal (docker exec -t) can print color codes
-        return re.sub( r'\x1b\[[0-9;]*m', '', output )
+        return output
 
     def setIP( self, ipstr, prefixLen=None, overwrite=True ):
         """Set our IP address"""

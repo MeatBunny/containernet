@@ -141,7 +141,8 @@ class Node:
         # bash -i: force interactive
         # -s: pass $* to shell, and make process easy to find in ps
         # prompt is set to sentinel chr( 127 )
-        cmd = [ 'mnexec', opts, 'env', 'PS1=' + chr( 127 ),
+        # NO_COLOR: ip and tc print no color codes on the pty
+        cmd = [ 'mnexec', opts, 'env', 'PS1=' + chr( 127 ), 'NO_COLOR=1',
                 'bash', '--norc', '--noediting',
                 '-is', 'mininet:' + self.name ]
 
@@ -597,8 +598,7 @@ class Node:
            ip: IP address as string
            mac: MAC address as string"""
         # ip neigh needs the interface: take the one of the route to ip
-        # ip in the shell of a node can print color codes
-        route = re.sub( r'\x1b\[[0-9;]*m', '', self.netCmd( 'ip route get', ip ) )
+        route = self.netCmd( 'ip route get', ip )
         dev = re.search( r' dev (\S+)', route )
         if not dev:
             return route
@@ -1060,7 +1060,8 @@ class Docker ( Host ):
         # bash -i: force interactive
         # -s: pass $* to shell, and make process easy to find in ps
         # prompt is set to sentinel chr( 127 )
-        cmd = [ 'env', 'PS1=' + chr( 127 ), 'bash', '--norc',
+        # NO_COLOR: ip and tc print no color codes on the pty
+        cmd = [ 'env', 'PS1=' + chr( 127 ), 'NO_COLOR=1', 'bash', '--norc',
                 '--noediting', '-is', 'mininet:' + self.name ]
         self.shell, early = self._startExec( cmd )
         self.stdin = self.stdout = self.shell
