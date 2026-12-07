@@ -297,9 +297,12 @@ class TCIntf( Intf ):
                           'rate %fMbit burst 15000 latency %fms' %
                           ( bw, latency_ms ) ]
             else:
+                # The quantum that the kernel takes for r2q 10: given
+                # here, so that the kernel does not warn about it
+                quantum = min( max( int( bw * 125000 / 10 ), 1000 ), 200000 )
                 cmds += [ '%s qdisc add dev %s root handle 5:0 htb default 1',
                           '%s class add dev %s parent 5:0 classid 5:1 htb ' +
-                          'rate %fMbit burst 15k' % bw ]
+                          'rate %fMbit burst 15k quantum %d' % ( bw, quantum ) ]
             parent = ' parent 5:1 '
 
             # ECN or RED
