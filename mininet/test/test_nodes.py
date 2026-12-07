@@ -19,6 +19,7 @@ from unittest import mock
 
 import docker
 from mininet.clean import cleanup
+from mininet.link import TCLink
 from mininet.net import Containernet, Mininet
 from mininet.node import ( CPULimitedHost, Controller, Docker, Node, OVSBridge,
                            OVSSwitch, RemoteController )
@@ -362,6 +363,26 @@ class testNodes( unittest.TestCase ):
             self.assertIn( 'PERMANENT', h1.cmd( 'ip neigh show', d1.IP() ) )
         finally:
             net.stop()
+
+    def testTCLinkBwNoError( self ):
+        """A TCLink with bw=100 and one with bw=1000 start without an
+           error line of tc, and a transfer keeps to the limit of 100"""
+        net = Mininet( controller=None )
+        h1, h2 = net.addHost( 'h1' ), net.addHost( 'h2' )
+        s1 = net.addSwitch( 's1', cls=OVSBridge )
+        try:
+            with self.assertNoLogs( 'mininet', level='ERROR' ):
+                net.addLink( h1, s1, cls=TCLink, bw=100 )
+                net.addLink( h2, s1, cls=TCLink, bw=1000 )
+                net.start()
+            result = net.iperf( ( h1, h2 ), seconds=5 )
+        finally:
+            net.stop()
+        # 100 Mb/s, plus or minus 25% as in the example tests
+        rate = re.match( r'([\d.]+) Mbits/sec', result[ 0 ] )
+        self.assertTrue( rate, result )
+        self.assertGreaterEqual( float( rate.group( 1 ) ), 75, result )
+        self.assertLessEqual( float( rate.group( 1 ) ), 125, result )
 
     def testLinkCustomNamesInNamespace( self ):
         """addLink() with custom container interface names such as eth0 creates
