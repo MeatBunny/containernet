@@ -86,6 +86,6 @@ These differences stay:
 
 ## Skipped tests
 
-One test of Containernet has a skip for Podman: `testLab` of `examples/test/test_internetinabox.py`.
+Two tests of Containernet have a skip for Podman: `testLab` and `testScript` of `examples/test/test_internetinabox.py`.
 The example `examples/internetinabox.py` needs Docker, see [internetinabox.md](internetinabox.md).
 With Podman, the example ends at its start with a message and changes nothing. `testPodman` of the same file tests that.

@@ -4,51 +4,77 @@
 internetinabox.py: a fake internet for a lab, and a showcase of
 Containernet 4.x
 
-The lab makes three libvirt networks: cnet-home (192.168.148.0/24 behind
+The lab makes three networks for VMs: cnet-home (192.168.148.0/24 behind
 the NAT of a home gateway), cnet-cgn (192.168.217.0/24 behind the NAT of
-a home gateway and the carrier-grade NAT of its provider) and cnet-dmz
-(203.0.113.0/24). VMs can attach to all three. 36 routers connect them,
-34 of them in five autonomous systems with eBGP between the systems and
-IS-IS and iBGP inside them. The carriers have addresses from
-198.18.0.0/15, the provider with the exit from 192.0.2.0/24. The hosting
-provider numbers its own routers from 240.0.0.0/16, a range that never
-leaves it, as a large cloud does. The Compose project of
-compose_network/ joins the lab on 198.51.100.0/24. Each network also has
-IPv6 from 2001:db8::/32. The home behind the carrier-grade NAT gets its
-IPv6 prefix by DHCPv6 prefix delegation. The router internet holds the
-exit to the real internet, IPv4 only and behind two NAT steps. NAT64 and
-DNS64 inside the lab give the IPv6 of the lab the outside. Each
-organisation of the lab has a DNS domain of its own under example, the
-table NAMES holds the name of each node.
+a home gateway and the carrier-grade NAT of its provider) and cnet-cloud
+(203.0.113.0/24, the public network of the hosting provider). By
+default, each is a plain Linux bridge: cnet-home0, cnet-cgn0 and
+cnet-cloud0. With --libvirt, each is a libvirt network with that bridge,
+and VMs can attach to all three. 36 routers connect them, 34 of them in
+five autonomous systems with eBGP between the systems and IS-IS and iBGP
+inside them. The carriers have addresses from 198.18.0.0/15, the
+provider with the exit from 192.0.2.0/24. The hosting provider numbers
+its own routers from 240.0.0.0/16, a range that never leaves it, as a
+large cloud does. The Compose project of compose_network/ joins the lab
+on 198.51.100.0/24. Each network also has IPv6 from 2001:db8::/32. The
+first home gets its IPv6 prefix by DHCPv6 prefix delegation, the home
+behind the carrier-grade NAT has a fixed prefix. The router internet
+holds the exit to the real internet,
+IPv4 only and behind two NAT steps. NAT64 and DNS64 inside the lab give
+the IPv6 of the lab the outside. Each organisation of the lab has a DNS
+domain of its own under example, the table NAMES holds the name of each
+node.
 
-The lab has four kinds of node:
+The lab has five kinds of node:
 
-- LinuxRouter of the library: the home gateway homegw, with static
-  routes, NAT and router advertisements, and no program of an image.
-- InetboxRouter of this script: the other 35 routers, which run FRR,
-  and in some of them tayga, unbound, Kea or dhcpcd. Each is a plain
+- OpenWrt in a Docker host: the home gateway homegw, a real home router
+  with its own init, on the image of the OpenWrt project. It serves DHCP,
+  DNS and router advertisements to its home, asks its provider for its
+  IPv6 prefix by DHCPv6, and has NAT, a firewall and its web interface
+  LuCI.
+- LinuxRouter of the library: the home gateway cgnhomegw, with static
+  routes, NAT, a firewall and router advertisements, and no program of
+  an image.
+- InetboxRouter of this script: the other 34 routers, which run FRR,
+  and in some of them tayga, unbound or Kea. Each is a plain
   host with its own PID, UTS and IPC namespaces (privatePids=True). Its root
   is the router image, unpacked once to /var/cache/internetinabox, so
   that nothing is installed on this machine. A router costs about 37 MB
   of memory this way, about the same as in a Docker host, and starts
   about twice as fast.
-- Docker hosts: dhcpdns, the DHCP and DNS server, and notools.
-- The Compose project, and the VMs on the libvirt networks.
+- Other Docker hosts: dhcpdns, the DHCP and DNS server of the lab,
+  notools, the rented server vps1, and the home PCs homepc and cgnhomepc.
+- The Compose project, and the VMs on the libvirt networks of --libvirt.
 
-The example needs libvirt (virsh) and Docker Compose. It builds the
-router image containernet_example:frr3, with FRR from the release line
-frr-10.7 of the Debian repository of the FRR project, at its first start.
+Each home has a PC, a Docker host on the router image, which has the
+DHCP client dhcpcd. A PC hangs on the bridge of its home network as a
+VM there: the other end of its link joins the bridge, not the lab
+switch. It gets its IPv4 address by DHCP and its IPv6 address from the
+router advertisements, as a VM does.
+
+A rented server of the hosting provider, vps1, runs systemd as its
+main process, with a size that can change at run time and its web
+server on port 18080 of the loopback of this machine. The long lines
+have a delay, the lines of the homes a speed limit.
+
+The example needs Docker Compose, and libvirt (virsh) for --libvirt. It
+builds the router image containernet_example:frr3, with FRR from the
+release line frr-10.7 of the Debian repository of the FRR project, and
+the image of the server containernet_example:systemd at its first start.
+It pulls the image of OpenWrt for x86-64 at its first start.
 
     sudo env PATH="$PATH" python3 examples/internetinabox.py
+    sudo env PATH="$PATH" python3 examples/internetinabox.py --libvirt
     containernet> t1aedge vtysh -c 'show bgp ipv4 unicast 203.0.113.0/24'
     containernet> link t1apeer t1bpeer down
     containernet> exit
 
-exit stops the lab, the Compose project and the three libvirt networks.
+exit stops the lab, the Compose project and the three networks.
 Ctrl-C during the start, SIGTERM and SIGHUP do the same.
 doc/internetinabox.md is the guide.
 """
 
+import argparse
 import json
 import os
 import re
@@ -62,23 +88,27 @@ from ipaddress import ip_address, ip_interface, ip_network
 
 import docker
 from mininet.cli import CLI
-from mininet.link import TCLink
+from mininet.link import Intf, TCLink
 from mininet.log import info, setLogLevel
 from mininet.net import Containernet
 from mininet.node import CPULimitedHost, Node, OVSBridge
 from mininet.nodelib import NAT, LinuxRouter
-from mininet.util import ensureRoot, errRun, quietRun
+from mininet.util import ensureRoot, errFail, errRun, quietRun
 
 HERE = os.path.dirname( os.path.abspath( __file__ ) )
 FRR = 'containernet_example:frr3'
 DEBIAN = 'containernet_example:debian13'
+SYSTEMD = 'containernet_example:systemd'
+# The image of the OpenWrt project for the home router homegw, a stable
+# release for x86-64
+OPENWRT = 'openwrt/rootfs:x86-64-25.12.6'
 # The unpacked router image, one directory for each image ID
 ROOTS = '/var/cache/internetinabox'
 
 # The libvirt networks, the bridges and the lab switches. Each libvirt
 # network is a plain bridge: no address of the host, no DHCP, no NAT.
 LIBVIRT = ( ( 'cnet-home', 'cnet-home0', 's1' ),
-            ( 'cnet-dmz', 'cnet-dmz0', 's4' ),
+            ( 'cnet-cloud', 'cnet-cloud0', 's4' ),
             ( 'cnet-cgn', 'cnet-cgn0', 's6' ) )
 # The Docker network of the Compose project, on switch s5
 APP, APPSWITCH = 'internetinabox_default', 's5'
@@ -88,7 +118,8 @@ APP, APPSWITCH = 'internetinabox_default', 's5'
 # hosting provider numbers its routers and the links between them from
 # 240.0.0.0/16. The home gateways run only static routes, as a home
 # router does.
-# homegw is a LinuxRouter, each other router an InetboxRouter with FRR.
+# homegw is OpenWrt in a Docker host, cgnhomegw a LinuxRouter, each other
+# router an InetboxRouter with FRR.
 ROUTERS = {
     'homegw': ( None, None, None ),
     'cgnhomegw': ( None, None, None ),
@@ -140,12 +171,12 @@ REFLECTORS = { 'acccore1', 'acccore2', 't1arr1', 't1arr2', 't1brr1',
 # from DHCPv6 prefix delegation.
 LINKS = (
     # AS 64496, the access provider, with the two home networks
-    ( 'homegw', 's1', '192.168.148.1/24', '2001:db8:4cbd:1::1/64' ),
+    ( 'homegw', 's1', '192.168.148.1/24', None ),
     ( 'accedge', 'homegw', '198.18.65.0/30', '2001:db8:4cbd:3::/64' ),
     ( 'accedge', 's2', '198.18.66.1/24', '2001:db8:4cbd:2::1/64' ),
     ( 'accedge', 'accagg1', '198.18.65.4/30', '2001:db8:4cbd:4::/64' ),
     ( 'accedge', 'accagg2', '198.18.65.8/30', '2001:db8:4cbd:5::/64' ),
-    ( 'cgnhomegw', 's6', '192.168.217.1/24', None ),
+    ( 'cgnhomegw', 's6', '192.168.217.1/24', '2001:db8:4cbd:100::1/64' ),
     ( 'accedge2', 'cgnhomegw', '100.72.13.216/30', '2001:db8:4cbd:6::/64' ),
     ( 'accedge2', 'acccgn', '198.18.65.12/30', '2001:db8:4cbd:7::/64' ),
     ( 'acccgn', 'accagg1', '198.18.65.16/30', '2001:db8:4cbd:8::/64' ),
@@ -205,12 +236,13 @@ LINKS = (
     ( 'ineta', 'internet', '192.0.2.64/30', '2001:db8:3380:1::/64' ),
     ( 'inetb', 'internet', '192.0.2.68/30', '2001:db8:3380:2::/64' ),
     ( 'uplinknat', 'internet', '192.0.2.72/30', '2001:db8:3380:3::/64' ),
-    # The hosts
-    ( 'dhcpdns', 's1', '192.168.148.2/24', '2001:db8:4cbd:1::2/64' ),
+    # The hosts. The home network of homegw has the DHCP and DNS server
+    # of OpenWrt.
     ( 'dhcpdns', 's4', '203.0.113.2/24', '2001:db8:9ec3:1::2/64' ),
     ( 'dhcpdns', 's6', '192.168.217.2/24', '2001:db8:4cbd:100::2/64' ),
     ( 'cpulimited', 's2', '198.18.66.10/24', '2001:db8:4cbd:2::10/64' ),
     ( 'notools', 's3', '198.18.82.10/24', '2001:db8:e102:10::10/64' ),
+    ( 'vps1', 's4', '203.0.113.10/24', '2001:db8:9ec3:1::10/64' ),
 )
 
 # The long lines and their one-way delay, the same in each direction. The
@@ -230,18 +262,36 @@ DELAYS = {
 SPEEDS = { ( 'accedge', 'homegw' ): ( 100, 40 ),
            ( 'accedge2', 'cgnhomegw' ): ( 100, 40 ) }
 
-# The prefix that accedge2 delegates to cgnhomegw by DHCPv6
-PD = '2001:db8:4cbd:100::/56'
+# The rented server vps1 of the hosting provider: its size at the start,
+# 1 CPU and 512 MB, as a small cloud instance. And the address and port
+# of this machine for its web server, as the console of a rented server:
+# only the loopback, no other address of the machine.
+SIZE = { 'cpu_quota': 100000, 'cpu_period': 100000,
+         'mem_limit': 512 * 1024 ** 2 }
+CONSOLE = ( '127.0.0.1', 18080 )
+
+# The home PCs: the lab switch of their home network, their MAC address,
+# the IPv4 address that the DHCP server of the home reserves for them,
+# and the IPv6 address that SLAAC makes from the MAC address
+PCS = { 'homepc': ( 's1', '02:42:c0:a8:94:0a', '192.168.148.10',
+                    '2001:db8:4cbd:200:42:c0ff:fea8:940a' ),
+        'cgnhomepc': ( 's6', '02:42:c0:a8:d9:0a', '192.168.217.10',
+                       '2001:db8:4cbd:100:42:c0ff:fea8:d90a' ) }
+
+# The prefix that accedge delegates to homegw by DHCPv6, and the fixed
+# prefix of cgnhomegw. Each home uses the first /64 of its /56.
+PD = '2001:db8:4cbd:200::/56'
+FIXED = '2001:db8:4cbd:100::/56'
 
 # Static routes: node, prefix, next hop. The next hop is the address of
 # that node on the link or the switch that the two share.
 ROUTES = (
     ( 'homegw', '0.0.0.0/0', 'accedge' ),
     ( 'homegw', '::/0', 'accedge' ),
-    ( 'accedge', '2001:db8:4cbd:1::/64', 'homegw' ),  # delegated to home
+    ( 'accedge', PD, 'homegw' ),  # delegated by DHCPv6
     ( 'cgnhomegw', '0.0.0.0/0', 'accedge2' ),
     ( 'cgnhomegw', '::/0', 'accedge2' ),
-    ( 'accedge2', PD, 'cgnhomegw' ),  # delegated by DHCPv6
+    ( 'accedge2', FIXED, 'cgnhomegw' ),
     ( 'acccgn', '100.72.13.216/30', 'accedge2' ),
     ( 'internet', '0.0.0.0/0', 'uplinknat' ),
     ( 'dhcpdns', '0.0.0.0/0', 'servergw' ),
@@ -250,6 +300,8 @@ ROUTES = (
     ( 'cpulimited', '::/0', 'accedge' ),
     ( 'notools', '0.0.0.0/0', 't1apeer' ),
     ( 'notools', '::/0', 't1apeer' ),
+    ( 'vps1', '0.0.0.0/0', 'servergw' ),
+    ( 'vps1', '::/0', 'servergw' ),
 )
 
 # The carrier-grade NAT in acccgn: the shared address space of RFC 6598,
@@ -279,6 +331,8 @@ NAMES = {
     # AS 64496, the access provider, with its customers
     'homegw': 'home1.cust.homeisp.example',
     'cgnhomegw': 'home2.cust.homeisp.example',
+    'homepc': 'pc.home1.cust.homeisp.example',
+    'cgnhomepc': 'pc.home2.cust.homeisp.example',
     'accedge': 'edge1.homeisp.example',
     'accedge2': 'edge2.homeisp.example',
     'acccgn': 'cgnat.homeisp.example',
@@ -316,6 +370,7 @@ NAMES = {
     'servergw': 'gw-servers.bigcloud.example',
     'appgw': 'gw-apps.bigcloud.example',
     'dhcpdns': 'ns.bigcloud.example',
+    'vps1': 'vps1.bigcloud.example',
     'webhost': 'host-%s.bigcloud.example',
     'web': 'www.smallshop.example',
     # AS 64500, all other networks, with the exit
@@ -407,8 +462,12 @@ class InetboxRouter( Node ):
     # pylint: disable=arguments-differ
     def config( self, **params ):
         r = super().config( **params )
+        # A loose reverse path filter, also on a host with a strict one
+        # (Rocky Linux): a strict filter of t1bedge drops the ICMP errors
+        # from 240.0.0.0/4 of the hosting provider
         self.netCmd( 'sysctl -qw net.ipv4.ip_forward=1 '
-                     'net.ipv6.conf.all.forwarding=1' )
+                     'net.ipv6.conf.all.forwarding=1 '
+                     'net.ipv4.conf.all.rp_filter=2' )
         return r
 
 
@@ -482,17 +541,9 @@ def frrConf( name ):
                      ' isis network point-to-point' ]
         if peer in [ APPSWITCH ] + [ s for _, _, s in LIBVIRT ]:
             # Router advertisements to the VMs and the Compose services
-            # Without an address in LINKS, zebra takes the prefix from
-            # the address that DHCPv6 gives the interface
             out += [ ' no ipv6 nd suppress-ra', ' ipv6 nd ra-interval 10',
-                     ' ipv6 nd ra-lifetime 30' ]
-            if v6:
-                out.append( ' ipv6 nd prefix %s' % ip_interface( v6 ).network )
-            else:
-                # The router also gives the DNS server: dnsmasq sends no
-                # router advertisement on a network with a delegated prefix
-                out.append( ' ipv6 nd rdnss %s' % segments( 'dhcpdns' )[
-                    peer ][ 1 ].split( '/' )[ 0 ] )
+                     ' ipv6 nd ra-lifetime 30',
+                     ' ipv6 nd prefix %s' % ip_interface( v6 ).network ]
         if peer != 'uplinknat':
             # The exit link stays out of BGP: no lab packet goes to
             # the host by this route
@@ -510,6 +561,8 @@ def frrConf( name ):
                  ' ipv6 router isis ' + isis, ' isis passive',
                  'router isis ' + isis, ' is-type level-2-only',
                  ' metric-style wide',
+                 # The LSP of a new adjacency after 1 s, not 30
+                 ' lsp-gen-interval 1',
                  ' net 49.0001.%s.%s.%s.00' % ( d[ :4 ], d[ 4:8 ], d[ 8: ] ) ]
         # iBGP: a full mesh, or each reflector with all other routers
         rrs = REFLECTORS.intersection( mates + [ name ] )
@@ -572,17 +625,20 @@ def resolvers():
 
 
 def image( src=HERE ):
-    """Build the router image from Dockerfile.frr if it is missing, and
-       unpack it to ROOTS if this image ID is not there. An unpack removes
-       the older ones.
-       returns: the directory of the unpacked image"""
-    if subprocess.call( [ 'docker', 'image', 'inspect', FRR ],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL ):
-        info( '*** Building %s, this can take some minutes\n' % FRR )
-        subprocess.check_call( [ 'docker', 'build', '-t', FRR, '-f',
-                                 'Dockerfile.frr', '.' ],
-                               cwd=os.path.join( src, 'example-containers' ) )
+    """Build the router image from Dockerfile.frr and the image of the
+       rented server from Dockerfile.systemd if they are missing, and
+       unpack the router image to ROOTS if this image ID is not there. An
+       unpack removes the older ones.
+       returns: the directory of the unpacked router image"""
+    for tag, dockerfile in ( ( FRR, 'Dockerfile.frr' ),
+                             ( SYSTEMD, 'Dockerfile.systemd' ) ):
+        if subprocess.call( [ 'docker', 'image', 'inspect', tag ],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL ):
+            info( '*** Building %s, this can take some minutes\n' % tag )
+            subprocess.check_call( [ 'docker', 'build', '-t', tag, '-f',
+                                     dockerfile, '.' ], cwd=os.path.join(
+                                         src, 'example-containers' ) )
     iid = subprocess.check_output( [ 'docker', 'image', 'inspect', '-f',
                                      '{{.Id}}', FRR ],
                                    universal_newlines=True )
@@ -672,16 +728,55 @@ def build( bridges, app, src=HERE ):
 def addNodes( net, bridges, root ):
     """The nodes and links of the lab, and the libvirt bridges.
        root: the unpacked router image"""
-    # homegw needs no program of the image. privatePids: its stop ends the
-    # sender of its router advertisements.
+    # homegw is OpenWrt with its own init procd, not privileged: /proc/sys
+    # is read-only, so the engine sets the forwarding that OpenWrt asks for.
+    # The image has no bash. Its stop signal powers procd off. cgnhomegw
+    # needs no program of the image. privatePids: its stop ends the sender
+    # of its router advertisements.
     for name in ROUTERS:
         if name == 'homegw':
+            ow = net.addDocker(
+                name, dimage=OPENWRT, ip=None, shell='sh', dcmd='/sbin/init',
+                tmpfs=[ '/tmp' ], stop_signal='SIGUSR2', stop_timeout=10,
+                sysctls={ 'net.ipv4.ip_forward': '1',
+                          'net.ipv6.conf.all.forwarding': '1',
+                          'net.ipv6.conf.default.forwarding': '1',
+                          'net.ipv6.conf.all.disable_ipv6': '0',
+                          'net.ipv6.conf.default.disable_ipv6': '0' } )
+            # procd starts dnsmasq and ntpd in its jail ujail, which needs
+            # privileges. Without ujail, it starts them without the jail.
+            ow.cmd( 'rm /sbin/ujail' )
+        elif name == 'cgnhomegw':
             net.addHost( name, cls=LinuxRouter, privatePids=True, ip=None )
         else:
             net.addHost( name, cls=InetboxRouter, root=root, ip=None )
     net.addDocker( 'dhcpdns', dimage=DEBIAN, ip=None )
     net.addDocker( 'notools', dimage='debian:13', ip=None )
+    # A rented server: systemd as its main process, with the web server
+    # lighttpd. systemd needs its own cgroup namespace and a writable
+    # cgroup tree: Docker mounts it read-only. Without SYS_ADMIN, systemd
+    # mounts no tmpfs itself. At the stop of the lab, systemd gets its
+    # stop signal and shuts down within stop_timeout. The size comes
+    # from SIZE. The default Docker network bridge carries only the port
+    # of CONSOLE: configure() puts the default routes into the lab, the
+    # DNS server is dhcpdns.
+    ns = segments( 'dhcpdns' )[ 's4' ][ 0 ].split( '/' )[ 0 ]
+    net.addDocker( 'vps1', dimage=SYSTEMD, ip=None,
+                   dcmd='/usr/lib/systemd/systemd', network_mode='bridge',
+                   ports=[ 80 ], port_bindings={ 80: CONSOLE }, dns=[ ns ],
+                   tmpfs=[ '/run', '/run/lock', '/tmp' ], cgroupns='private',
+                   security_opt=[ 'writable-cgroups=true' ],
+                   stop_signal='SIGRTMIN+3', stop_timeout=10, **SIZE )
     net.addHost( 'cpulimited', cls=CPULimitedHost, cpu=0.25, ip=None )
+    # A home PC is on the bridge of its home network, as a VM: the other
+    # end of its link stays on this machine and joins the bridge
+    for name, ( switch, mac, _, _ ) in PCS.items():
+        pc = net.addDocker( name, dimage=FRR, ip=None )
+        bridge = bridges[ [ s for _, _, s in LIBVIRT ].index( switch ) ]
+        errFail( 'ip link add {0}-eth0 address {1} type veth peer name '
+                 '{0}-br'.format( name, mac ) )
+        Intf( name + '-eth0', node=pc )
+        errFail( 'ip link set %s-br master %s up' % ( name, bridge ) )
     exitNet = [ v4 for a, _, v4, _ in LINKS if a == 'uplinknat' ][ 0 ]
     net.addHost( 'uplinknat', cls=NAT, inNamespace=False, ip=None,
                  subnet=exitNet )
@@ -689,10 +784,10 @@ def addNodes( net, bridges, root ):
         net.addSwitch( switch, cls=OVSBridge )
     for a, b, _, _ in LINKS:
         # A switch port has no address: Open vSwitch leaves out a port
-        # with an address
+        # with an address. OpenWrt sets the addresses of homegw itself.
         seg = b if isSwitch( b ) else ( a, b )
-        p1, p2 = ( {} if isSwitch( n ) else { 'ip': segments( n )[ seg ][ 0 ] }
-                   for n in ( a, b ) )
+        p1, p2 = ( {} if isSwitch( n ) or n == 'homegw' else
+                   { 'ip': segments( n )[ seg ][ 0 ] } for n in ( a, b ) )
         # tc shapes what an interface sends: a's end the way to b, b's end
         # the way back.
         shaped = ( a, b ) in DELAYS or ( a, b ) in SPEEDS
@@ -786,6 +881,10 @@ def stop( net ):
                     node.monitor( timeoutms=1000 )
                 node.waiting = False
         net.stop()
+        # The end of the link of a home PC on this machine. It would go
+        # with the container, but the kernel removes it later.
+        for name in PCS:
+            quietRun( 'ip link del %s-br' % name )
         unaccept()
 
 
@@ -794,10 +893,11 @@ def configure( net ):
     # The link parameter ip holds one address: IPv6 comes after the start.
     # Linux removes the IPv6 addresses of a link that goes down, unless
     # keep_addr_on_down is set. A node that is not a router forwards
-    # nothing and takes no router advertisement: dhcpdns is on three
-    # networks. uplinknat is in the namespace of the host.
+    # nothing and takes no router advertisement: dhcpdns is on two
+    # networks. uplinknat is in the namespace of the host. OpenWrt in
+    # homegw sets its own addresses and routes.
     for name in dict.fromkeys( n for link in LINKS for n in link[ :2 ]
-                               if not isSwitch( n ) ):
+                               if not isSwitch( n ) and n != 'homegw' ):
         intfs = [ '%s-eth%d' % ( name, i )
                   for i in range( len( segments( name ) ) ) ]
         if name in ROUTERS:
@@ -820,22 +920,25 @@ def configure( net ):
     # FRR sets the static routes of its routers
     frr = [ n for n in ROUTERS if isinstance( net[ n ], InetboxRouter ) ]
     for name, prefix, peer in ROUTES:
-        if name not in frr:
+        if name not in frr + [ 'homegw' ]:
             v = ip_network( prefix ).version
-            net[ name ].netCmd( 'ip -%d route add %s via %s'
+            # replace: vps1 has a default route of Docker
+            net[ name ].netCmd( 'ip -%d route replace %s via %s'
                                 % ( v, prefix, hop( name, peer, v ) ) )
-    # homegw is the default router of its home network for IPv6
-    home = net[ 'homegw' ]
+    # cgnhomegw is the default router of its home network for IPv6. The
+    # rest of its prefix leads nowhere.
+    home = net[ 'cgnhomegw' ]
+    home.netCmd( 'ip -6 route add unreachable ' + FIXED )
     for i, ( _, v6, peer ) in enumerate( segments( home.name ).values() ):
-        if peer == LIBVIRT[ 0 ][ 2 ]:
+        if peer == LIBVIRT[ 2 ][ 2 ]:
             home.popen( [ sys.executable, '-c', RADV, '%s-eth%d' % ( home, i ),
                           str( ip_interface( v6 ).network ) ] )
-    # The first NAT step: each home gateway masquerades its home network
-    # to its provider. IPv6 of the home networks is routed.
-    for gw, lan in ( 'homegw', 's1' ), ( 'cgnhomegw', 's6' ):
-        nat( net[ gw ], '-s %s -o %s-eth1' % (
-            ip_interface( segments( gw )[ lan ][ 0 ] ).network, gw ),
-            'MASQUERADE' )
+    # The first NAT step: cgnhomegw masquerades its home network to its
+    # provider. IPv6 of the home network is routed. OpenWrt in homegw
+    # does the same with its own firewall.
+    nat( home, '-s %s -o %s-eth1' % (
+        ip_interface( segments( home.name )[ 's6' ][ 0 ] ).network, home ),
+        'MASQUERADE' )
     # The home behind the CG-NAT: acccgn translates the shared address
     # space to its pool, with the same pool address for each address of
     # the shared space (paired pooling, RFC 6888). The home gateway lets
@@ -875,6 +978,12 @@ def configure( net ):
     inet.netCmd( 'ip link set nat64 up && ip route add %s dev nat64 && '
                  'ip -6 route add %s dev nat64' % ( NAT64[ 1 ], NAT64[ 2 ] ) )
     inet.cmd( 'tayga -c /etc/tayga.conf && unbound -c /etc/unbound/lab.conf' )
+    # OpenWrt before FRR: the restart of its network takes its WAN link
+    # down for a moment. With FRR already running, bgpd of accedge then
+    # marked the route of the delegated prefix inaccessible in a test, and
+    # it did not announce the prefix again.
+    delegate( net[ 'accedge' ], net[ 'homegw' ] )
+    openwrt( net[ 'homegw' ] )
     info( '*** Starting FRR in %d routers\n' % len( frr ) )
     for name in frr:
         node = net[ name ]
@@ -886,8 +995,16 @@ def configure( net ):
             node.cmd( "sed -i -e 's/^bgpd=no/bgpd=yes/' "
                       "-e 's/^isisd=no/isisd=yes/' /etc/frr/daemons" )
         info( node.cmd( '/usr/lib/frr/frrinit.sh start' ) )
-    delegate( net[ 'accedge2' ], net[ 'cgnhomegw' ] )
     dhcpdns( net[ 'dhcpdns' ] )
+    # dhcpcd asks for IPv4 only. The kernel of the PC takes the router
+    # advertisements, as in a VM. dhcpcd ends at its start if it cannot
+    # set promote_secondaries itself: /proc/sys of a container is
+    # read-only.
+    for name in PCS:
+        net[ name ].netCmd( 'sysctl -qw net.ipv4.conf.%s-eth0.'
+                            'promote_secondaries=1' % name )
+        info( net[ name ].cmd( 'dhcpcd -4 -b -j /var/log/dhcpcd.log '
+                               '%s-eth0' % name ) )
 
 
 def nat( node, match, target ):
@@ -901,9 +1018,9 @@ def nat( node, match, target ):
 
 
 def delegate( server, client ):
-    """DHCPv6 prefix delegation: Kea in server gives client the prefix PD,
-       dhcpcd in client puts its first /64 on the home network. The pool
-       holds only PD, so the home gets the same prefix at each start."""
+    """DHCPv6 prefix delegation: Kea in server gives client the prefix PD.
+       The pool holds only PD, so the home gets the same prefix at each
+       start."""
     segs = segments( server.name )
     seg = ( server.name, client.name )
     intf = '%s-eth%d' % ( server.name, list( segs ).index( seg ) )
@@ -921,14 +1038,66 @@ def delegate( server, client ):
     # The image has no directories of the systemd units of Kea
     server.cmd( 'mkdir -p /run/kea /var/lib/kea && kea-dhcp6 -c '
                 '/etc/kea/kea-dhcp6.conf > /var/log/kea-dhcp6.log 2>&1 &' )
-    # No router solicitation: the WAN address and the default route are
-    # static. The address of the home network ends in ::1.
-    put( client, '/etc', { 'dhcpcd.conf': (
-        'ipv6only\nnoipv6rs\nnodev\nscript /bin/true\n'
-        'logfile /var/log/dhcpcd.log\n'
-        'allowinterfaces {0}-eth0 {0}-eth1\ninterface {0}-eth1\n'
-        'ia_pd 1 {0}-eth0/0/64/1\n'.format( client.name ) ) } )
-    info( client.cmd( 'dhcpcd -b' ) )
+
+
+def openwrt( node ):
+    """The UCI configuration of OpenWrt in node, after the end of its
+       init: the home network and the WAN link with the addresses of
+       LINKS, the prefix of the home by DHCPv6 prefix delegation, DHCP
+       and DNS for the home with the fixed address of the home PC, the
+       lab DNS server as upstream. The lab waits at most 60 seconds for
+       the init."""
+    try:
+        node.pexec( [ 'sh', '-c', 'until logread | grep -q "init complete"; '
+                      'do sleep 0.2; done' ], timeout=60 )
+    except subprocess.TimeoutExpired:
+        raise Exception( 'internetinabox: OpenWrt in %s did not start:\n%s'
+                         % ( node, node.cmd( 'logread' ) ) ) from None
+    ( _, ( lan, _, _ ) ), ( _, ( wan4, wan6, peer ) ) = segments(
+        node.name ).items()
+    dns = [ a.split( '/' )[ 0 ] for a in segments( 'dhcpdns' )[ 's4' ][ :2 ] ]
+    put( node, '/etc/config', { 'network': (
+        "config interface 'loopback'\n\toption device 'lo'\n"
+        "\toption proto 'static'\n\tlist ipaddr '127.0.0.1/8'\n\n"
+        "config globals 'globals'\n\toption ula_prefix ''\n\n"
+        "config interface 'lan'\n\toption device '{0}-eth0'\n"
+        "\toption proto 'static'\n\tlist ipaddr '{1}'\n"
+        "\toption ip6assign '64'\n\n"
+        "config interface 'wan'\n\toption device '{0}-eth1'\n"
+        "\toption proto 'static'\n\tlist ipaddr '{2}'\n"
+        "\toption gateway '{3}'\n\tlist ip6addr '{4}'\n\toption ip6gw '{5}'\n"
+        "\tlist dns '{6}'\n\tlist dns '{7}'\n\n"
+        # The prefix only, the WAN address is static
+        "config interface 'wan6'\n\toption device '{0}-eth1'\n"
+        "\toption proto 'dhcpv6'\n\toption reqaddress 'none'\n"
+        "\toption reqprefix '{8}'\n".format(
+            node, lan, wan4, hop( node.name, peer, 4 ), wan6,
+            hop( node.name, peer, 6 ), dns[ 0 ], dns[ 1 ],
+            ip_network( PD ).prefixlen ) ) } )
+    # The home has the domain of the name of the home PC. The PC has its
+    # IPv4 address by a static lease, its SLAAC address by a host name.
+    # dnsmasq of OpenWrt treats the documentation ranges as private, and
+    # the lab numbers its public networks from them: without the two
+    # options, dnsmasq rejects such an address in an answer of the lab DNS
+    # server, and it answers a reverse lookup of it itself.
+    _, mac, ip, ip6 = PCS[ 'homepc' ]
+    host, domain = NAMES[ 'homepc' ].split( '.', 1 )
+    put( node, '/tmp', { 'lab.uci': (
+        'set dhcp.@dnsmasq[0].domain={0}\nset dhcp.@dnsmasq[0].local=/{0}/\n'
+        'set dhcp.@dnsmasq[0].rebind_protection=0\n'
+        'set dhcp.@dnsmasq[0].boguspriv=0\n'
+        # The range of the guide, as in the other home
+        'set dhcp.lan.start=100\nset dhcp.lan.limit=100\n'
+        'set dhcp.pc=host\nset dhcp.pc.name={1}\nset dhcp.pc.mac={2}\n'
+        'set dhcp.pc.ip={3}\n'
+        'set dhcp.pc6=domain\nset dhcp.pc6.name={1}\nset dhcp.pc6.ip={4}\n'
+        'commit\n'.format(
+            domain, host, mac, ip, ip6 ) ) } )
+    node.cmd( 'uci batch < /tmp/lab.uci && rm /tmp/lab.uci' )
+    # The checksum of a DHCP reply in software, as for dhcpdns
+    node.netCmd( 'ethtool -K %s-eth0 tx off' % node )
+    node.cmd( '/etc/init.d/network restart; /etc/init.d/firewall restart; '
+              '/etc/init.d/dnsmasq restart; /etc/init.d/odhcpd restart' )
 
 
 def zones( net ):
@@ -952,12 +1121,14 @@ def dnsConf():
     recs = [ ( NAMES[ 'web' ], WEB, () ), ( NAMES[ 'nat64' ], tayga, tayga ) ]
     recs += [ ( NAMES[ 'webhost' ] % re.sub( '[.:]', '-', a ), [ a ], [ a ] )
               for a in WEB ]
+    recs += [ ( NAMES[ n ], [ v4, v6 ], [ v4, v6 ] )
+              for n, ( _, _, v4, v6 ) in PCS.items() ]
     nodes = { n for link in LINKS for n in link[ :2 ] }
     for name in [ n for n in NAMES if n in nodes ]:
         asn, lo4, lo6 = ROUTERS.get( name, ( None, None, None ) )
         mine = [ lo4, lo6 ] if asn else []
         for v4, v6, _ in segments( name ).values():
-            # Without an address in LINKS: the address of cgnhomegw from
+            # Without an address in LINKS: the address of homegw from
             # the delegated prefix
             mine += [ v4.split( '/' )[ 0 ], v6.split( '/' )[ 0 ] if v6 else
                       str( ip_network( PD )[ 1 ] ) ]
@@ -998,15 +1169,19 @@ def dhcpdns( server ):
                   % ( switch, hop( server.name, gw, 4 ) ) ]
         # The routers give the route. dnsmasq gives the DNS server, its
         # router advertisements have the router lifetime 0. Both give the
-        # prefix. A delegated prefix comes only from the home gateway: a
-        # prefix from dnsmasq would stay on the network without the
-        # delegation. The home gateway then also gives the DNS server.
-        if segments( gw )[ switch ][ 1 ]:
-            args += [ '--dhcp-range=::,constructor:%s,ra-only' % intf,
-                      '--ra-param=%s,10,0' % intf ]
+        # prefix.
+        args += [ '--dhcp-range=::,constructor:%s,ra-only' % intf,
+                  '--ra-param=%s,10,0' % intf ]
         # A VM can drop a DHCP reply with a partial checksum: compute the
         # checksum in software, as vmnet.py does
         server.netCmd( 'ethtool -K %s tx off' % intf )
+    # The DNS server in the router advertisements: the global address of
+    # dnsmasq on the network, not its link-local address
+    args.append( '--dhcp-option=option6:dns-server,[::]' )
+    # The address of each home PC on its networks
+    args += [ '--dhcp-host=%s,%s' % ( mac, v4 )
+              for switch, mac, v4, _ in PCS.values()
+              if switch in segments( server.name ) ]
     # dnsmasq is a service: it starts outside the control shell and stays
     # in the foreground, with its output in a log file. It ends with the
     # container. The lab waits at most 10 seconds for its start.
@@ -1032,20 +1207,48 @@ def leave( signum, _frame ):
     sys.exit( 'internetinabox: stopped by signal %d' % signum )
 
 
+def plain( bridge ):
+    """A plain Linux bridge in place of a libvirt network, as libvirt makes
+       it for a network without an address: no address and no IPv6 of the
+       host on it. accept() adds its forwarding rules."""
+    errFail( 'ip link add %s type bridge' % bridge )
+    errFail( 'sysctl -qw net.ipv6.conf.{0}.disable_ipv6=1 '
+             'net.ipv6.conf.{0}.accept_ra=0 net.ipv6.conf.{0}.autoconf=0'
+             .format( bridge ) )
+    errFail( 'ip link set %s up' % bridge )
+
+
 def main():
-    "Make the libvirt networks, start the Compose project, run the lab"
+    "Make the three networks, start the Compose project, run the lab"
+    parser = argparse.ArgumentParser(
+        description='A fake internet for a lab. The guide is '
+        'doc/internetinabox.md.' )
+    parser.add_argument( '--libvirt', action='store_true',
+                         help='make the three networks as libvirt networks, '
+                         'so that VMs can attach to them. Without it, they '
+                         'are plain Linux bridges.' )
+    libvirt = parser.parse_args().libvirt
     setLogLevel( 'info' )
     ensureRoot()
+    if libvirt and not shutil.which( 'virsh' ):
+        sys.exit( 'internetinabox: --libvirt needs libvirt, virsh is '
+                  'missing. See doc/internetinabox.md' )
+    if libvirt:
+        p = subprocess.run( [ 'virsh', '-c', 'qemu:///system', 'version' ],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                            universal_newlines=True )
+        if p.returncode:
+            sys.exit( 'internetinabox: --libvirt needs a working libvirt, '
+                      'virsh -c qemu:///system version failed: '
+                      + p.stderr.strip() )
     if shutil.which( 'docker' ) and subprocess.check_output(
             [ 'docker', '--version' ],
             universal_newlines=True ).startswith( 'podman' ):
         sys.exit( 'internetinabox: the example needs Docker, it does not '
                   'run with Podman. See doc/internetinabox.md' )
-    for cmd in 'virsh', 'docker':
-        if not shutil.which( cmd ):
-            sys.exit( 'internetinabox: %s is missing. The example needs '
-                      'libvirt and Docker Compose, see '
-                      'doc/internetinabox.md' % cmd )
+    if not shutil.which( 'docker' ):
+        sys.exit( 'internetinabox: docker is missing. The example needs '
+                  'Docker Compose, see doc/internetinabox.md' )
     if subprocess.call( [ 'docker', 'compose', 'version' ],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL ):
@@ -1058,15 +1261,32 @@ def main():
                   'doc/internetinabox.md' )
     for sig in signal.SIGTERM, signal.SIGHUP:
         signal.signal( sig, leave )
-    for name, _, _ in LIBVIRT:
-        if not virsh( 'net-info', name, stdout=subprocess.DEVNULL,
-                      stderr=subprocess.DEVNULL ):
+    # By default, plain Linux bridges with the names of the libvirt
+    # bridges take the place of the libvirt networks
+    if libvirt:
+        info( '*** --libvirt: the lab makes the libvirt networks %s\n'
+              % ', '.join( name for name, _, _ in LIBVIRT ) )
+    else:
+        info( '*** The lab makes the plain Linux bridges %s. With --libvirt, '
+              'it makes libvirt networks for VMs.\n'
+              % ', '.join( bridge for _, bridge, _ in LIBVIRT ) )
+    for name, bridge, _ in LIBVIRT:
+        if libvirt and not virsh( 'net-info', name, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL ):
             sys.exit( 'internetinabox: the libvirt network %s exists. '
                       'Remove it with: virsh net-destroy %s; virsh '
                       'net-undefine %s' % ( name, name, name ) )
+        # Also with --libvirt: net-start fails on a bridge that exists
+        if os.path.exists( '/sys/class/net/' + bridge ):
+            sys.exit( 'internetinabox: the device %s exists. Remove it '
+                      'with: ip link del %s' % ( bridge, bridge ) )
     made = []
     try:
         for name, bridge, _ in LIBVIRT:
+            if not libvirt:
+                made.append( bridge )
+                plain( bridge )
+                continue
             xml = ( "<network ipv6='yes'><name>%s</name><bridge name='%s' "
                     "stp='on' delay='0'/></network>" % ( name, bridge ) )
             subprocess.run( [ 'virsh', '-c', 'qemu:///system', 'net-define',
@@ -1093,6 +1313,9 @@ def main():
                 compose( 'down', '-t', '1', start_new_session=True )
             finally:
                 for name in made:
+                    if not libvirt:
+                        quietRun( 'ip link del ' + name )
+                        continue
                     virsh( 'net-destroy', name, stderr=subprocess.DEVNULL,
                            start_new_session=True )
                     virsh( 'net-undefine', name, start_new_session=True )
