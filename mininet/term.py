@@ -6,10 +6,12 @@ Requires socat(1) and xterm(1).
 """
 
 from glob import glob
-from os import environ, close, remove
+from os import ( environ, close, remove, waitid, P_PID, WEXITED, WNOHANG,
+                 WNOWAIT )
 from os.path import exists, expanduser
 from subprocess import Popen, PIPE, DEVNULL
 from tempfile import mkstemp
+from time import sleep, time
 
 from mininet.log import error
 from mininet.util import quietRun, errRun
@@ -47,10 +49,35 @@ def tunnelX11( node, display=None):
     # privatePids has its own PID 1, so the tunnel runs only in the
     # network namespace of the node.
     if getattr( node, 'privatePids', False ):
-        return 'localhost:' + screen, node.popen(
+        tunnel = node.popen(
             cmd, mncmd=[ 'mnexec', '-d', 'nsenter', '-t', str( node.pid ),
                          '-n' ] )
-    return 'localhost:' + screen, node.popen( cmd )
+    else:
+        tunnel = node.popen( cmd )
+    # The caller starts its X client at once, and a client that finds no
+    # tunnel yet cannot open the display. Wait until the port listens in
+    # the node, or until the tunnel ends, for example on a port in use.
+    # WNOWAIT leaves an ended tunnel to its Popen object.
+    end = time() + 5
+    while ( tunnel and time() < end and not listening( node.pid, port ) and
+            not waitid( P_PID, tunnel.pid, WEXITED | WNOHANG | WNOWAIT ) ):
+        sleep( .01 )
+    return 'localhost:' + screen, tunnel
+
+def listening( pid, port ):
+    "Does a TCP socket listen on port in the network namespace of pid?"
+    for name in 'tcp', 'tcp6':
+        try:
+            with open( '/proc/%d/net/%s' % ( pid, name ) ) as f:
+                lines = f.readlines()[ 1: ]
+        except OSError:
+            continue
+        for line in lines:
+            # The local address ends with the port in hex, 0A is LISTEN
+            local, state = line.split()[ 1 ], line.split()[ 3 ]
+            if state == '0A' and local.endswith( ':%04X' % port ):
+                return True
+    return False
 
 def x11Env( node, display=None ):
     """The environment of an X client of the node, None for the default.
