@@ -578,6 +578,26 @@ class testNodes( unittest.TestCase ):
         finally:
             net.stop()
 
+    def testDockerStartFailureLeavesNoContainer( self ):
+        """A Docker host whose container does not start, here on a port
+           that is taken, leaves no container: the next start works"""
+        net = Containernet( controller=None )
+        port = { 80: ( '127.0.0.1', 18080 ) }
+        try:
+            with socket.socket() as s:
+                s.setsockopt( socket.SOL_SOCKET, socket.SO_REUSEADDR, 1 )
+                s.bind( ( '127.0.0.1', 18080 ) )
+                s.listen()
+                self.assertRaises( docker.errors.APIError, net.addDocker,
+                                   'd1', dimage=IMAGE, port_bindings=port )
+            self.assertNotIn( 'mn.d1', [ c.name for c in docker.from_env()
+                                         .containers.list( all=True ) ] )
+            d1 = net.addDocker( 'd1', dimage=IMAGE, port_bindings=port )
+            net.start()
+            self.assertEqual( d1.cmd( 'echo hi' ), 'hi\r\n' )
+        finally:
+            net.stop()
+
 
 class testDockerPosixShell( unittest.TestCase ):
     """Docker hosts with shell='sh': dash in the example image, and
