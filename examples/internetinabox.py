@@ -4,12 +4,14 @@
 internetinabox.py: a fake internet for a lab, and a showcase of
 Containernet 4.x
 
-The lab makes three libvirt networks: cnet-home (192.168.148.0/24 behind
+The lab makes three networks for VMs: cnet-home (192.168.148.0/24 behind
 the NAT of a home gateway), cnet-cgn (192.168.217.0/24 behind the NAT of
 a home gateway and the carrier-grade NAT of its provider) and cnet-cloud
-(203.0.113.0/24, the public network of the hosting provider). VMs can
-attach to all three. 36 routers connect them, 34 of them in five
-autonomous systems with eBGP between the systems and IS-IS and iBGP
+(203.0.113.0/24, the public network of the hosting provider). By
+default, each is a plain Linux bridge: cnet-home0, cnet-cgn0 and
+cnet-cloud0. With --libvirt, each is a libvirt network with that bridge,
+and VMs can attach to all three. 36 routers connect them, 34 of them in
+five autonomous systems with eBGP between the systems and IS-IS and iBGP
 inside them. The carriers have addresses from 198.18.0.0/15, the
 provider with the exit from 192.0.2.0/24. The hosting provider numbers
 its own routers from 240.0.0.0/16, a range that never leaves it, as a
@@ -35,28 +37,30 @@ The lab has four kinds of node:
   about twice as fast.
 - Docker hosts: dhcpdns, the DHCP and DNS server, notools, and the
   rented server vps1.
-- The Compose project, and the VMs on the libvirt networks.
+- The Compose project, and the VMs on the libvirt networks of --libvirt.
 
 A rented server of the hosting provider, vps1, runs systemd as its
 main process, with a size that can change at run time and its web
 server on port 18080 of the loopback of this machine. The long lines
 have a delay, the lines of the homes a speed limit.
 
-The example needs libvirt (virsh) and Docker Compose. It builds the
-router image containernet_example:frr3, with FRR from the release line
-frr-10.7 of the Debian repository of the FRR project, and the image of
-the server containernet_example:systemd at its first start.
+The example needs Docker Compose, and libvirt (virsh) for --libvirt. It
+builds the router image containernet_example:frr3, with FRR from the
+release line frr-10.7 of the Debian repository of the FRR project, and
+the image of the server containernet_example:systemd at its first start.
 
     sudo env PATH="$PATH" python3 examples/internetinabox.py
+    sudo env PATH="$PATH" python3 examples/internetinabox.py --libvirt
     containernet> t1aedge vtysh -c 'show bgp ipv4 unicast 203.0.113.0/24'
     containernet> link t1apeer t1bpeer down
     containernet> exit
 
-exit stops the lab, the Compose project and the three libvirt networks.
+exit stops the lab, the Compose project and the three networks.
 Ctrl-C during the start, SIGTERM and SIGHUP do the same.
 doc/internetinabox.md is the guide.
 """
 
+import argparse
 import json
 import os
 import re
@@ -75,7 +79,7 @@ from mininet.log import info, setLogLevel
 from mininet.net import Containernet
 from mininet.node import CPULimitedHost, Node, OVSBridge
 from mininet.nodelib import NAT, LinuxRouter
-from mininet.util import ensureRoot, errRun, quietRun
+from mininet.util import ensureRoot, errFail, errRun, quietRun
 
 HERE = os.path.dirname( os.path.abspath( __file__ ) )
 FRR = 'containernet_example:frr3'
@@ -1072,20 +1076,48 @@ def leave( signum, _frame ):
     sys.exit( 'internetinabox: stopped by signal %d' % signum )
 
 
+def plain( bridge ):
+    """A plain Linux bridge in place of a libvirt network, as libvirt makes
+       it for a network without an address: no address and no IPv6 of the
+       host on it. accept() adds its forwarding rules."""
+    errFail( 'ip link add %s type bridge' % bridge )
+    errFail( 'sysctl -qw net.ipv6.conf.{0}.disable_ipv6=1 '
+             'net.ipv6.conf.{0}.accept_ra=0 net.ipv6.conf.{0}.autoconf=0'
+             .format( bridge ) )
+    errFail( 'ip link set %s up' % bridge )
+
+
 def main():
-    "Make the libvirt networks, start the Compose project, run the lab"
+    "Make the three networks, start the Compose project, run the lab"
+    parser = argparse.ArgumentParser(
+        description='A fake internet for a lab. The guide is '
+        'doc/internetinabox.md.' )
+    parser.add_argument( '--libvirt', action='store_true',
+                         help='make the three networks as libvirt networks, '
+                         'so that VMs can attach to them. Without it, they '
+                         'are plain Linux bridges.' )
+    libvirt = parser.parse_args().libvirt
     setLogLevel( 'info' )
     ensureRoot()
+    if libvirt and not shutil.which( 'virsh' ):
+        sys.exit( 'internetinabox: --libvirt needs libvirt, virsh is '
+                  'missing. See doc/internetinabox.md' )
+    if libvirt:
+        p = subprocess.run( [ 'virsh', '-c', 'qemu:///system', 'version' ],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                            universal_newlines=True )
+        if p.returncode:
+            sys.exit( 'internetinabox: --libvirt needs a working libvirt, '
+                      'virsh -c qemu:///system version failed: '
+                      + p.stderr.strip() )
     if shutil.which( 'docker' ) and subprocess.check_output(
             [ 'docker', '--version' ],
             universal_newlines=True ).startswith( 'podman' ):
         sys.exit( 'internetinabox: the example needs Docker, it does not '
                   'run with Podman. See doc/internetinabox.md' )
-    for cmd in 'virsh', 'docker':
-        if not shutil.which( cmd ):
-            sys.exit( 'internetinabox: %s is missing. The example needs '
-                      'libvirt and Docker Compose, see '
-                      'doc/internetinabox.md' % cmd )
+    if not shutil.which( 'docker' ):
+        sys.exit( 'internetinabox: docker is missing. The example needs '
+                  'Docker Compose, see doc/internetinabox.md' )
     if subprocess.call( [ 'docker', 'compose', 'version' ],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL ):
@@ -1098,15 +1130,32 @@ def main():
                   'doc/internetinabox.md' )
     for sig in signal.SIGTERM, signal.SIGHUP:
         signal.signal( sig, leave )
-    for name, _, _ in LIBVIRT:
-        if not virsh( 'net-info', name, stdout=subprocess.DEVNULL,
-                      stderr=subprocess.DEVNULL ):
+    # By default, plain Linux bridges with the names of the libvirt
+    # bridges take the place of the libvirt networks
+    if libvirt:
+        info( '*** --libvirt: the lab makes the libvirt networks %s\n'
+              % ', '.join( name for name, _, _ in LIBVIRT ) )
+    else:
+        info( '*** The lab makes the plain Linux bridges %s. With --libvirt, '
+              'it makes libvirt networks for VMs.\n'
+              % ', '.join( bridge for _, bridge, _ in LIBVIRT ) )
+    for name, bridge, _ in LIBVIRT:
+        if libvirt and not virsh( 'net-info', name, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL ):
             sys.exit( 'internetinabox: the libvirt network %s exists. '
                       'Remove it with: virsh net-destroy %s; virsh '
                       'net-undefine %s' % ( name, name, name ) )
+        # Also with --libvirt: net-start fails on a bridge that exists
+        if os.path.exists( '/sys/class/net/' + bridge ):
+            sys.exit( 'internetinabox: the device %s exists. Remove it '
+                      'with: ip link del %s' % ( bridge, bridge ) )
     made = []
     try:
         for name, bridge, _ in LIBVIRT:
+            if not libvirt:
+                made.append( bridge )
+                plain( bridge )
+                continue
             xml = ( "<network ipv6='yes'><name>%s</name><bridge name='%s' "
                     "stp='on' delay='0'/></network>" % ( name, bridge ) )
             subprocess.run( [ 'virsh', '-c', 'qemu:///system', 'net-define',
@@ -1133,6 +1182,9 @@ def main():
                 compose( 'down', '-t', '1', start_new_session=True )
             finally:
                 for name in made:
+                    if not libvirt:
+                        quietRun( 'ip link del ' + name )
+                        continue
                     virsh( 'net-destroy', name, stderr=subprocess.DEVNULL,
                            start_new_session=True )
                     virsh( 'net-undefine', name, start_new_session=True )

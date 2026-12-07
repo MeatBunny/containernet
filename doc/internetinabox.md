@@ -6,6 +6,11 @@ It has two purposes:
 - It is a showcase of the new features of Containernet.
 - It is an example of a fake internet for a lab. VMs on three libvirt networks get addresses, names and routes as on the real internet.
 
+By default, the example makes three plain Linux bridges in place of the libvirt networks.
+It then needs no libvirt, and the rest of the lab is the same.
+The option `--libvirt` makes the libvirt networks, so that VMs can join the lab.
+This guide shows the lab with `--libvirt` and VMs.
+
 The lab has 36 routers.
 34 of them form five autonomous systems, the two others are home gateways.
 It has two home networks, a server network and a Docker Compose project.
@@ -21,7 +26,7 @@ A test ran each block with the mark "tested" in the same form.
 
 These features of Containernet are part of the lab:
 
-- `net.addExternal()` attaches three libvirt bridges and a Docker network to lab switches. The commands in [Commands in the CLI](#commands-in-the-cli) detach one with `net.removeExternal()` while the lab runs, and attach it again with `addExternal()`.
+- `net.addExternal()` attaches three bridges and a Docker network to lab switches. The bridges are the bridges of the libvirt networks, or the plain Linux bridges of the default form. The commands in [Commands in the CLI](#commands-in-the-cli) detach one with `net.removeExternal()` while the lab runs, and attach it again with `addExternal()`.
 - The Docker network joins the lab after `net.start()`.
 - The Compose project runs unchanged, with the method of [compose-networks.md](compose-networks.md).
 - The routers are plain hosts with their own PID, UTS and IPC namespaces (`privatePids=True`). The 35 routers with FRR run the programs of a Docker image without a container. [The routers](#the-routers) explains it.
@@ -38,12 +43,12 @@ These features of Containernet are part of the lab:
 ## Preconditions
 
 - Containernet, installed by the playbook as [README-beta.md](../README-beta.md#installation) says.
-- libvirt with the command `virsh`. The install of Containernet does not install libvirt. Without `virsh`, the example ends with a message.
+- libvirt with the command `virsh`, only for the option `--libvirt`. The install of Containernet does not install libvirt. With `--libvirt` and without a working libvirt, the example ends with a message. Without the option, the example does not use libvirt. See [Without libvirt](#without-libvirt).
 - Docker Compose, the command `docker compose`. Without it, the example ends with a message.
 - The command `pivot_root` for the routers. The playbook installs it with the package `util-linux-extra`. Without it, the example ends with a message.
 - Docker, not Podman. With Podman, the example ends with a message.
 - The tests ran with Docker 28.0 and 29.4. An older release can lack a key of the override file.
-- No libvirt networks with the names `cnet-home`, `cnet-cgn` and `cnet-cloud`.
+- No devices with the names `cnet-home0`, `cnet-cgn0` and `cnet-cloud0`. With `--libvirt`, also no libvirt networks with the names `cnet-home`, `cnet-cgn` and `cnet-cloud`.
 
 The lab needs a machine of at least this size:
 
@@ -60,7 +65,8 @@ The minimum values have a margin of about two times.
 
 ## Start and stop
 
-Run the example in the `containernet` directory with the venv active:
+Run the example in the `containernet` directory with the venv active.
+The default form needs no libvirt:
 
 Not tested.
 
@@ -68,15 +74,24 @@ Not tested.
 sudo env PATH="$PATH" python3 examples/internetinabox.py
 ```
 
+With libvirt, the option `--libvirt` makes libvirt networks, so that VMs can join the lab.
+The rest of this guide uses this form:
+
+Not tested.
+
+```
+sudo env PATH="$PATH" python3 examples/internetinabox.py --libvirt
+```
+
 The example does these steps:
 
-1. It defines and starts the libvirt networks `cnet-home`, `cnet-cgn` and `cnet-cloud`.
+1. It makes the plain Linux bridges `cnet-home0`, `cnet-cgn0` and `cnet-cloud0`. With `--libvirt`, it defines and starts the libvirt networks `cnet-home`, `cnet-cgn` and `cnet-cloud` with these bridges. One line of its output names the form.
 2. It starts the Compose project of `examples/compose_network/` with the override file `internetinabox.yaml`.
 3. It builds the images `containernet_example:frr3` from `examples/example-containers/Dockerfile.frr` and `containernet_example:systemd` from `Dockerfile.systemd` in the same directory, if they are missing. It unpacks the router image to `/var/cache/internetinabox/<image ID>`, if that directory is missing.
 4. It starts the lab and the CLI.
 
-`exit` in the CLI stops the lab, the Compose project and the three libvirt networks.
-The three libvirt networks are then undefined.
+`exit` in the CLI stops the lab, the Compose project and the three networks.
+The example removes the three bridges, or undefines the three libvirt networks.
 At their first use after a boot, libvirt and Docker make firewall chains and tables.
 They stay after the stop, with no rule other than jumps to empty chains.
 So they do not change how the host treats packets.
@@ -194,6 +209,7 @@ The lab keeps 198.18.0.0/20 and 198.19.0.0/16 free.
 
 The three libvirt networks have no address of the host, no DHCP of libvirt and no NAT of libvirt.
 The lab serves them.
+In the default form, the bridge in the column "Kind" is the network.
 A VM on `cnet-home` gets an address from 192.168.148.100 to 192.168.148.199 and a SLAAC address.
 A VM on `cnet-cgn` gets an address from 192.168.217.100 to 192.168.217.199 and a SLAAC address.
 A VM on `cnet-cloud` gets an address from 203.0.113.100 to 203.0.113.199 and a SLAAC address.
@@ -549,7 +565,7 @@ The test does the same with the stand-in of `cnet-home`.
 
 ## Attach a VM
 
-A VM attaches to a libvirt network of the lab while the lab runs.
+With `--libvirt`, a VM attaches to a libvirt network of the lab while the lab runs.
 It needs only DHCP on its interface.
 The interface element of the libvirt domain:
 
@@ -562,13 +578,30 @@ Not tested.
 </interface>
 ```
 
+## Without libvirt
+
+Only the option `--libvirt` decides whether the example uses libvirt.
+The example does not look for libvirt on the machine.
+With the option and without a working libvirt, the example ends with a message.
+It does not fall back to plain bridges.
+
+Without the option, the example makes three plain Linux bridges with the names of the bridges of the libvirt networks.
+It makes them as libvirt makes the bridge of a network without an address:
+
+- The bridge has no address.
+- IPv6 of the host is off on the bridge (`disable_ipv6` 1), with `accept_ra` 0 and `autoconf` 0. So the host takes nothing from the router advertisements of the lab.
+- With `br_netfilter`, the rule of [The Compose network](#the-compose-network) accepts the frames inside the bridge, as for each bridge of the lab.
+
+The lab on these bridges is the same as on the libvirt networks.
+Only the VMs are missing: libvirt attaches a VM only to a network that it knows.
+
 ## After a crash
 
 `exit` removes all that the example made.
 If the example ends without its stop, some parts can stay.
 That happens for example after SIGKILL or a power loss.
 
-- The libvirt networks. The next start refuses to run and names them.
+- The plain bridges, or the libvirt networks of `--libvirt`. The next start refuses to run and names them.
 - The NAT rules of `uplinknat` in iptables. `mn -c` does not remove them. A later normal stop of the example removes them.
 - The value 1 of `net.ipv4.ip_forward`. `uplinknat` sets it. A machine with Docker has the value 1 anyway.
 - The Compose project.
@@ -589,6 +622,16 @@ sudo virsh net-destroy cnet-cgn; sudo virsh net-undefine cnet-cgn
 sudo virsh net-destroy cnet-cloud; sudo virsh net-undefine cnet-cloud
 docker compose -p internetinabox down
 sudo env PATH="$PATH" mn -c
+```
+
+After the default form, these commands remove the bridges in place of the `virsh` commands:
+
+Not tested.
+
+```
+sudo ip link del cnet-home0
+sudo ip link del cnet-cgn0
+sudo ip link del cnet-cloud0
 ```
 
 ## Limits

@@ -11,19 +11,22 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
-from ipaddress import ip_address, ip_network
+from ipaddress import ip_address, ip_interface, ip_network
 
+import pexpect
 import pytest
 import docker
 from mininet.examples.internetinabox import ( APP, CGN, CLASSE, CONSOLE,
-                                             DELAYS, PD, ROOTS, ROUTERS, SIZE,
-                                             SPEEDS, InetboxRouter, build,
-                                             compose, hop, image, segments,
-                                             stop )
+                                             DELAYS, LIBVIRT, PD, ROOTS,
+                                             ROUTERS, SIZE, SPEEDS,
+                                             InetboxRouter, build, compose,
+                                             hop, image, segments, stop )
 from mininet.node import Docker
 from mininet.nodelib import LinuxRouter
 from mininet.util import numCores, quietRun
@@ -355,6 +358,7 @@ def hostState():
 class testInternetinabox( unittest.TestCase ):
 
     net = None
+    cli = None
     maxDiff = None
 
     def setUp( self ):
@@ -388,6 +392,13 @@ class testInternetinabox( unittest.TestCase ):
         if self.net:
             stop( self.net )
             self.net = None
+        if self.cli:
+            # SIGTERM stops the lab, as exit does
+            if self.cli.isalive():
+                self.cli.kill( signal.SIGTERM )
+                self.cli.expect( pexpect.EOF, timeout=300 )
+            self.cli.close()
+            self.cli = None
         subprocess.call( [ 'docker', 'compose', '-p', 'internetinabox',
                            'down', '-t', '1' ], stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL )
@@ -1212,15 +1223,110 @@ class testInternetinabox( unittest.TestCase ):
         else:
             print( 'DNS64 not tested: this machine resolves no outside name' )
 
-    def testNoVirsh( self ):
-        "Without virsh, the example ends with exit code 1 and names virsh"
-        p = subprocess.run( [ sys.executable, '-m',
-                              'mininet.examples.internetinabox' ],
+    @pytest.mark.slow
+    def testScript( self ):
+        """The script as a user starts it, without --libvirt: plain Linux
+           bridges take the place of the libvirt networks, and after exit
+           the machine is as before"""
+        if podman():
+            self.skipTest( 'internetinabox.py needs Docker, the engine of '
+                           'this machine is Podman' )
+        # As standIns(): the image build before the snapshot
+        image( SRC )
+        before = hostState()
+        p = self.cli = pexpect.spawn(
+            sys.executable, [ os.path.join( SRC, 'internetinabox.py' ) ],
+            cwd=os.path.dirname( os.path.abspath( SRC ) ), encoding='utf-8',
+            timeout=600 )
+        bridges = [ b for _, b, _ in LIBVIRT ]
+        p.expect( 'The lab makes the plain Linux bridges %s. With --libvirt, '
+                  'it makes libvirt networks for VMs.' % ', '.join( bridges ) )
+        p.expect( 'containernet>' )
+        calls = quietRun( 'cat /proc/sys/net/bridge/bridge-nf-call-iptables'
+                          ).strip() == '1'
+        saved = quietRun( 'iptables-save' )
+        for name, ( _, br, switch ) in zip( VMS, LIBVIRT ):
+            with self.subTest( 'the bridge ' + br ):
+                # No address, no IPv6 of this machine, a port of a veth
+                # pair of addExternal() to its lab switch
+                self.assertEqual( quietRun( 'ip -o address show dev ' + br ),
+                                  '' )
+                for key, value in ( 'disable_ipv6', '1' ), ( 'accept_ra',
+                                                             '0' ):
+                    with open( '/proc/sys/net/ipv6/conf/%s/%s'
+                               % ( br, key ) ) as f:
+                        self.assertEqual( f.read().strip(), value, key )
+                self.assertTrue( [ i for i in os.listdir(
+                    '/sys/class/net/%s/brif' % br ) if i.startswith(
+                        'cnxv' ) ] )
+                if calls and '*filter' in saved:
+                    self.assertIn( '-A FORWARD -i %s -o %s -m comment '
+                                   '--comment internetinabox -j ACCEPT'
+                                   % ( br, br ), saved )
+                # A VM stand-in on the bridge gets an offer of dhcpdns
+                vm( name )
+                sh( 'ip link set %s master %s' % ( name, br ) )
+                ip, _, server = inVm( name, sys.executable, '-c', DHCP,
+                                      name + 'p' ).split()
+                sub = ip_interface( segments( 'dhcpdns' )[ switch ][ 0 ]
+                                    ).network
+                self.assertTrue( sub[ 100 ] <= ip_address( ip ) <= sub[ 199 ],
+                                 ip )
+                self.assertEqual( server, str( sub[ 2 ] ) )
+        p.sendline( 'exit' )
+        p.expect( pexpect.EOF, timeout=300 )
+        p.close()
+        self.cli = None
+        self.assertEqual( p.exitstatus, 0, p.before )
+        for br in bridges:
+            self.assertFalse( os.path.exists( '/sys/class/net/' + br ) )
+        # The stand-ins are the only rest: without them, the machine is as
+        # before
+        self.tearDown()
+        self.assertEqual( hostState(), before )
+
+    def testLibvirtNoVirsh( self ):
+        """With --libvirt and without virsh, the example ends with exit code
+           1 and names virsh"""
+        p = subprocess.run( [ sys.executable, os.path.join(
+            SRC, 'internetinabox.py' ), '--libvirt' ],
                             env=dict( os.environ, PATH='/nonexistent' ),
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             universal_newlines=True, timeout=60 )
         self.assertEqual( p.returncode, 1, p.stdout )
-        self.assertIn( 'virsh is missing', p.stdout )
+        self.assertIn( '--libvirt needs libvirt, virsh is missing', p.stdout )
+
+    def testLibvirtDeviceExists( self ):
+        """With --libvirt, a device with the name of a bridge of the lab
+           ends the example with exit code 1 before it makes anything, as
+           without --libvirt. A virsh stand-in knows no network."""
+        if podman():
+            self.skipTest( 'internetinabox.py needs Docker, the engine of '
+                           'this machine is Podman' )
+        bridge = LIBVIRT[ 0 ][ 1 ]
+        stub = tempfile.mkdtemp()
+        virsh = os.path.join( stub, 'virsh' )
+        with open( virsh, 'w' ) as f:
+            # Only "virsh -c qemu:///system version" succeeds
+            f.write( '#!/bin/sh\necho "$*" >> "$0.log"\n[ "$3" = version ]\n' )
+        os.chmod( virsh, 0o755 )
+        sh( 'ip link add %s type bridge' % bridge )
+        try:
+            p = subprocess.run( [ sys.executable, os.path.join(
+                SRC, 'internetinabox.py' ), '--libvirt' ],
+                                env=dict( os.environ, PATH=stub + ':' +
+                                          os.environ[ 'PATH' ] ),
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT,
+                                universal_newlines=True, timeout=300 )
+            with open( virsh + '.log' ) as f:
+                calls = f.read()
+        finally:
+            subprocess.call( [ 'ip', 'link', 'del', bridge ] )
+            shutil.rmtree( stub )
+        self.assertEqual( p.returncode, 1, p.stdout )
+        self.assertIn( 'the device %s exists' % bridge, p.stdout )
+        self.assertNotIn( 'net-define', calls )
 
     def testRootsPrivate( self ):
         """Only root reaches the unpacked router image, also when an
