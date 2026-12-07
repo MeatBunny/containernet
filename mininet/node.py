@@ -1184,6 +1184,8 @@ class Docker ( Host ):
             self.outToNode.pop( self.stdout.fileno(), None )
             self.shell.close()
         self.shell = self.stdin = self.stdout = None
+        # No output comes from a closed shell: a command that waited ends
+        self.waiting = False
 
     def _startExec( self, cmd ):
         """Run cmd in the container as an exec with stdin and a pty, on a

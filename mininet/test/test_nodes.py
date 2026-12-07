@@ -563,6 +563,21 @@ class testNodes( unittest.TestCase ):
             signal.alarm( 0 )
             net.stop()
 
+    def testDockerStoppedWhileWaiting( self ):
+        """cmd() on a Docker host whose container stopped while a command
+           ran gives the error line and returns '', also when nothing read
+           the end of the shell"""
+        net = Containernet( controller=None )
+        d1 = net.addDocker( 'd1', dimage=IMAGE )
+        try:
+            net.start()
+            d1.sendCmd( 'sleep 100' )
+            docker.from_env().api.stop( d1.did, timeout=0 )
+            with self.assertLogs( 'mininet', level='ERROR' ):
+                self.assertEqual( d1.cmd( 'echo hi' ), '' )
+        finally:
+            net.stop()
+
 
 class testDockerPosixShell( unittest.TestCase ):
     """Docker hosts with shell='sh': dash in the example image, and
