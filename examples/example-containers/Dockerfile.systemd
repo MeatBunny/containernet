@@ -1,0 +1,15 @@
+# A server with systemd as its main process and the web server lighttpd:
+# the rented server of examples/internetinabox.py. The example builds it
+# at its first start and starts it with dcmd='/usr/lib/systemd/systemd'.
+# Containernet does not run the CMD /bin/bash of the image again.
+FROM debian:13
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    lighttpd \
+    systemd \
+    && rm -rf /var/lib/apt/lists/*
+
+# systemd reads the kind of container from this variable
+ENV container=docker
+
+CMD ["/bin/bash"]

@@ -18,10 +18,12 @@ import unittest
 from ipaddress import ip_address, ip_network
 
 import pytest
-from mininet.examples.internetinabox import ( APP, CGN, CLASSE, DELAYS, PD,
-                                             ROOTS, ROUTERS, SPEEDS,
-                                             InetboxRouter, build, compose,
-                                             hop, image, segments, stop )
+import docker
+from mininet.examples.internetinabox import ( APP, CGN, CLASSE, CONSOLE,
+                                             DELAYS, PD, ROOTS, ROUTERS, SIZE,
+                                             SPEEDS, InetboxRouter, build,
+                                             compose, hop, image, segments,
+                                             stop )
 from mininet.node import Docker
 from mininet.nodelib import LinuxRouter
 from mininet.util import numCores, quietRun
@@ -173,6 +175,13 @@ else:
             break
         first, n = first or time.time(), n + len( d )
     print( '%.1f' % ( n * 8e-6 / ( time.time() - first ) ) )
+'''
+
+# The HTTP status of the URL argv[1], without a proxy
+GET = r'''
+import sys, urllib.request
+opener = urllib.request.build_opener( urllib.request.ProxyHandler( {} ) )
+print( opener.open( sys.argv[ 1 ], timeout=10 ).status )
 '''
 
 # The router advertisements on the interface argv[1] for argv[2] seconds,
@@ -519,6 +528,8 @@ class testInternetinabox( unittest.TestCase ):
                                            '2001:db8:9ec3:1::1' ) ),
                 ( 'ns.bigcloud.example', '203.0.113.2', '2001:db8:9ec3:1::2',
                   ( '192.168.148.2', '2001:db8:4cbd:100::2' ) ),
+                ( 'vps1.bigcloud.example', '203.0.113.10',
+                  '2001:db8:9ec3:1::10', () ),
                 ( 'core.restofworld.example', '192.0.2.1',
                   '2001:db8:3380:ff::1', ( '192.0.2.66',
                                            '2001:db8:3380:1::2' ) ) ):
@@ -634,6 +645,7 @@ class testInternetinabox( unittest.TestCase ):
         print( 'web after restart: route and address after %.0f s'
                % ( time.time() - start ) )
         self.cgnHome( home, dmz, cgn )
+        self.server()
         # TFTP from the lab to the service
         for url in ( 'tftp://%s/marker' % WEB[ 0 ],
                      'tftp://[%s]/marker' % WEB[ 1 ] ):
@@ -684,14 +696,16 @@ class testInternetinabox( unittest.TestCase ):
                           '' )
         # dockerNetMode='none': a container has no interface of a Docker
         # network, only lo and its lab links. The routers are no
-        # containers.
+        # containers. vps1 sets its own network mode bridge, with eth0.
         with self.subTest( 'only lab links in the containers' ):
             for node in net.hosts:
                 if not isinstance( node, Docker ):
                     continue
-                own = { 'lo' } | set( node.intfNames() )
+                own = { 'lo' } | set( node.intfNames() ) | (
+                    { 'eth0' } if node.name == 'vps1' else set() )
                 self.assertEqual( node.dcli.inspect_container( node.dc )[
-                    'HostConfig' ][ 'NetworkMode' ], 'none', node.name )
+                    'HostConfig' ][ 'NetworkMode' ],
+                    'bridge' if node.name == 'vps1' else 'none', node.name )
                 self.assertEqual( set( re.findall(
                     r'^\d+: ([^:@]+)', node.netCmd( 'ip -o link' ), re.M ) ),
                     own, node.name )
@@ -710,10 +724,36 @@ class testInternetinabox( unittest.TestCase ):
                 sh( '%s -I FORWARD -i %s -o %s -m comment --comment '
                     'internetinabox -j ACCEPT' % ( ipt, BRIDGES[ 0 ],
                                                    BRIDGES[ 0 ] ) )
+        # The events of vps1 while the lab stops. Docker keeps only the
+        # last 256 events, so the test reads them as they come.
+        vps = net[ 'vps1' ]
+        stream = docker.from_env().events( filters={ 'container': vps.did },
+                                           until=int( time.time() ) + 120,
+                                           decode=True )
         start = time.time()
         stop( net )
         self.net = None
         print( 'stop(): %.0f s' % ( time.time() - start ) )
+        events = []
+        for e in stream:
+            attrs = e[ 'Actor' ][ 'Attributes' ]
+            print( 'vps1:', e[ 'Action' ], attrs.get( 'signal', '' ),
+                   attrs.get( 'exitCode', '' ) )
+            events.append( e )
+            if e[ 'Action' ] == 'destroy':
+                break
+        stream.close()
+        # systemd in vps1 got its stop signal, shut down and ended with
+        # exit code 0 within stop_timeout, without a kill after it
+        with self.subTest( 'clean stop of systemd in vps1' ):
+            ends = [ e for e in events if e[ 'Action' ] in ( 'kill', 'die' ) ]
+            self.assertEqual( [ e[ 'Action' ] for e in ends ],
+                              [ 'kill', 'die' ] )
+            self.assertEqual( ends[ 1 ][ 'Actor' ][ 'Attributes' ][
+                'exitCode' ], '0' )
+            took = ( ends[ 1 ][ 'timeNano' ] - ends[ 0 ][ 'timeNano' ] ) / 1e9
+            print( 'vps1: shutdown of systemd took %.2f s' % took )
+            self.assertLess( took, vps.stop_timeout )
         with self.subTest( 'the stop removes the rules of accept()' ):
             for ipt in 'iptables', 'ip6tables':
                 self.assertNotIn( 'internetinabox',
@@ -860,6 +900,9 @@ class testInternetinabox( unittest.TestCase ):
                   if isinstance( h, Docker ) } )
             self.assertFalse( set( ROUTERS ) & { h.name for h in net.hosts
                                                  if isinstance( h, Docker ) } )
+            self.assertEqual( { h.name for h in net.hosts
+                                if isinstance( h, Docker ) },
+                              { 'dhcpdns', 'notools', 'vps1' } )
         with self.subTest( 'host name of each router' ):
             for name in ROUTERS:
                 self.assertEqual( net[ name ].cmd( 'hostname' ).strip(), name )
@@ -900,6 +943,83 @@ class testInternetinabox( unittest.TestCase ):
             self.assertEqual( sum( c == 'zebra' for _, c in procs ),
                               len( frr ) )
             self.assertTrue( mounts )
+
+    def server( self ):
+        """The rented server vps1: systemd with its web server, the names,
+           the size, the port on the loopback of this machine, and the
+           routes into the lab"""
+        net = self.net
+        vps = net[ 'vps1' ]
+        v4, v6 = ( a.split( '/' )[ 0 ]
+                   for a in segments( 'vps1' )[ 's4' ][ :2 ] )
+        with self.subTest( 'systemd in vps1' ):
+            # The wait ends when systemd has started all its units
+            out = vps.pexec( 'systemctl is-system-running --wait',
+                             timeout=60 )[ 0 ].strip()
+            self.assertEqual( out, 'running',
+                              vps.cmd( 'systemctl --failed --no-pager' ) )
+            self.assertEqual( vps.cmd( 'cat /proc/1/comm' ).strip(),
+                              'systemd' )
+            self.assertEqual( vps.cmd( 'systemctl is-active lighttpd'
+                                       ).strip(), 'active' )
+        # The web server answers the two homes over IPv4 and IPv6
+        with self.subTest( 'web server of vps1 from the homes' ):
+            for ns in VMS[ 0 ], VMS[ 2 ]:
+                for url in 'http://%s/' % v4, 'http://[%s]/' % v6:
+                    self.assertEqual( until( lambda: inVm(
+                        ns, sys.executable, '-c', GET, url ).strip(), 10 ),
+                                      '200' )
+        # The size: memory.max and cpu.max of the cgroup of the
+        # container, at the start and after a change at run time
+        with self.subTest( 'size of vps1' ):
+            def size():
+                return vps.cmd( 'cat /sys/fs/cgroup/memory.max '
+                                '/sys/fs/cgroup/cpu.max' ).split()
+
+            self.assertEqual( size(), [ str( SIZE[ k ] ) for k in (
+                'mem_limit', 'cpu_quota', 'cpu_period' ) ] )
+            vps.updateMemoryLimit( mem_limit=2 * SIZE[ 'mem_limit' ] )
+            vps.updateCpuLimit( cpu_quota=2 * SIZE[ 'cpu_quota' ] )
+            self.assertEqual( size(), [ str( 2 * SIZE[ 'mem_limit' ] ),
+                                        str( 2 * SIZE[ 'cpu_quota' ] ),
+                                        str( SIZE[ 'cpu_period' ] ) ] )
+        # The web server is on the loopback of this machine, on no other
+        # address
+        with self.subTest( 'port of vps1 on the loopback' ):
+            self.assertEqual( vps.dcli.port( vps.dc, 80 ),
+                              [ { 'HostIp': CONSOLE[ 0 ],
+                                  'HostPort': str( CONSOLE[ 1 ] ) } ] )
+            self.assertEqual( subprocess.check_output(
+                [ sys.executable, '-c', GET, 'http://%s:%d/' % CONSOLE ],
+                universal_newlines=True ).strip(), '200' )
+        # The default routes lead into the lab. No packet to a lab
+        # address or to an outside address leaves by the interface eth0
+        # of Docker: counter rules in vps1 count them by interface.
+        with self.subTest( 'vps1 sends nothing of the lab to Docker' ):
+            for v, gw in ( 4, v4 ), ( 6, v6 ):
+                self.assertRegex( vps.netCmd( 'ip -%d route show default'
+                                              % v ),
+                                  r'^default via %s dev vps1-eth0 ' %
+                                  re.escape( hop( 'vps1', 'servergw', v ) ) )
+            outside = ( re.findall( r'default via (\S+)', quietRun(
+                'ip route show default' ) ) or [ '192.88.99.1' ] )[ 0 ]
+            lab = ROUTERS[ 't1apeer' ][ 1 ]
+            for addr in lab, outside:
+                for dev in 'eth0', 'vps1-eth0':
+                    vps.netCmd( 'iptables -t mangle -A POSTROUTING -o %s -d %s'
+                                % ( dev, addr ) )
+                vps.netCmd( 'ping -c 1 -W 2 ' + addr )
+            out = vps.netCmd( 'iptables -t mangle -v -x -n -L POSTROUTING' )
+            for addr in lab, outside:
+                self.assertTrue( re.search(
+                    r'(?m)^\s*[1-9]\d*\s+\d+\s.*vps1-eth0\s.*%s'
+                    % re.escape( addr ), out ), out )
+                self.assertFalse( re.search(
+                    r'(?m)^\s*[1-9]\d*\s+\d+\s.*eth0\s.*%s'
+                    % re.escape( addr ), re.sub( r'(?m)^.*vps1-eth0.*$', '',
+                                                 out ) ), out )
+            self.assertNotIn( 'inet6', vps.netCmd(
+                'ip -6 address show dev eth0 scope global' ) )
 
     def cgnHome( self, home, dmz, cgn ):
         """The home behind the CG-NAT, with the IPv4 and IPv6 addresses of
@@ -1057,9 +1177,11 @@ class testInternetinabox( unittest.TestCase ):
                 'web', 'ping -c 1 -W 5 ' + target ), 10 ) )
             for ns in VMS:
                 self.assertTrue( until( lambda: ping( ns, target ), 10 ) )
-        # tayga writes the request and the reply of each of the 4 pings
+            self.assertTrue( until( lambda: ' 0% packet loss' in net[
+                'vps1' ].netCmd( 'ping -c 1 -W 5 ' + target ), 10 ) )
+        # tayga writes the request and the reply of each of the 5 pings
         print( 'nat64 packets received: %d' % ( nat64rx() - rx ) )
-        self.assertGreaterEqual( nat64rx() - rx, 8 )
+        self.assertGreaterEqual( nat64rx() - rx, 10 )
         for name in ROUTERS:
             self.assertNotIn( 'unreachable', net[ name ].netCmd(
                 'ip -6 route get %s' % nat64( gw ) ) )

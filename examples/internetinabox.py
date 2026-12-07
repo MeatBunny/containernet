@@ -32,12 +32,19 @@ The lab has four kinds of node:
   that nothing is installed on this machine. A router costs about 37 MB
   of memory this way, about the same as in a Docker host, and starts
   about twice as fast.
-- Docker hosts: dhcpdns, the DHCP and DNS server, and notools.
+- Docker hosts: dhcpdns, the DHCP and DNS server, notools, and the
+  rented server vps1.
 - The Compose project, and the VMs on the libvirt networks.
+
+A rented server of the hosting provider, vps1, runs systemd as its
+main process, with a size that can change at run time and its web
+server on port 18080 of the loopback of this machine. The long lines
+have a delay, the lines of the homes a speed limit.
 
 The example needs libvirt (virsh) and Docker Compose. It builds the
 router image containernet_example:frr3, with FRR from the release line
-frr-10.7 of the Debian repository of the FRR project, at its first start.
+frr-10.7 of the Debian repository of the FRR project, and the image of
+the server containernet_example:systemd at its first start.
 
     sudo env PATH="$PATH" python3 examples/internetinabox.py
     containernet> t1aedge vtysh -c 'show bgp ipv4 unicast 203.0.113.0/24'
@@ -72,6 +79,7 @@ from mininet.util import ensureRoot, errRun, quietRun
 HERE = os.path.dirname( os.path.abspath( __file__ ) )
 FRR = 'containernet_example:frr3'
 DEBIAN = 'containernet_example:debian13'
+SYSTEMD = 'containernet_example:systemd'
 # The unpacked router image, one directory for each image ID
 ROOTS = '/var/cache/internetinabox'
 
@@ -211,6 +219,7 @@ LINKS = (
     ( 'dhcpdns', 's6', '192.168.217.2/24', '2001:db8:4cbd:100::2/64' ),
     ( 'cpulimited', 's2', '198.18.66.10/24', '2001:db8:4cbd:2::10/64' ),
     ( 'notools', 's3', '198.18.82.10/24', '2001:db8:e102:10::10/64' ),
+    ( 'vps1', 's4', '203.0.113.10/24', '2001:db8:9ec3:1::10/64' ),
 )
 
 # The long lines and their one-way delay, the same in each direction. The
@@ -229,6 +238,14 @@ DELAYS = {
 # the home and up from it, as a VDSL line
 SPEEDS = { ( 'accedge', 'homegw' ): ( 100, 40 ),
            ( 'accedge2', 'cgnhomegw' ): ( 100, 40 ) }
+
+# The rented server vps1 of the hosting provider: its size at the start,
+# 1 CPU and 512 MB, as a small cloud instance. And the address and port
+# of this machine for its web server, as the console of a rented server:
+# only the loopback, no other address of the machine.
+SIZE = { 'cpu_quota': 100000, 'cpu_period': 100000,
+         'mem_limit': 512 * 1024 ** 2 }
+CONSOLE = ( '127.0.0.1', 18080 )
 
 # The prefix that accedge2 delegates to cgnhomegw by DHCPv6
 PD = '2001:db8:4cbd:100::/56'
@@ -250,6 +267,8 @@ ROUTES = (
     ( 'cpulimited', '::/0', 'accedge' ),
     ( 'notools', '0.0.0.0/0', 't1apeer' ),
     ( 'notools', '::/0', 't1apeer' ),
+    ( 'vps1', '0.0.0.0/0', 'servergw' ),
+    ( 'vps1', '::/0', 'servergw' ),
 )
 
 # The carrier-grade NAT in acccgn: the shared address space of RFC 6598,
@@ -316,6 +335,7 @@ NAMES = {
     'servergw': 'gw-servers.bigcloud.example',
     'appgw': 'gw-apps.bigcloud.example',
     'dhcpdns': 'ns.bigcloud.example',
+    'vps1': 'vps1.bigcloud.example',
     'webhost': 'host-%s.bigcloud.example',
     'web': 'www.smallshop.example',
     # AS 64500, all other networks, with the exit
@@ -572,17 +592,20 @@ def resolvers():
 
 
 def image( src=HERE ):
-    """Build the router image from Dockerfile.frr if it is missing, and
-       unpack it to ROOTS if this image ID is not there. An unpack removes
-       the older ones.
-       returns: the directory of the unpacked image"""
-    if subprocess.call( [ 'docker', 'image', 'inspect', FRR ],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL ):
-        info( '*** Building %s, this can take some minutes\n' % FRR )
-        subprocess.check_call( [ 'docker', 'build', '-t', FRR, '-f',
-                                 'Dockerfile.frr', '.' ],
-                               cwd=os.path.join( src, 'example-containers' ) )
+    """Build the router image from Dockerfile.frr and the image of the
+       rented server from Dockerfile.systemd if they are missing, and
+       unpack the router image to ROOTS if this image ID is not there. An
+       unpack removes the older ones.
+       returns: the directory of the unpacked router image"""
+    for tag, dockerfile in ( ( FRR, 'Dockerfile.frr' ),
+                             ( SYSTEMD, 'Dockerfile.systemd' ) ):
+        if subprocess.call( [ 'docker', 'image', 'inspect', tag ],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL ):
+            info( '*** Building %s, this can take some minutes\n' % tag )
+            subprocess.check_call( [ 'docker', 'build', '-t', tag, '-f',
+                                     dockerfile, '.' ], cwd=os.path.join(
+                                         src, 'example-containers' ) )
     iid = subprocess.check_output( [ 'docker', 'image', 'inspect', '-f',
                                      '{{.Id}}', FRR ],
                                    universal_newlines=True )
@@ -681,6 +704,21 @@ def addNodes( net, bridges, root ):
             net.addHost( name, cls=InetboxRouter, root=root, ip=None )
     net.addDocker( 'dhcpdns', dimage=DEBIAN, ip=None )
     net.addDocker( 'notools', dimage='debian:13', ip=None )
+    # A rented server: systemd as its main process, with the web server
+    # lighttpd. systemd needs its own cgroup namespace and a writable
+    # cgroup tree: Docker mounts it read-only. Without SYS_ADMIN, systemd
+    # mounts no tmpfs itself. At the stop of the lab, systemd gets its
+    # stop signal and shuts down within stop_timeout. The size comes
+    # from SIZE. The default Docker network bridge carries only the port
+    # of CONSOLE: configure() puts the default routes into the lab, the
+    # DNS server is dhcpdns.
+    ns = segments( 'dhcpdns' )[ 's4' ][ 0 ].split( '/' )[ 0 ]
+    net.addDocker( 'vps1', dimage=SYSTEMD, ip=None,
+                   dcmd='/usr/lib/systemd/systemd', network_mode='bridge',
+                   ports=[ 80 ], port_bindings={ 80: CONSOLE }, dns=[ ns ],
+                   tmpfs=[ '/run', '/run/lock', '/tmp' ], cgroupns='private',
+                   security_opt=[ 'writable-cgroups=true' ],
+                   stop_signal='SIGRTMIN+3', stop_timeout=10, **SIZE )
     net.addHost( 'cpulimited', cls=CPULimitedHost, cpu=0.25, ip=None )
     exitNet = [ v4 for a, _, v4, _ in LINKS if a == 'uplinknat' ][ 0 ]
     net.addHost( 'uplinknat', cls=NAT, inNamespace=False, ip=None,
@@ -822,7 +860,8 @@ def configure( net ):
     for name, prefix, peer in ROUTES:
         if name not in frr:
             v = ip_network( prefix ).version
-            net[ name ].netCmd( 'ip -%d route add %s via %s'
+            # replace: vps1 has a default route of Docker
+            net[ name ].netCmd( 'ip -%d route replace %s via %s'
                                 % ( v, prefix, hop( name, peer, v ) ) )
     # homegw is the default router of its home network for IPv6
     home = net[ 'homegw' ]

@@ -30,6 +30,7 @@ These features of Containernet are part of the lab:
 - `Containernet( dockerNetMode='none' )` keeps each container off the Docker networks: its lab links are its only network.
 - `TCLink` gives the long lines a delay and the access lines of the homes a speed limit. See [Delay and speed](#delay-and-speed).
 - The `NAT` node `uplinknat` is the second of two NAT steps.
+- The rented server `vps1` runs systemd as its main process, with the options `cgroupns`, `security_opt`, `stop_signal` and `stop_timeout` of `addDocker()`. It has a memory and a CPU limit that change at run time, and its web server has a port on the loopback of the machine with `ports` and `port_bindings`. See [The rented server](#the-rented-server).
 - The router `internet` runs the NAT64 translator tayga with the tun device of the host.
 - The container `dhcpdns` serves DHCP, router advertisements and DNS, as the DHCP server of `examples/vmnet.py` does.
 - `dhcpdns` starts its service dnsmasq with `cmdDetached()`, outside its control shell, and logs to `/var/log/dnsmasq.log`. `pexec()` with a `timeout` waits at most 10 seconds for the start of dnsmasq.
@@ -48,10 +49,10 @@ The lab needs a machine of at least this size:
 
 | Resource | Minimum | Measured |
 |---|---|---|
-| Memory | 4 GB free | While the lab ran with its routing up, the machine used about 1.4 GB more than before. |
+| Memory | 4 GB free | While the lab ran with its routing up, the machine used about 1.37 GB more than before. |
 | CPU | 2 cores | While the routing came up, the routers used up to 1.2 cores. At rest, they used less than 0.2 cores. |
-| Disk | 1 GB free | The router image `containernet_example:frr3` uses 362 MB with the containerd image store of Docker 29, or about 248 MB with the older image store. Its unpacked copy uses 256 MB. |
-| Time | 3 minutes for the first start | The build of the router image took about 26 seconds, the unpack of the image about 5 seconds. The start of the lab took 27 to 28 seconds. All 122 BGP sessions (61 router pairs, each with an IPv4 and an IPv6 session) and 47 IS-IS adjacencies were up 34 to 36 seconds later. The stop took about 5 seconds. |
+| Disk | 2 GB free | The router image `containernet_example:frr3` uses 362 MB with the containerd image store of Docker 29, or about 248 MB with the older image store. Its unpacked copy uses 256 MB. The image `containernet_example:systemd` of `vps1` uses 212 MB. |
+| Time | 3 minutes for the first start | The build of the router image took about 26 seconds, the unpack of the image about 5 seconds. The start of the lab took 27 to 28 seconds. All 122 BGP sessions (61 router pairs, each with an IPv4 and an IPv6 session) and 47 IS-IS adjacencies were up 31 to 33 seconds later. The stop took about 5 seconds. |
 
 The measurements come from tests on machines with 4 cores and 8 or 16 GB of memory.
 The CPU values come from a test with the routers in Docker hosts.
@@ -71,7 +72,7 @@ The example does these steps:
 
 1. It defines and starts the libvirt networks `cnet-home`, `cnet-cgn` and `cnet-dmz`.
 2. It starts the Compose project of `examples/compose_network/` with the override file `internetinabox.yaml`.
-3. It builds the image `containernet_example:frr3` from `examples/example-containers/Dockerfile.frr`, if the image is missing. It unpacks the image to `/var/cache/internetinabox/<image ID>`, if that directory is missing.
+3. It builds the images `containernet_example:frr3` from `examples/example-containers/Dockerfile.frr` and `containernet_example:systemd` from `Dockerfile.systemd` in the same directory, if they are missing. It unpacks the router image to `/var/cache/internetinabox/<image ID>`, if that directory is missing.
 4. It starts the lab and the CLI.
 
 `exit` in the CLI stops the lab, the Compose project and the three libvirt networks.
@@ -119,7 +120,7 @@ The lab has four kinds of node:
 |---|---|---|
 | `LinuxRouter` of the library | `homegw` | A simple home gateway: static routes, NAT, router advertisements, no program of an image |
 | `InetboxRouter` of the example | the 35 other routers | FRR, and in some routers tayga, unbound, Kea or dhcpcd, from the router image without a container |
-| Docker hosts | `dhcpdns`, `notools` | The DHCP and DNS server, and a host on an image without tools |
+| Docker hosts | `dhcpdns`, `notools`, `vps1` | The DHCP and DNS server, a host on an image without tools, and a rented server with systemd |
 | Compose project and VMs | `web`, `worker`, the VMs on the libvirt networks | Services and machines that join the lab from outside |
 
 Each router is a plain Mininet host with `privatePids=True`: it has its own network, mount, PID, UTS and IPC namespaces.
@@ -142,7 +143,7 @@ A small Python program of the example sends its router advertisements on `cnet-h
 
 A router is not a container, so `docker exec` does not reach it.
 Run a command in a router in the CLI, for example `t1aedge vtysh -c 'show bgp summary'`.
-`docker exec` works only for `dhcpdns`, `notools` and the Compose services.
+`docker exec` works only for `dhcpdns`, `notools`, `vps1` and the Compose services.
 
 The copy of the image uses about 256 MB on the disk.
 These commands remove it and the image:
@@ -279,6 +280,55 @@ Such a cloud numbers its own routers from the old class E range 240.0.0.0/4, whi
 - A trace from a home to `cnet-dmz` shows `hostborder` with its address on the link to `t1bedge`, then `hostcore1` or `hostcore2`, then `servergw`, both with addresses of 240.0.1.0/24. A router sends its ICMP errors from the address of its link toward the sender. The reverse lookup of these addresses gives the names of the routers.
 - The routers of the provider are set up as all other routers: Containernet gives them their addresses, and their `frr.conf` has no special command. FRR 10.4 and later take an address of 240.0.0.0/4 as any other address. FRR before 10.4 needs the command `allow-reserved-ranges` for it, so the lab does not run on an older FRR.
 
+## The rented server
+
+`vps1` is a server that a customer rents from the hosting provider, as a small cloud instance.
+It is on `cnet-dmz` with 203.0.113.10 and 2001:db8:9ec3:1::10, and its name is `vps1.bigcloud.example`.
+The example builds its image `containernet_example:systemd` from `examples/example-containers/Dockerfile.systemd` at its first start.
+
+systemd is the main process (PID 1) of the container, as on a real server.
+It starts the web server lighttpd as a service.
+`addDocker()` gives the container these options:
+
+- `dcmd='/usr/lib/systemd/systemd'`: systemd as the main process.
+- `cgroupns='private'`: systemd gets its own cgroup tree, with the cgroup of the container as its root.
+- `security_opt=['writable-cgroups=true']`: Docker mounts the cgroup tree of a container read-only, and systemd then stops at its start with "Failed to create /init.scope control group: Read-only file system". The option makes the tree writable. With the private cgroup namespace, systemd can only change the cgroups below its own. Each supported system needs the option. It needs Docker 28.0 or later. The container needs no `SYS_ADMIN`, no `privileged` and no change of AppArmor.
+- `tmpfs` for `/run`, `/run/lock` and `/tmp`: without `SYS_ADMIN`, systemd mounts no file system itself.
+- `stop_signal='SIGRTMIN+3'` and `stop_timeout=10`: at the stop of the lab, systemd gets the signal that shuts it down, stops its services and ends with exit code 0. In the test, this took 0.4 to 0.5 seconds. Without `stop_timeout`, the stop of the lab kills the container at once.
+
+The size of the server comes from the table `SIZE` of the script: 1 CPU (`cpu_quota=100000`, `cpu_period=100000`) and 512 MB of memory (`mem_limit`).
+As with a cloud instance, the size can change while the server runs:
+
+Not tested.
+
+```
+containernet> py vps1.updateCpuLimit( cpu_quota=200000 )
+containernet> py vps1.updateMemoryLimit( mem_limit=1024 * 1024 ** 2 )
+containernet> vps1 cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max
+```
+
+The server then has 2 CPUs and 1 GB.
+
+A rented server has a console outside its own network.
+Here, the web server of `vps1` is also on port 18080 of the loopback address 127.0.0.1 of the machine, on no other address (`ports=[80]`, `port_bindings={80: ('127.0.0.1', 18080)}`).
+In another terminal of the machine:
+
+Not tested.
+
+```
+curl -I http://127.0.0.1:18080/
+```
+
+A published port needs an interface on a Docker network.
+So `vps1` has the network mode `bridge`, which takes priority over `dockerNetMode='none'` of the lab, and an interface `eth0` on the default Docker network.
+It carries only the port:
+
+- The default routes of `vps1` lead into the lab, to `servergw`. The example replaces the default route of Docker.
+- `vps1` forwards no packet between its two interfaces, and `eth0` has no IPv6 address.
+- Its DNS server is `dhcpdns` at 203.0.113.2.
+
+So each packet of `vps1` to the lab or to the outside goes through the lab and its exit.
+
 ## The home behind the CG-NAT
 
 `cnet-cgn` is a home network as many access providers run it today.
@@ -409,6 +459,7 @@ The names follow these rules:
 - The reverse lookup of each address of a node gives its name, for the loopback and for each link. So a trace shows the names of the routers.
 - The home gateways are customers of the access provider: `home1.cust.homeisp.example` is `homegw`, `home2.cust.homeisp.example` is `cgnhomegw`. The only IPv4 address of `cgnhomegw` toward its provider is a shared address of the CG-NAT, so its name has only its IPv6 address. The reverse lookup of each of its addresses gives its name.
 - `www.smallshop.example` is the Compose service `web`. The reverse lookup of its addresses gives the names that the hosting provider gives them: `host-198-51-100-10.bigcloud.example` and `host-2001-db8-9ec3-2-42-c6ff-fe33-640a.bigcloud.example`. These names point to the addresses too.
+- `vps1.bigcloud.example` is the rented server `vps1`.
 - `nat64.restofworld.example` is the NAT64 translator tayga in `internet`. `cpulimited` and `notools` are `demo-cpu.homeisp.example` and `demo-notools.westcarrier.example`.
 - A VM gets its DHCP host name in the domain `example`.
 
@@ -537,4 +588,5 @@ sudo env PATH="$PATH" mn -c
 - The CG-NAT of `acccgn` is a SNAT rule of iptables with paired pooling. It has no limit of ports for each customer, no port control protocol and no log of the translations. RFC 6888 asks for these.
 - The firewall of `cgnhomegw` drops a connection from the outside at once. RFC 6092 recommends to answer a TCP connection attempt with an ICMPv6 error after 6 seconds.
 - The example needs Docker. Podman 5.4 refuses the MAC address of a service network in the override file. With a later Podman, the bridge of the Compose network takes router advertisements. So with Podman, the example ends at its start with a message and changes nothing.
+- The port 18080 of `vps1` must be free on the loopback of the machine. Else the start of the example fails.
 - The routers are plain hosts. Their programs run as root of the host with all capabilities. Their namespaces separate their network, mounts, processes, host name and IPC objects, but they do not limit the rights of these programs as a container does.
