@@ -23,8 +23,8 @@ import pexpect
 import pytest
 import docker
 from mininet.examples.internetinabox import ( APP, CGN, CLASSE, CONSOLE,
-                                             DELAYS, LIBVIRT, PD, ROOTS,
-                                             ROUTERS, SIZE, SPEEDS,
+                                             DELAYS, LIBVIRT, NAMES, PCS, PD,
+                                             ROOTS, ROUTERS, SIZE, SPEEDS,
                                              InetboxRouter, build, compose,
                                              hop, image, segments, stop )
 from mininet.node import Docker
@@ -265,10 +265,30 @@ def dns( name, qtype, ns=VMS[ 0 ], server='192.168.148.2' ):
 
 def service( name, cmd ):
     "Run cmd in the Compose service name, return its output"
-    return subprocess.run( [ 'docker', 'exec', 'internetinabox-%s-1' % name,
-                             'sh', '-c', cmd ], stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT,
+    return inContainer( 'internetinabox-%s-1' % name, cmd )
+
+
+def inContainer( name, cmd ):
+    "Run cmd in the container name, return its output"
+    return subprocess.run( [ 'docker', 'exec', name, 'sh', '-c', cmd ],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            universal_newlines=True ).stdout
+
+
+def inNetns( name, *cmd ):
+    """Run the command cmd of this machine in the network namespace of the
+       container name, return its output"""
+    pid = quietRun( 'docker inspect -f {{.State.Pid}} ' + name ).strip()
+    return subprocess.run( [ 'nsenter', '-t', pid, '-n' ] + list( cmd ),
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           universal_newlines=True, timeout=60 ).stdout
+
+
+def pcPing( name, addr ):
+    "The TTL of the reply to one ping from the home PC name, or None"
+    m = re.search( r'ttl=(\d+)', inNetns( 'mn.' + name, 'ping', '-n', '-c',
+                                          '1', '-W', '2', addr ) )
+    return int( m.group( 1 ) ) if m else None
 
 
 def addrs6( out, prefix ):
@@ -507,6 +527,20 @@ class testInternetinabox( unittest.TestCase ):
         self.assertEqual( len( { a for a, _, _ in ROUTERS.values() if a } ),
                           5 )
         self.routers()
+        # The home PCs hang on the bridges of their home networks, next to
+        # the stand-ins there: each reaches its stand-in without a router
+        with self.subTest( 'the home PCs next to the stand-ins' ):
+            for name, br, ns, addrs in (
+                    ( 'homepc', BRIDGES[ 0 ], VMS[ 0 ], home ),
+                    ( 'cgnhomepc', BRIDGES[ 2 ], VMS[ 2 ], cgn ) ):
+                v4, v6 = PCS[ name ][ 2: ]
+                self.assertIn( name + '-br',
+                               os.listdir( '/sys/class/net/%s/brif' % br ) )
+                for addr in v4, v6:
+                    self.assertEqual( until( lambda: ping( ns, addr ), 30 ),
+                                      64, addr )
+                for addr in addrs:
+                    self.assertEqual( pcPing( name, addr ), 64, addr )
         # dnsmasq runs outside the control shell of dhcpdns and logs to a
         # file, with its offers to the stand-ins on its three networks
         with self.subTest( 'dnsmasq started by cmdDetached()' ):
@@ -539,6 +573,10 @@ class testInternetinabox( unittest.TestCase ):
                                            '2001:db8:9ec3:1::1' ) ),
                 ( 'ns.bigcloud.example', '203.0.113.2', '2001:db8:9ec3:1::2',
                   ( '192.168.148.2', '2001:db8:4cbd:100::2' ) ),
+                ( 'pc.home1.cust.homeisp.example', PCS[ 'homepc' ][ 2 ],
+                  PCS[ 'homepc' ][ 3 ], () ),
+                ( 'pc.home2.cust.homeisp.example', PCS[ 'cgnhomepc' ][ 2 ],
+                  PCS[ 'cgnhomepc' ][ 3 ], () ),
                 ( 'vps1.bigcloud.example', '203.0.113.10',
                   '2001:db8:9ec3:1::10', () ),
                 ( 'core.restofworld.example', '192.0.2.1',
@@ -931,7 +969,8 @@ class testInternetinabox( unittest.TestCase ):
                                                  if isinstance( h, Docker ) } )
             self.assertEqual( { h.name for h in net.hosts
                                 if isinstance( h, Docker ) },
-                              { 'dhcpdns', 'notools', 'vps1' } )
+                              { 'dhcpdns', 'notools', 'vps1', 'homepc',
+                                'cgnhomepc' } )
         with self.subTest( 'host name of each router' ):
             for name in ROUTERS:
                 self.assertEqual( net[ name ].cmd( 'hostname' ).strip(), name )
@@ -1273,6 +1312,7 @@ class testInternetinabox( unittest.TestCase ):
                 self.assertTrue( sub[ 100 ] <= ip_address( ip ) <= sub[ 199 ],
                                  ip )
                 self.assertEqual( server, str( sub[ 2 ] ) )
+        self.homePCs( p )
         p.sendline( 'exit' )
         p.expect( pexpect.EOF, timeout=300 )
         p.close()
@@ -1284,6 +1324,87 @@ class testInternetinabox( unittest.TestCase ):
         # before
         self.tearDown()
         self.assertEqual( hostState(), before )
+
+    def homePCs( self, cli ):
+        """The home PCs of the script: each on the bridge of its home
+           network, its lease, its SLAAC address, its names, and what it
+           reaches. cli: the pexpect of the script."""
+        for name, ( switch, mac, v4, v6 ) in PCS.items():
+            pc = 'mn.' + name
+            br = [ b for _, b, s in LIBVIRT if s == switch ][ 0 ]
+            sub = ip_interface( segments( 'dhcpdns' )[ switch ][ 0 ] ).network
+            with self.subTest( 'the home PC ' + name ):
+                # On the bridge of its home network, not on a lab switch
+                self.assertIn( name + '-br',
+                               os.listdir( '/sys/class/net/%s/brif' % br ) )
+                self.assertNotIn( name, quietRun( 'ovs-vsctl show' ) )
+                # IPv4 by DHCP: the lease of dnsmasq, the gateway and the
+                # DNS server of the network
+                self.assertTrue( until( lambda: ' %s %s ' % ( mac, v4 ) in
+                                        inContainer( 'mn.dhcpdns',
+                                                     'cat /tmp/leases' ), 30 ),
+                                 inContainer( pc, 'cat /var/log/dhcpcd.log' ) )
+                self.assertIn( 'inet %s/24 ' % v4, inNetns(
+                    pc, 'ip', '-4', 'address', 'show', 'dev',
+                    name + '-eth0' ) )
+                self.assertIn( 'default via %s ' % sub[ 1 ],
+                               inNetns( pc, 'ip', '-4', 'route' ) )
+                self.assertIn( 'nameserver %s' % sub[ 2 ],
+                               inContainer( pc, 'cat /etc/resolv.conf' ) )
+                # IPv6 by SLAAC from the router advertisements
+                self.assertTrue( until( lambda: 'default via fe80' in inNetns(
+                    pc, 'ip', '-6', 'route' ), 30 ) )
+                self.assertEqual( addrs6( inNetns( pc, 'ip', '-6', 'address' ),
+                                          '2001:db8::/32' ), [ v6 ] )
+                # The names of the lab DNS
+                for qtype, addr in ( 1, v4 ), ( 28, v6 ):
+                    for query, answer in ( ( NAMES[ name ], addr ), (
+                            ip_address( addr ).reverse_pointer,
+                            NAMES[ name ] ) ):
+                        self.assertEqual( inNetns(
+                            pc, sys.executable, '-c', DNS, str( sub[ 2 ] ),
+                            query, str( qtype if query == NAMES[ name ]
+                                        else 12 ) ).split(), [ answer ] )
+        # The routing is up: web over IPv4 and IPv6, by name in the CLI
+        for name, opt in ( 'homepc', '-4' ), ( 'cgnhomepc', '-6' ):
+            for addr in WEB:
+                self.assertTrue( until( lambda: pcPing( name, addr ), 120 ),
+                                 ( name, addr ) )
+            cli.sendline( '%s ping %s -c 1 -W 2 www.smallshop.example'
+                          % ( name, opt ) )
+            cli.expect( r'(\d+)% packet loss' )
+            self.assertEqual( cli.match.group( 1 ), '0' )
+            cli.expect( 'containernet>' )
+        # The web server of the rented server vps1, over IPv4 and IPv6
+        v4, v6 = ( a.split( '/' )[ 0 ]
+                   for a in segments( 'vps1' )[ 's4' ][ :2 ] )
+        for name in PCS:
+            for url in 'http://%s/' % v4, 'http://[%s]/' % v6:
+                self.assertEqual( until( lambda: inNetns(
+                    'mn.' + name, sys.executable, '-c', GET, url ).strip(),
+                                         10 ), '200', ( name, url ) )
+        # vps1 sees the first PC at the address of homegw, the PC behind
+        # the CG-NAT at an address of its pool
+        for src in '198.18.65.2', POOL:
+            inNetns( 'mn.vps1', 'iptables', '-A', 'INPUT', '-s', src, '-p',
+                     'icmp', '--icmp-type', 'echo-request' )
+        for name in PCS:
+            self.assertTrue( pcPing( name, v4 ) )
+        out = inNetns( 'mn.vps1', 'iptables', '-v', '-x', '-n', '-L', 'INPUT' )
+        for src in '198.18.65.2', POOL:
+            self.assertTrue( counted( out, src ), out )
+        # The two homes: IPv6 from each to the other, no IPv4 to the
+        # address of the other home behind its NAT. The firewall of
+        # cgnhomegw stops a TCP connection into its home, the first home
+        # answers with a reset.
+        home, cgn = PCS[ 'homepc' ], PCS[ 'cgnhomepc' ]
+        for name, other in ( 'homepc', cgn ), ( 'cgnhomepc', home ):
+            self.assertTrue( pcPing( name, other[ 3 ] ), name )
+            self.assertIsNone( pcPing( name, other[ 2 ] ), name )
+        for name, other, result in ( ( 'homepc', cgn, 'timeout' ), (
+                'cgnhomepc', home, 'Connection refused' ) ):
+            self.assertEqual( inNetns( 'mn.' + name, sys.executable, '-c',
+                                       CONNECT, other[ 3 ] ).strip(), result )
 
     def testLibvirtNoVirsh( self ):
         """With --libvirt and without virsh, the example ends with exit code

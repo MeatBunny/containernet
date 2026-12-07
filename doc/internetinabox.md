@@ -14,6 +14,7 @@ This guide shows the lab with `--libvirt` and VMs.
 The lab has 36 routers.
 34 of them form five autonomous systems, the two others are home gateways.
 It has two home networks, a server network and a Docker Compose project.
+Each home network has a home PC, a container next to the VMs there.
 One home network is behind the NAT of its home gateway.
 The other one is behind the NAT of its home gateway and the carrier-grade NAT (CG-NAT) of its provider.
 Each network has IPv4 and IPv6.
@@ -38,6 +39,7 @@ These features of Containernet are part of the lab:
 - The rented server `vps1` runs systemd as its main process, with the options `cgroupns`, `security_opt`, `stop_signal` and `stop_timeout` of `addDocker()`. It has a memory and a CPU limit that change at run time, and its web server has a port on the loopback of the machine with `ports` and `port_bindings`. See [The rented server](#the-rented-server).
 - The router `internet` runs the NAT64 translator tayga with the tun device of the host.
 - The container `dhcpdns` serves DHCP, router advertisements and DNS, as the DHCP server of `examples/vmnet.py` does.
+- The home PCs `homepc` and `cgnhomepc` are Docker hosts on the bridge of their home network, not on a lab switch. `Intf()` of the library moves one end of a veth pair into the container, and the other end joins the bridge. See [The home PCs](#the-home-pcs).
 - `dhcpdns` starts its service dnsmasq with `cmdDetached()`, outside its control shell, and logs to `/var/log/dnsmasq.log`. `pexec()` with a `timeout` waits at most 10 seconds for the start of dnsmasq.
 
 ## Preconditions
@@ -57,7 +59,7 @@ The lab needs a machine of at least this size:
 | Memory | 4 GB free | While the lab ran with its routing up, the machine used about 1.37 GB more than before. |
 | CPU | 2 cores | While the routing came up, the routers used up to 1.2 cores. At rest, they used less than 0.2 cores. |
 | Disk | 2 GB free | The router image `containernet_example:frr3` uses 362 MB with the containerd image store of Docker 29, or about 248 MB with the older image store. Its unpacked copy uses 256 MB. The image `containernet_example:systemd` of `vps1` uses 212 MB. |
-| Time | 3 minutes for the first start | The build of the router image took about 26 seconds, the unpack of the image about 5 seconds. The start of the lab took 27 to 28 seconds. All 122 BGP sessions (61 router pairs, each with an IPv4 and an IPv6 session) and 47 IS-IS adjacencies were up 31 to 33 seconds later. The stop took about 5 seconds. |
+| Time | 3 minutes for the first start | The build of the router image took about 26 seconds, the unpack of the image about 5 seconds. The start of the lab took 28 to 29 seconds. All 122 BGP sessions (61 router pairs, each with an IPv4 and an IPv6 session) and 47 IS-IS adjacencies were up 31 to 33 seconds later. The stop took about 5 seconds. |
 
 The measurements come from tests on machines with 4 cores and 8 or 16 GB of memory.
 The CPU values come from a test with the routers in Docker hosts.
@@ -135,7 +137,7 @@ The lab has four kinds of node:
 |---|---|---|
 | `LinuxRouter` of the library | `homegw` | A simple home gateway: static routes, NAT, router advertisements, no program of an image |
 | `InetboxRouter` of the example | the 35 other routers | FRR, and in some routers tayga, unbound, Kea or dhcpcd, from the router image without a container |
-| Docker hosts | `dhcpdns`, `notools`, `vps1` | The DHCP and DNS server, a host on an image without tools, and a rented server with systemd |
+| Docker hosts | `dhcpdns`, `notools`, `vps1`, `homepc`, `cgnhomepc` | The DHCP and DNS server, a host on an image without tools, a rented server with systemd, and the two home PCs |
 | Compose project and VMs | `web`, `worker`, the VMs on the libvirt networks | Services and machines that join the lab from outside |
 
 Each router is a plain Mininet host with `privatePids=True`: it has its own network, mount, PID, UTS and IPC namespaces.
@@ -158,7 +160,7 @@ A small Python program of the example sends its router advertisements on `cnet-h
 
 A router is not a container, so `docker exec` does not reach it.
 Run a command in a router in the CLI, for example `t1aedge vtysh -c 'show bgp summary'`.
-`docker exec` works only for `dhcpdns`, `notools`, `vps1` and the Compose services.
+`docker exec` works only for `dhcpdns`, `notools`, `vps1`, the home PCs and the Compose services.
 
 The copy of the image uses about 256 MB on the disk.
 These commands remove it and the image:
@@ -477,6 +479,7 @@ The names follow these rules:
 - `www.smallshop.example` is the Compose service `web`. The reverse lookup of its addresses gives the names that the hosting provider gives them: `host-198-51-100-10.bigcloud.example` and `host-2001-db8-9ec3-2-42-c6ff-fe33-640a.bigcloud.example`. These names point to the addresses too.
 - `vps1.bigcloud.example` is the rented server `vps1`.
 - `nat64.restofworld.example` is the NAT64 translator tayga in `internet`. `cpulimited` and `notools` are `demo-cpu.homeisp.example` and `demo-notools.westcarrier.example`.
+- `pc.home1.cust.homeisp.example` is the home PC `homepc`, `pc.home2.cust.homeisp.example` is `cgnhomepc`. Each name has the IPv4 address of the PC in its home and its IPv6 address.
 - A VM gets its DHCP host name in the domain `example`.
 
 `dhcpdns` answers the names of `example` and the reverse lookups of the ranges of the lab itself, also for an address without a name.
@@ -563,6 +566,53 @@ In between, a VM on `cnet-home` reaches nothing of the lab, not even its gateway
 After the second command, it reaches the lab again with its old address.
 The test does the same with the stand-in of `cnet-home`.
 
+## The home PCs
+
+Each home network has a home PC: a Docker host on the router image `containernet_example:frr3`, which has the DHCP client dhcpcd.
+
+| PC | Network | IPv4 | IPv6 | Name |
+|---|---|---|---|---|
+| `homepc` | `cnet-home` | 192.168.148.10 | 2001:db8:4cbd:1:42:c0ff:fea8:940a | `pc.home1.cust.homeisp.example` |
+| `cgnhomepc` | `cnet-cgn` | 192.168.217.10 | 2001:db8:4cbd:100:42:c0ff:fea8:d90a | `pc.home2.cust.homeisp.example` |
+
+A PC hangs on the bridge of its home network, as a VM there does.
+The example makes a veth pair for it.
+`Intf()` of the library moves one end into the container: `homepc-eth0`.
+The other end, `homepc-br`, stays on the machine and joins the bridge `cnet-home0`.
+So the frames of the PC go to the bridge, from there to the lab switch, and then to the home gateway, as the frames of a VM do.
+A VM on the same network reaches the PC directly, without a router.
+With `--libvirt`, the bridge is the bridge of the libvirt network.
+
+A PC gets its addresses as a VM does:
+
+- dhcpcd asks for an IPv4 address by DHCP. dnsmasq in `dhcpdns` gives the PC a fixed address for its fixed MAC address, with the gateway and the DNS server of the network.
+- The kernel of the PC makes its IPv6 address by SLAAC from the router advertisements of the home gateway. The fixed MAC address gives a fixed address.
+
+The PC behind the CG-NAT shows the NAT steps.
+A server of the lab sees the first PC at the address of `homegw` toward its provider, 198.18.65.2.
+It sees `cgnhomepc` at an address of the pool of the CG-NAT, 192.52.193.0/24.
+Over IPv6, each PC reaches the other one at its own address.
+Over IPv4, no PC reaches the other home: each home is behind its NAT.
+The firewall of `cgnhomegw` stops a TCP connection from `homepc` into its home.
+
+In the CLI, with a VM on `cnet-home` next to `homepc` and a VM on `cnet-cloud`:
+
+Not tested.
+
+```
+containernet> homepc ping -c 2 www.smallshop.example
+containernet> cgnhomepc ping -6 -c 2 vps1.bigcloud.example
+containernet> homepc ping -c 2 <address of the VM on cnet-home>
+containernet> homepc ping -c 2 <address of the VM on cnet-cloud>
+containernet> homepc cat /var/log/dhcpcd.log
+containernet> dhcpdns cat /tmp/leases
+```
+
+The first ping crosses the lab to the Compose service `web`, the second one goes to the rented server over IPv6.
+The third ping stays on the bridge of the home: its reply has the TTL 64.
+The fourth one crosses 16 routers.
+The PC takes the DNS server of the lab from DHCP, so names work in it.
+
 ## Attach a VM
 
 With `--libvirt`, a VM attaches to a libvirt network of the lab while the lab runs.
@@ -594,6 +644,9 @@ It makes them as libvirt makes the bridge of a network without an address:
 
 The lab on these bridges is the same as on the libvirt networks.
 Only the VMs are missing: libvirt attaches a VM only to a network that it knows.
+
+The home PCs hang on these bridges.
+So all that [The home PCs](#the-home-pcs) shows works the same from them: their addresses, their names, the web service, the rented server, the other home and the NAT steps.
 
 ## After a crash
 

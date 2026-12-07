@@ -35,9 +35,15 @@ The lab has four kinds of node:
   that nothing is installed on this machine. A router costs about 37 MB
   of memory this way, about the same as in a Docker host, and starts
   about twice as fast.
-- Docker hosts: dhcpdns, the DHCP and DNS server, notools, and the
-  rented server vps1.
+- Docker hosts: dhcpdns, the DHCP and DNS server, notools, the rented
+  server vps1, and the home PCs homepc and cgnhomepc.
 - The Compose project, and the VMs on the libvirt networks of --libvirt.
+
+Each home has a PC, a Docker host on the router image, which has the
+DHCP client dhcpcd. A PC hangs on the bridge of its home network as a
+VM there: the other end of its link joins the bridge, not the lab
+switch. It gets its IPv4 address by DHCP and its IPv6 address from the
+router advertisements, as a VM does.
 
 A rented server of the hosting provider, vps1, runs systemd as its
 main process, with a size that can change at run time and its web
@@ -74,7 +80,7 @@ from ipaddress import ip_address, ip_interface, ip_network
 
 import docker
 from mininet.cli import CLI
-from mininet.link import TCLink
+from mininet.link import Intf, TCLink
 from mininet.log import info, setLogLevel
 from mininet.net import Containernet
 from mininet.node import CPULimitedHost, Node, OVSBridge
@@ -252,6 +258,14 @@ SIZE = { 'cpu_quota': 100000, 'cpu_period': 100000,
          'mem_limit': 512 * 1024 ** 2 }
 CONSOLE = ( '127.0.0.1', 18080 )
 
+# The home PCs: the lab switch of their home network, their MAC address,
+# the IPv4 address that dnsmasq reserves for them, and the IPv6 address
+# that SLAAC makes from the MAC address
+PCS = { 'homepc': ( 's1', '02:42:c0:a8:94:0a', '192.168.148.10',
+                    '2001:db8:4cbd:1:42:c0ff:fea8:940a' ),
+        'cgnhomepc': ( 's6', '02:42:c0:a8:d9:0a', '192.168.217.10',
+                       '2001:db8:4cbd:100:42:c0ff:fea8:d90a' ) }
+
 # The prefix that accedge2 delegates to cgnhomegw by DHCPv6
 PD = '2001:db8:4cbd:100::/56'
 
@@ -303,6 +317,8 @@ NAMES = {
     # AS 64496, the access provider, with its customers
     'homegw': 'home1.cust.homeisp.example',
     'cgnhomegw': 'home2.cust.homeisp.example',
+    'homepc': 'pc.home1.cust.homeisp.example',
+    'cgnhomepc': 'pc.home2.cust.homeisp.example',
     'accedge': 'edge1.homeisp.example',
     'accedge2': 'edge2.homeisp.example',
     'acccgn': 'cgnat.homeisp.example',
@@ -725,6 +741,15 @@ def addNodes( net, bridges, root ):
                    security_opt=[ 'writable-cgroups=true' ],
                    stop_signal='SIGRTMIN+3', stop_timeout=10, **SIZE )
     net.addHost( 'cpulimited', cls=CPULimitedHost, cpu=0.25, ip=None )
+    # A home PC is on the bridge of its home network, as a VM: the other
+    # end of its link stays on this machine and joins the bridge
+    for name, ( switch, mac, _, _ ) in PCS.items():
+        pc = net.addDocker( name, dimage=FRR, ip=None )
+        bridge = bridges[ [ s for _, _, s in LIBVIRT ].index( switch ) ]
+        errFail( 'ip link add {0}-eth0 address {1} type veth peer name '
+                 '{0}-br'.format( name, mac ) )
+        Intf( name + '-eth0', node=pc )
+        errFail( 'ip link set %s-br master %s up' % ( name, bridge ) )
     exitNet = [ v4 for a, _, v4, _ in LINKS if a == 'uplinknat' ][ 0 ]
     net.addHost( 'uplinknat', cls=NAT, inNamespace=False, ip=None,
                  subnet=exitNet )
@@ -829,6 +854,10 @@ def stop( net ):
                     node.monitor( timeoutms=1000 )
                 node.waiting = False
         net.stop()
+        # The end of the link of a home PC on this machine. It would go
+        # with the container, but the kernel removes it later.
+        for name in PCS:
+            quietRun( 'ip link del %s-br' % name )
         unaccept()
 
 
@@ -932,6 +961,15 @@ def configure( net ):
         info( node.cmd( '/usr/lib/frr/frrinit.sh start' ) )
     delegate( net[ 'accedge2' ], net[ 'cgnhomegw' ] )
     dhcpdns( net[ 'dhcpdns' ] )
+    # dhcpcd asks for IPv4 only. The kernel of the PC takes the router
+    # advertisements, as in a VM. dhcpcd ends at its start if it cannot
+    # set promote_secondaries itself: /proc/sys of a container is
+    # read-only.
+    for name in PCS:
+        net[ name ].netCmd( 'sysctl -qw net.ipv4.conf.%s-eth0.'
+                            'promote_secondaries=1' % name )
+        info( net[ name ].cmd( 'dhcpcd -4 -b -j /var/log/dhcpcd.log '
+                               '%s-eth0' % name ) )
 
 
 def nat( node, match, target ):
@@ -996,6 +1034,8 @@ def dnsConf():
     recs = [ ( NAMES[ 'web' ], WEB, () ), ( NAMES[ 'nat64' ], tayga, tayga ) ]
     recs += [ ( NAMES[ 'webhost' ] % re.sub( '[.:]', '-', a ), [ a ], [ a ] )
               for a in WEB ]
+    recs += [ ( NAMES[ n ], [ v4, v6 ], [ v4, v6 ] )
+              for n, ( _, _, v4, v6 ) in PCS.items() ]
     nodes = { n for link in LINKS for n in link[ :2 ] }
     for name in [ n for n in NAMES if n in nodes ]:
         asn, lo4, lo6 = ROUTERS.get( name, ( None, None, None ) )
@@ -1051,6 +1091,9 @@ def dhcpdns( server ):
         # A VM can drop a DHCP reply with a partial checksum: compute the
         # checksum in software, as vmnet.py does
         server.netCmd( 'ethtool -K %s tx off' % intf )
+    # The address of each home PC
+    args += [ '--dhcp-host=%s,%s' % ( mac, v4 )
+              for _, mac, v4, _ in PCS.values() ]
     # dnsmasq is a service: it starts outside the control shell and stays
     # in the foreground, with its output in a log file. It ends with the
     # container. The lab waits at most 10 seconds for its start.

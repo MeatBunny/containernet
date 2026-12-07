@@ -50,7 +50,8 @@ and a Docker Compose project, with IPv4 and IPv6. With the option
 are plain Linux bridges, and the example needs no libvirt. The routers
 are plain hosts with their own PID, UTS and IPC namespaces, 35 of them
 run FRR from a Docker image without a container. One home network is
-behind a carrier-grade NAT. The guide is `doc/internetinabox.md`.
+behind a carrier-grade NAT. Each home network has a home PC, a container
+on the bridge of the network. The guide is `doc/internetinabox.md`.
 
 #### intfoptions.py:
 
