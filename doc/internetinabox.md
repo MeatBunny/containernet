@@ -6,7 +6,8 @@ It has two purposes:
 - It is a showcase of the new features of Containernet.
 - It is an example of a fake internet for a lab. VMs on three libvirt networks get addresses, names and routes as on the real internet.
 
-The lab has 36 FRR routers in five autonomous systems.
+The lab has 36 routers.
+34 of them form five autonomous systems, the two others are home gateways.
 It has two home networks, a server network and a Docker Compose project.
 One home network is behind the NAT of its home gateway.
 The other one is behind the NAT of its home gateway and the carrier-grade NAT (CG-NAT) of its provider.
@@ -23,10 +24,11 @@ These features of Containernet are part of the lab:
 - `net.addExternal()` attaches three libvirt bridges and a Docker network to lab switches.
 - The Docker network joins the lab after `net.start()`.
 - The Compose project runs unchanged, with the method of [compose-networks.md](compose-networks.md).
+- The routers are plain hosts with their own PID, UTS and IPC namespaces (`privatePids=True`). The 35 routers with FRR run the programs of a Docker image without a container. [The routers](#the-routers) explains it.
 - The host `cpulimited` is a `CPULimitedHost` with a cgroup v2 limit.
 - The host `notools` runs on the image `debian:13`, which has no `ip` and no `ping`.
 - The `NAT` node `uplinknat` is the second of two NAT steps.
-- The router `internet` uses the tun device of the host with the parameter `devices`. The container is not privileged.
+- The router `internet` runs the NAT64 translator tayga with the tun device of the host.
 - The container `dhcpdns` serves DHCP, router advertisements and DNS, as the DHCP server of `examples/vmnet.py` does.
 
 ## Preconditions
@@ -34,6 +36,7 @@ These features of Containernet are part of the lab:
 - Containernet, installed by the playbook as [README-beta.md](../README-beta.md#installation) says.
 - libvirt with the command `virsh`. The install of Containernet does not install libvirt. Without `virsh`, the example ends with a message.
 - Docker Compose, the command `docker compose`. Without it, the example ends with a message.
+- The command `pivot_root` for the routers. The playbook installs it with the package `util-linux-extra`. Without it, the example ends with a message.
 - Docker, not Podman. With Podman, the example ends with a message.
 - The tests ran with Docker 28.0 and 29.4. An older release can lack a key of the override file.
 - No libvirt networks with the names `cnet-home`, `cnet-cgn` and `cnet-dmz`.
@@ -42,12 +45,13 @@ The lab needs a machine of at least this size:
 
 | Resource | Minimum | Measured |
 |---|---|---|
-| Memory | 4 GB free | While the lab ran, the machine used about 2 GB more than before. The 36 router containers used 1.24 GB together: 34 MB on average, from 17 MB (`homegw`) to 43 MB (a route reflector). |
+| Memory | 4 GB free | While the lab ran with its routing up, the machine used about 1.4 GB more than before. |
 | CPU | 2 cores | While the routing came up, the routers used up to 1.2 cores. At rest, they used less than 0.2 cores. |
-| Disk | 1 GB free | The router image `containernet_example:frr3` uses 362 MB with the containerd image store of Docker 29, or about 248 MB with the older image store. |
-| Time | 3 minutes for the first start | The build of the router image took about 26 seconds. The start of the lab took 13 to 17 seconds. All 122 BGP sessions (61 router pairs, each with an IPv4 and an IPv6 session) and 47 IS-IS adjacencies were up 33 to 34 seconds later. The stop took 4 to 5 seconds. |
+| Disk | 1 GB free | The router image `containernet_example:frr3` uses 362 MB with the containerd image store of Docker 29, or about 248 MB with the older image store. Its unpacked copy uses 256 MB. |
+| Time | 3 minutes for the first start | The build of the router image took about 26 seconds, the unpack of the image about 5 seconds. The start of the lab took 27 to 28 seconds. All 122 BGP sessions (61 router pairs, each with an IPv4 and an IPv6 session) and 47 IS-IS adjacencies were up 34 to 36 seconds later. The stop took about 5 seconds. |
 
-The measurements come from tests on GitHub machines with 4 cores and 16 GB of memory.
+The measurements come from tests on machines with 4 cores and 8 or 16 GB of memory.
+The CPU values come from a test with the routers in Docker hosts.
 The minimum values have a margin of about two times.
 
 ## Start and stop
@@ -64,7 +68,7 @@ The example does these steps:
 
 1. It defines and starts the libvirt networks `cnet-home`, `cnet-cgn` and `cnet-dmz`.
 2. It starts the Compose project of `examples/compose_network/` with the override file `internetinabox.yaml`.
-3. It builds the image `containernet_example:frr3` from `examples/example-containers/Dockerfile.frr`, if the image is missing.
+3. It builds the image `containernet_example:frr3` from `examples/example-containers/Dockerfile.frr`, if the image is missing. It unpacks the image to `/var/cache/internetinabox/<image ID>`, if that directory is missing.
 4. It starts the lab and the CLI.
 
 `exit` in the CLI stops the lab, the Compose project and the three libvirt networks.
@@ -81,6 +85,7 @@ An error during the start also stops all parts.
 Older releases of the example used the images `containernet_example:frr` and `containernet_example:frr2`.
 The example does not use them any more.
 `sudo docker image rm containernet_example:frr containernet_example:frr2` removes them.
+The first start with the new image removes the unpacked copy of the old image from `/var/cache/internetinabox`.
 
 ### The router image
 
@@ -94,7 +99,7 @@ The FRR project fixes bugs in its two newest releases and security faults in the
 
 `Dockerfile.frr` names the line once, in the build argument `FRR_LINE`.
 To use another line, change `FRR_LINE` and the image tag `FRR` in `examples/internetinabox.py`.
-The example builds the image only when the tag is missing.
+The example builds the image only when the tag is missing, and unpacks it when the copy of its image ID is missing.
 The directories of https://deb.frrouting.org/frr/dists/trixie/ are the lines for Debian 13.
 
 apt takes the packages of the repository only with a signature of the key that `Dockerfile.frr` names by its fingerprint, `FRR_KEY`.
@@ -102,6 +107,49 @@ If the FRR project signs with another key, the build stops at `apt-get update`.
 `FRR_KEY` is the key that signs the file `InRelease` of the repository. `keys.gpg` of the repository holds it, but the page https://deb.frrouting.org/ does not list it: the page lists three other keys.
 So the page cannot confirm a new key either. `gpg --list-packets` on the signature of `InRelease` shows the fingerprint of the new key. Have the FRR project confirm it, then change `FRR_KEY`.
 The build also stops if `frr` does not come from the repository of the FRR project.
+
+## The routers
+
+The lab has four kinds of node:
+
+| Kind | Nodes | Use |
+|---|---|---|
+| `LinuxRouter` of the library | `homegw` | A simple home gateway: static routes, NAT, router advertisements, no program of an image |
+| `InetboxRouter` of the example | the 35 other routers | FRR, and in some routers tayga, unbound, Kea or dhcpcd, from the router image without a container |
+| Docker hosts | `dhcpdns`, `notools` | The DHCP and DNS server, and a host on an image without tools |
+| Compose project and VMs | `web`, `worker`, the VMs on the libvirt networks | Services and machines that join the lab from outside |
+
+Each router is a plain Mininet host with `privatePids=True`: it has its own network, mount, PID, UTS and IPC namespaces.
+A router sees only its own processes in `/proc`, `hostname` prints the name of the router, and the stop of the lab ends each process of each router, also the daemons of FRR.
+A router in a plain host starts about twice as fast as a router in a container and needs about the same memory.
+In a measurement on Ubuntu 26.04 with one FRR router in each node, a router in a plain host with `privatePids=True` cost about 37.2 MB of memory on the machine and started in 0.21 seconds, a router in a Docker host about 37.7 MB and 0.45 seconds.
+
+The `InetboxRouter` runs the programs of the router image `containernet_example:frr3`, so nothing is installed on the host:
+
+- The example unpacks the image once to `/var/cache/internetinabox/<image ID>`. The next start uses this copy. A new image ID, for example after a change of `Dockerfile.frr`, gives a new copy, and the unpack removes the old one.
+- The root of each router is this copy, read-only and shared by all routers, under a writable layer of its own in memory (overlayfs). So each router has its own `/etc`, `/run`, `/var/log` and `/var/lib`, and all routers share the memory of the program files.
+- Each router gets its own `/proc`, `/sys`, `/dev/shm`, and the `/dev` of the host.
+- These mounts are in the mount namespace of the router. The host does not see them, and they end with the last process of the router.
+- Each command in a router runs in this root: a command of the CLI, `cmd()`, `popen()` and `pexec()`. `netCmd()` runs a program of the host in the network namespace of the router, because the image has no `iptables` and no `sysctl`.
+
+`homegw` is a `LinuxRouter` with `privatePids=True`: it runs the programs of the host.
+It has static default routes and the NAT rule.
+A small Python program of the example sends its router advertisements on `cnet-home`: they give the VMs their IPv6 default route.
+`privatePids=True` ends this program with the stop of the lab.
+
+A router is not a container, so `docker exec` does not reach it.
+Run a command in a router in the CLI, for example `t1aedge vtysh -c 'show bgp summary'`.
+`docker exec` works only for `dhcpdns`, `notools` and the Compose services.
+
+The copy of the image uses about 256 MB on the disk.
+These commands remove it and the image:
+
+Not tested.
+
+```
+sudo rm -rf /var/cache/internetinabox
+sudo docker image rm containernet_example:frr3
+```
 
 ## The networks
 
@@ -159,6 +207,7 @@ The table `LINKS` of the script holds each address of the lab.
 
 The two home gateways `homegw` and `cgnhomegw` run no BGP.
 Each has static default routes to its provider, as a real home router does.
+`homegw` has them in the kernel, `cgnhomegw` in FRR.
 With them, the lab has 36 routers.
 
 The roles of the routers:
@@ -423,8 +472,10 @@ That happens for example after SIGKILL or a power loss.
 - The Compose project.
 - The lab containers and switches.
 
-The NAT rules of the routers, the firewall of `cgnhomegw`, Kea and dhcpcd live in the lab containers.
-They end with the containers.
+The routers end with the example, also after SIGKILL: their shells lose their terminal.
+With them end their processes, their mounts, their NAT rules, the firewall of `cgnhomegw`, Kea and dhcpcd.
+`mn -c` also ends the routers of a lab that still runs.
+The copy of the image in `/var/cache/internetinabox` stays for the next start.
 
 These commands remove them:
 
@@ -449,4 +500,4 @@ sudo env PATH="$PATH" mn -c
 - The CG-NAT of `acccgn` is a SNAT rule of iptables with paired pooling. It has no limit of ports for each customer, no port control protocol and no log of the translations. RFC 6888 asks for these.
 - The firewall of `cgnhomegw` drops a connection from the outside at once. RFC 6092 recommends to answer a TCP connection attempt with an ICMPv6 error after 6 seconds.
 - The example needs Docker. Podman 5.4 refuses the MAC address of a service network in the override file. With a later Podman, the bridge of the Compose network takes router advertisements. So with Podman, the example ends at its start with a message and changes nothing.
-- The FRR routers run with the capability `SYS_ADMIN`. zebra and mgmtd of FRR end at their start without it.
+- The routers are plain hosts. Their programs run as root of the host with all capabilities. Their namespaces separate their network, mounts, processes, host name and IPC objects, but they do not limit the rights of these programs as a container does.

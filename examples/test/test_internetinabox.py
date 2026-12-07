@@ -10,6 +10,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -17,9 +18,12 @@ import unittest
 from ipaddress import ip_address, ip_network
 
 import pytest
-from mininet.examples.internetinabox import ( APP, CGN, CLASSE, PD, ROUTERS,
-                                             build, compose, hop, image,
-                                             segments, stop )
+from mininet.examples.internetinabox import ( APP, CGN, CLASSE, PD, ROOTS,
+                                             ROUTERS, InetboxRouter, build,
+                                             compose, hop, image, segments,
+                                             stop )
+from mininet.node import Docker
+from mininet.nodelib import LinuxRouter
 from mininet.util import numCores, quietRun
 from test_vmnet import DHCP, inVm, sh, vm
 
@@ -29,6 +33,9 @@ VMS = ( 'cnsha', 'cnshb', 'cnshc' )  # the VM stand-ins on BRIDGES
 WEB = ( '198.51.100.10', '2001:db8:9ec3:2:42:c6ff:fe33:640a' )
 NAT64 = ip_network( '2001:db8:3380:64::/96' )
 POOL = '192.52.193.0/24'  # the public pool of the CG-NAT
+# The programs of the lab routers: FRR, and the services of some routers
+FRRD = { 'watchfrr', 'zebra', 'mgmtd', 'staticd', 'bgpd', 'isisd' }
+DAEMONS = FRRD | { 'tayga', 'unbound', 'kea-dhcp6', 'dhcpcd' }
 
 # DNS query of the type argv[3] (1 A, 28 AAAA, 12 PTR) for argv[2] at the
 # server argv[1]. Prints the address or name of each answer of that type,
@@ -241,6 +248,27 @@ def nat64( addr ):
     return str( NAT64[ int( ip_address( addr ) ) ] )
 
 
+def routerState():
+    """The processes of DAEMONS outside the mount namespace of this machine,
+       as ( pid, name ), and the processes that see a mount of the unpacked
+       router image"""
+    init = os.readlink( '/proc/1/ns/mnt' )
+    procs, mounts = [], []
+    for pid in filter( str.isdigit, os.listdir( '/proc' ) ):
+        try:
+            with open( '/proc/%s/comm' % pid ) as f:
+                comm = f.read().strip()
+            if comm in DAEMONS and os.readlink(
+                    '/proc/%s/ns/mnt' % pid ) != init:
+                procs.append( ( pid, comm ) )
+            with open( '/proc/%s/mountinfo' % pid ) as f:
+                if ROOTS in f.read():
+                    mounts.append( pid )
+        except OSError:
+            pass  # the process ended
+    return procs, mounts
+
+
 def hostState():
     """The settings of the host: IPv6 forwarding and accept_ra of each
        interface, net.ipv4.ip_forward, the IPv6 routes and global
@@ -416,6 +444,7 @@ class testInternetinabox( unittest.TestCase ):
         self.assertEqual( len( ROUTERS ), 36 )
         self.assertEqual( len( { a for a, _, _ in ROUTERS.values() if a } ),
                           5 )
+        self.routers()
         net[ 'dhcpdns' ].netCmd( 'iptables -A OUTPUT -d %s -p udp --dport '
                                  '53' % ROUTERS[ 'internet' ][ 1 ] )
         # DNS of the lab: a name of each organisation with its IPv4 and
@@ -617,6 +646,20 @@ class testInternetinabox( unittest.TestCase ):
             self.assertTrue( os.path.exists( '/sys/class/net/%s/bridge' % br ) )
         self.assertEqual( quietRun( 'docker compose -p internetinabox ps -q '
                                     '--status running' ).count( '\n' ), 2 )
+        with self.subTest( 'no router process and no mount after the stop' ):
+            self.assertEqual( routerState(), ( [], [] ) )
+        # A second start right after the stop
+        net = self.net = build( BRIDGES, APP, src=SRC )
+        with self.subTest( 'second start' ):
+            for name in ROUTERS:
+                if isinstance( net[ name ], InetboxRouter ):
+                    self.assertIn( 'hostname %s' % name, net[ name ].cmd(
+                        "vtysh -c 'show running-config'" ) )
+        stop( net )
+        self.net = None
+        with self.subTest( 'no router process and no mount after the '
+                           'second stop' ):
+            self.assertEqual( routerState(), ( [], [] ) )
         self.tearDown()
         self.assertHost( list( self.before ) )
 
@@ -689,6 +732,63 @@ class testInternetinabox( unittest.TestCase ):
             time.sleep( 2 )
             self.assertFalse( counted( inet.netCmd(
                 'iptables -v -x -n -L FORWARD' ), str( classe ) ) )
+
+    def routers( self ):
+        """The routers are plain hosts with their own PID, UTS and IPC
+           namespaces: homegw a LinuxRouter without FRR, the others
+           InetboxRouters in the unpacked image"""
+        net = self.net
+        frr = [ n for n in ROUTERS if isinstance( net[ n ], InetboxRouter ) ]
+        with self.subTest( 'no router is a container' ):
+            self.assertEqual( len( frr ), len( ROUTERS ) - 1 )
+            self.assertEqual(
+                { n for n in quietRun( 'docker ps -a --format '
+                                       '{{.Names}}' ).split()
+                  if n.startswith( 'mn.' ) },
+                { 'mn.' + h.name for h in net.hosts
+                  if isinstance( h, Docker ) } )
+            self.assertFalse( set( ROUTERS ) & { h.name for h in net.hosts
+                                                 if isinstance( h, Docker ) } )
+        with self.subTest( 'host name of each router' ):
+            for name in ROUTERS:
+                self.assertEqual( net[ name ].cmd( 'hostname' ).strip(), name )
+        with self.subTest( 'each router sees only its own processes' ):
+            for name in frr:
+                node = net[ name ]
+                comms = node.cmd( 'cat /proc/[0-9]*/comm' ).split()
+                self.assertEqual( node.cmd( 'cat /proc/1/comm' ).strip(),
+                                  'bash' )
+                self.assertEqual( comms.count( 'zebra' ), 1, comms )
+        with self.subTest( 'separate configuration and run directories' ):
+            a, b = net[ frr[ 0 ] ], net[ frr[ 1 ] ]
+            mark = '/etc/frr/cnet-mark /run/frr/cnet-mark'
+            a.cmd( 'touch ' + mark )
+            self.assertEqual( a.cmd( 'ls ' + mark ).split(), mark.split() )
+            self.assertEqual( b.cmd( 'ls %s 2>/dev/null' % mark ), '' )
+            for path in mark.split():
+                self.assertFalse( os.path.exists( a.root + path ) )
+            self.assertNotEqual( a.cmd( 'grep ^hostname /etc/frr/frr.conf' ),
+                                 b.cmd( 'grep ^hostname /etc/frr/frr.conf' ) )
+            a.cmd( 'rm ' + mark )
+        with self.subTest( 'homegw is a LinuxRouter without FRR' ):
+            gw = net[ 'homegw' ]
+            self.assertIs( type( gw ), LinuxRouter )
+            self.assertFalse( FRRD & set( gw.cmd(
+                'cat /proc/[0-9]*/comm' ).split() ) )
+            self.assertEqual( gw.cmd( 'sysctl -n net.ipv4.ip_forward '
+                                      'net.ipv6.conf.all.forwarding' ).split(),
+                              [ '1', '1' ] )
+            # The default route of the home stand-in comes from homegw
+            ll = re.search( r'inet6 (fe80::[0-9a-f:]+)/64', gw.netPexec(
+                [ 'ip', '-6', 'address', 'show', 'dev', 'homegw-eth0',
+                  'scope', 'link' ] )[ 0 ] ).group( 1 )
+            self.assertIn( 'default via %s ' % ll,
+                           inVm( VMS[ 0 ], 'ip', '-6', 'route' ) )
+        with self.subTest( 'the check of the stop sees the routers' ):
+            procs, mounts = routerState()
+            self.assertEqual( sum( c == 'zebra' for _, c in procs ),
+                              len( frr ) )
+            self.assertTrue( mounts )
 
     def cgnHome( self, home, dmz, cgn ):
         """The home behind the CG-NAT, with the IPv4 and IPv6 addresses of
@@ -870,6 +970,20 @@ class testInternetinabox( unittest.TestCase ):
                             universal_newlines=True, timeout=60 )
         self.assertEqual( p.returncode, 1, p.stdout )
         self.assertIn( 'virsh is missing', p.stdout )
+
+    def testRootsPrivate( self ):
+        """Only root reaches the unpacked router image, also when an
+           earlier start left it open: it has setuid programs and a tmp
+           that each user can write"""
+        if podman():
+            self.skipTest( 'internetinabox.py needs Docker, the engine of '
+                           'this machine is Podman' )
+        shutil.rmtree( ROOTS, ignore_errors=True )
+        image( SRC )
+        self.assertEqual( os.stat( ROOTS ).st_mode & 0o777, 0o700 )
+        os.chmod( ROOTS, 0o755 )
+        image( SRC )
+        self.assertEqual( os.stat( ROOTS ).st_mode & 0o777, 0o700 )
 
     def testPodman( self ):
         "With Podman, the example ends with exit code 1 and names Podman"

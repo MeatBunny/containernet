@@ -330,7 +330,7 @@ A Docker Compose project can join a lab without changes to its own files. A smal
 
 ### A fake internet in a box
 
-`examples/internetinabox.py` shows most of the new features in one lab. It emulates a small internet with 36 routers that run FRR (a routing program). 34 of these routers form five autonomous systems, the networks of separate providers that exchange routes with BGP. The other two are home routers with only static routes. One home is behind the carrier-grade NAT of its provider and gets its IPv6 prefix by DHCPv6 prefix delegation. The routers connect three libvirt networks and a Compose project, with IPv4 and IPv6. The exit to the real internet carries IPv4 only. NAT64 translates the IPv6 packets of the lab into IPv4 packets, so the lab can reach the outside over IPv6 too. The example needs libvirt and Docker Compose. [doc/internetinabox.md](doc/internetinabox.md) is the guide.
+`examples/internetinabox.py` shows most of the new features in one lab. It emulates a small internet with 36 routers. 34 of these routers form five autonomous systems, the networks of separate providers that exchange routes with BGP. The other two are home routers with only static routes. 35 routers run FRR (a routing program) from a Docker image without a container: each is a plain host with `privatePids=True` whose root is the unpacked image. Such a host starts about twice as fast as a container and needs about the same memory. The first home router is a `LinuxRouter` of the library. One home is behind the carrier-grade NAT of its provider and gets its IPv6 prefix by DHCPv6 prefix delegation. The routers connect three libvirt networks and a Compose project, with IPv4 and IPv6. The exit to the real internet carries IPv4 only. NAT64 translates the IPv6 packets of the lab into IPv4 packets, so the lab can reach the outside over IPv6 too. The example needs libvirt and Docker Compose. [doc/internetinabox.md](doc/internetinabox.md) is the guide.
 
 ```bash
 sudo venv/bin/python3 examples/internetinabox.py
@@ -425,8 +425,8 @@ When to use it instead of a Docker host:
 - `ps`, `pkill` and `killall` in the host see and signal only the processes of that host. So a `pkill` in one host does not stop the same service in another host.
 - Programs that print or log the host name show the name of the node.
 - Programs that use System V shared memory, semaphores or POSIX message queues do not collide between hosts.
-- It suits labs with many nodes: such a host starts about twice as fast as a Docker host and needs about the same memory.
-- `CPULimitedHost` gives such a host a share of the CPU or its own cores.
+- It suits labs with many nodes: such a host starts about twice as fast as a Docker host and needs about the same memory. [doc/internetinabox.md](doc/internetinabox.md) has the figures of a lab with 35 such routers.
+- `CPULimitedHost` gives such a host a share of the CPU or its own cores. When the programs should come from an image after all, `InetboxRouter` of `examples/internetinabox.py` shows how: the example unpacks the image once, and each host uses it as its root.
 
 A Docker host is the better choice when a node needs its own distribution, its own packages or its own file system, when the software ships as an image, when a node needs a memory limit (`mem_limit`, `memswap_limit`) or another option of the engine, or when systemd must be the main process.
 
