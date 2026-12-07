@@ -7,15 +7,12 @@ Since we are limiting the hosts (only), we should expect the iperf
 processes to be affected, as well as any system processing which is
 billed to the hosts.
 
-We reserve >50% of cycles for system processing; we assume that
-this is enough for it not to affect results. Hosts are limited to
-40% of total cycles, which we assume is enough to make them CPU
-bound.
-
-As CPU performance increases over time, we may have to reduce the
-overall CPU allocation so that the host processing is still CPU bound.
-This is perhaps an argument for specifying performance in a more
-system-independent manner.
+The two hosts get 1.0, 0.8, 0.6, 0.4 and 0.2 CPUs in all, whatever
+the number of CPUs of the machine. One iperf client uses at most one
+CPU, and less where the kernel does not bill the packet processing to
+it (CONFIG_IRQ_TIME_ACCOUNTING). So each limit makes the hosts CPU
+bound. A limit given as a fixed fraction of all CPUs would not: on a
+machine with many CPUs, it gives each host more than iperf can use.
 
 It would also be nice to have a better handle on limiting packet
 processing cycles. It's not entirely clear to me how those are
@@ -31,7 +28,7 @@ rate includes buffering.
 from mininet.net import Mininet
 from mininet.node import CPULimitedHost
 from mininet.topolib import TreeTopo
-from mininet.util import custom, waitListening
+from mininet.util import custom, numCores, waitListening
 from mininet.log import setLogLevel, info
 from mininet.clean import cleanup
 
@@ -95,15 +92,15 @@ def dump( results ):
     for sched in sorted( results.keys() ):
         entries = results[ sched ]
         for cpu, bps in entries:
-            pct = '%d%%' % ( cpu * 100 )
+            pct = '%.1f%%' % ( cpu * 100 )
             mbps = '%.2e' % bps
             info( fmt % ( sched, pct, mbps ) )
 
 
 if __name__ == '__main__':
     setLogLevel( 'info' )
-    # These are the limits for the hosts/iperfs - the
-    # rest is for system processes
-    limits = [ .5, .4, .3, .2, .1 ]
+    # These are the limits for the hosts/iperfs, as fractions of all
+    # CPUs - the rest is for system processes
+    limits = [ cpus / numCores() for cpus in ( 1.0, .8, .6, .4, .2 ) ]
     out = bwtest( limits )
     dump( out )
