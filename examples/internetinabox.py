@@ -7,19 +7,33 @@ Containernet 4.x
 The lab makes three libvirt networks: cnet-home (192.168.148.0/24 behind
 the NAT of a home gateway), cnet-cgn (192.168.217.0/24 behind the NAT of
 a home gateway and the carrier-grade NAT of its provider) and cnet-dmz
-(203.0.113.0/24). VMs can attach to all three. 36 FRR routers in five
-autonomous systems connect them, with eBGP between the systems and IS-IS
-and iBGP inside them. The carriers have addresses from 198.18.0.0/15,
-the provider with the exit from 192.0.2.0/24. The hosting provider
-numbers its own routers from 240.0.0.0/16, a range that never leaves
-it, as a large cloud does. The Compose project of compose_network/
-joins the lab on 198.51.100.0/24. Each network also has
+(203.0.113.0/24). VMs can attach to all three. 36 routers connect them,
+34 of them in five autonomous systems with eBGP between the systems and
+IS-IS and iBGP inside them. The carriers have addresses from
+198.18.0.0/15, the provider with the exit from 192.0.2.0/24. The hosting
+provider numbers its own routers from 240.0.0.0/16, a range that never
+leaves it, as a large cloud does. The Compose project of
+compose_network/ joins the lab on 198.51.100.0/24. Each network also has
 IPv6 from 2001:db8::/32. The home behind the carrier-grade NAT gets its
 IPv6 prefix by DHCPv6 prefix delegation. The router internet holds the
 exit to the real internet, IPv4 only and behind two NAT steps. NAT64 and
 DNS64 inside the lab give the IPv6 of the lab the outside. Each
 organisation of the lab has a DNS domain of its own under example, the
 table NAMES holds the name of each node.
+
+The lab has four kinds of node:
+
+- LinuxRouter of the library: the home gateway homegw, with static
+  routes, NAT and router advertisements, and no program of an image.
+- InetboxRouter of this script: the other 35 routers, which run FRR,
+  and in some of them tayga, unbound, Kea or dhcpcd. Each is a plain
+  host with its own PID, UTS and IPC namespaces (privatePids=True). Its root
+  is the router image, unpacked once to /var/cache/internetinabox, so
+  that nothing is installed on this machine. A router costs about 37 MB
+  of memory this way, about the same as in a Docker host, and starts
+  about twice as fast.
+- Docker hosts: dhcpdns, the DHCP and DNS server, and notools.
+- The Compose project, and the VMs on the libvirt networks.
 
 The example needs libvirt (virsh) and Docker Compose. It builds the
 router image containernet_example:frr3, with FRR from the release line
@@ -35,7 +49,6 @@ Ctrl-C during the start, SIGTERM and SIGHUP do the same.
 doc/internetinabox.md is the guide.
 """
 
-import io
 import json
 import os
 import re
@@ -43,22 +56,24 @@ import shutil
 import signal
 import subprocess
 import sys
-import tarfile
 import time
 from contextlib import contextmanager
 from ipaddress import ip_address, ip_interface, ip_network
 
 import docker
 from mininet.cli import CLI
+from mininet.link import TCLink
 from mininet.log import info, setLogLevel
 from mininet.net import Containernet
-from mininet.node import CPULimitedHost, OVSBridge
-from mininet.nodelib import NAT
-from mininet.util import ensureRoot, quietRun
+from mininet.node import CPULimitedHost, Node, OVSBridge
+from mininet.nodelib import NAT, LinuxRouter
+from mininet.util import ensureRoot, errRun, quietRun
 
 HERE = os.path.dirname( os.path.abspath( __file__ ) )
 FRR = 'containernet_example:frr3'
 DEBIAN = 'containernet_example:debian13'
+# The unpacked router image, one directory for each image ID
+ROOTS = '/var/cache/internetinabox'
 
 # The libvirt networks, the bridges and the lab switches. Each libvirt
 # network is a plain bridge: no address of the host, no DHCP, no NAT.
@@ -73,6 +88,7 @@ APP, APPSWITCH = 'internetinabox_default', 's5'
 # hosting provider numbers its routers and the links between them from
 # 240.0.0.0/16. The home gateways run only static routes, as a home
 # router does.
+# homegw is a LinuxRouter, each other router an InetboxRouter with FRR.
 ROUTERS = {
     'homegw': ( None, None, None ),
     'cgnhomegw': ( None, None, None ),
@@ -197,6 +213,23 @@ LINKS = (
     ( 'notools', 's3', '198.18.82.10/24', '2001:db8:e102:10::10/64' ),
 )
 
+# The long lines and their one-way delay, the same in each direction. The
+# two sites of each Tier-1 network lie in two cities, and the two Tier-1
+# networks meet in a third region: the peering link and the lines of
+# AS 64500 between them are long too. A line inside one city has no
+# delay.
+DELAYS = {
+    ( 't1acore2', 't1acore3' ): '10ms', ( 't1acore4', 't1acore1' ): '10ms',
+    ( 't1bcore2', 't1bcore3' ): '10ms', ( 't1bcore4', 't1bcore1' ): '10ms',
+    ( 't1apeer', 't1bpeer' ): '15ms',
+    ( 'ineta', 'internet' ): '15ms', ( 'inetb', 'internet' ): '15ms',
+}
+
+# The access lines of the two homes and their speed in Mbit/s: down to
+# the home and up from it, as a VDSL line
+SPEEDS = { ( 'accedge', 'homegw' ): ( 100, 40 ),
+           ( 'accedge2', 'cgnhomegw' ): ( 100, 40 ) }
+
 # The prefix that accedge2 delegates to cgnhomegw by DHCPv6
 PD = '2001:db8:4cbd:100::/56'
 
@@ -301,6 +334,82 @@ RANGES = ( '192.168.148.0/24', '192.168.217.0/24', '198.18.0.0/15',
 
 # Ctrl-C, and the signals that main() turns into an exit
 SIGNALS = { signal.SIGINT, signal.SIGTERM, signal.SIGHUP }
+
+# Router advertisements on the interface argv[1] with the prefix argv[2],
+# as zebra sends them with the settings of frrConf(): each 10 seconds,
+# with the router lifetime 30 seconds. A LinuxRouter has no zebra.
+RADV = r'''
+import socket, struct, sys, time
+from ipaddress import ip_network
+p = ip_network( sys.argv[ 2 ] )
+ra = ( struct.pack( '>BBHBBHII', 134, 0, 0, 64, 0, 30, 0, 0 ) +
+       struct.pack( '>BBBBIII', 3, 4, p.prefixlen, 0xc0, 2592000, 604800,
+                    0 ) + p.network_address.packed )
+s = socket.socket( socket.AF_INET6, socket.SOCK_RAW, socket.IPPROTO_ICMPV6 )
+s.setsockopt( socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_HOPS, 255 )
+dst = ( 'ff02::1', 0, 0, socket.if_nametoindex( sys.argv[ 1 ] ) )
+while True:
+    try:
+        s.sendto( ra, dst )
+    except OSError:
+        pass  # the link-local address is not ready yet
+    time.sleep( 10 )
+'''
+
+
+class InetboxRouter( Node ):
+    """A router of the lab: a plain host with forwarding and its own PID,
+       UTS and IPC namespaces, which runs the programs of the router image
+       without a container. Its root is the unpacked image, read-only and
+       shared by all routers, under a writable layer of its own in memory.
+       Each command of its shell, popen() and pexec() runs in this root.
+       netCmd() and netPexec() run the programs of this machine in its
+       network namespace, as for a Docker host: the image has no iptables
+       and no sysctl.
+       root: the directory of the unpacked image, from image()"""
+
+    def __init__( self, name, root, **params ):
+        self.root = root
+        super().__init__( name, privatePids=True, **params )
+
+    def startShell( self, mnopts=None ):
+        """Start the shell and make the image its root. The mounts and the
+           old root stay in the mount namespace of the router: they end
+           with its last process, and the machine never sees them."""
+        super().startShell( mnopts )
+        out = self.cmd(
+            'mount -t tmpfs -o mode=755 inetbox /mnt && cd /mnt && '
+            'mkdir upper work root && mount -t overlay -o lowerdir=%s,'
+            'upperdir=/mnt/upper,workdir=/mnt/work overlay root && cd root && '
+            'mount -t proc proc proc && mount -t sysfs sysfs sys && '
+            'mount --rbind /dev dev && mount -t tmpfs shm dev/shm && '
+            'pivot_root . . && umount -l . && cd / && echo inetbox root'
+            % self.root )
+        if 'inetbox root' not in out:
+            raise Exception( '%s: no root from %s: %s'
+                             % ( self.name, self.root, out ) )
+
+    def popen( self, *args, **kwargs ):
+        """popen() in the root of the router. mnexec -a goes to the working
+           directory of the caller, which is not in the image."""
+        kwargs.setdefault( 'cwd', '/' )
+        return super().popen( *args, **kwargs )
+
+    def netCmd( self, *args, **_kwargs ):
+        "Run a command of the network setup with the programs of this machine"
+        return quietRun( [ 'nsenter', '-t', str( self.pid ), '-n', 'sh', '-c',
+                           ' '.join( str( arg ) for arg in args ) ] )
+
+    def netPexec( self, cmd, **_kwargs ):
+        "pexec() of the command list cmd, as netCmd() runs it"
+        return errRun( [ 'nsenter', '-t', str( self.pid ), '-n' ] + cmd )
+
+    # pylint: disable=arguments-differ
+    def config( self, **params ):
+        r = super().config( **params )
+        self.netCmd( 'sysctl -qw net.ipv4.ip_forward=1 '
+                     'net.ipv6.conf.all.forwarding=1' )
+        return r
 
 
 def isSwitch( name ):
@@ -438,15 +547,13 @@ def frrConf( name ):
 
 
 def put( node, path, files ):
-    "Write files { name: text } into the directory path of a Docker host"
-    data = io.BytesIO()
-    with tarfile.open( fileobj=data, mode='w' ) as tar:
-        for name, text in files.items():
-            raw = text.encode()
-            entry = tarfile.TarInfo( name )
-            entry.size, entry.mode = len( raw ), 0o644
-            tar.addfile( entry, io.BytesIO( raw ) )
-    node.dcli.put_archive( node.did, path, data.getvalue() )
+    """Write files { name: text } into the directory path of node, in the
+       root of its shell or of its container"""
+    for name, text in files.items():
+        dest = '/proc/%d/root%s/%s' % ( node.pid, path, name )
+        with open( dest, 'w' ) as f:
+            f.write( text )
+        os.chmod( dest, 0o644 )
 
 
 def resolvers():
@@ -465,7 +572,10 @@ def resolvers():
 
 
 def image( src=HERE ):
-    "Build the router image from Dockerfile.frr if it is missing"
+    """Build the router image from Dockerfile.frr if it is missing, and
+       unpack it to ROOTS if this image ID is not there. An unpack removes
+       the older ones.
+       returns: the directory of the unpacked image"""
     if subprocess.call( [ 'docker', 'image', 'inspect', FRR ],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL ):
@@ -473,6 +583,35 @@ def image( src=HERE ):
         subprocess.check_call( [ 'docker', 'build', '-t', FRR, '-f',
                                  'Dockerfile.frr', '.' ],
                                cwd=os.path.join( src, 'example-containers' ) )
+    iid = subprocess.check_output( [ 'docker', 'image', 'inspect', '-f',
+                                     '{{.Id}}', FRR ],
+                                   universal_newlines=True )
+    root = os.path.join( ROOTS, iid.strip().split( ':' )[ -1 ] )
+    if not os.path.isdir( root ):
+        info( '*** Unpacking %s to %s\n' % ( FRR, root ) )
+        # Also an unpack that an earlier start did not finish
+        shutil.rmtree( ROOTS, ignore_errors=True )
+        os.makedirs( ROOTS, mode=0o700 )
+        os.makedirs( root + '.new' )
+        cid = subprocess.check_output( [ 'docker', 'create', FRR ],
+                                       universal_newlines=True ).strip()
+        try:
+            # The owners by number: the users of FRR come from the image
+            subprocess.check_call( [ 'bash', '-o', 'pipefail', '-c',
+                                     'docker export "$0" | tar -x '
+                                     '--numeric-owner -C "$1"', cid,
+                                     root + '.new' ] )
+        finally:
+            subprocess.check_call( [ 'docker', 'rm', cid ],
+                                   stdout=subprocess.DEVNULL )
+        # Docker writes this file into each container
+        with open( root + '.new/etc/hosts', 'w' ) as f:
+            f.write( '127.0.0.1 localhost\n::1 localhost\n' )
+        os.rename( root + '.new', root )
+    # Only root: the image has setuid programs and a tmp that each user
+    # can write, and the routers run as root. Also after an older start.
+    os.chmod( ROOTS, 0o700 )
+    return root
 
 
 def compose( *args, src=HERE, **kwargs ):
@@ -508,13 +647,15 @@ def build( bridges, app, src=HERE ):
        app: the Docker network of the Compose project
        src: the directory of the examples, for the image build
        returns: the running Containernet"""
-    image( src )
-    net = Containernet( controller=None )
+    root = image( src )
+    # The lab links are the only network of a container, unless
+    # addDocker() sets network_mode itself
+    net = Containernet( controller=None, dockerNetMode='none' )
     try:
         # stop() removes only the parts that net holds: a signal waits
         # while a container, a cgroup or a link is made
         with deferred():
-            addNodes( net, bridges )
+            addNodes( net, bridges, root )
         net.start()
         # An attachment after the start
         net.addExternal( app, APPSWITCH )
@@ -528,19 +669,18 @@ def build( bridges, app, src=HERE ):
     return net
 
 
-def addNodes( net, bridges ):
-    "The nodes and links of the lab, and the libvirt bridges"
-    # zebra and mgmtd of FRR end at their start without SYS_ADMIN. The
-    # containers are not privileged. internet needs the tun device of
-    # tayga.
+def addNodes( net, bridges, root ):
+    """The nodes and links of the lab, and the libvirt bridges.
+       root: the unpacked router image"""
+    # homegw needs no program of the image. privatePids: its stop ends the
+    # sender of its router advertisements.
     for name in ROUTERS:
-        net.addDocker( name, dimage=FRR, ip=None, network_mode='none',
-                       cap_add=[ 'sys_admin' ],
-                       devices=[ '/dev/net/tun:/dev/net/tun:rw' ]
-                       if name == 'internet' else [] )
-    net.addDocker( 'dhcpdns', dimage=DEBIAN, ip=None, network_mode='none' )
-    net.addDocker( 'notools', dimage='debian:13', ip=None,
-                   network_mode='none' )
+        if name == 'homegw':
+            net.addHost( name, cls=LinuxRouter, privatePids=True, ip=None )
+        else:
+            net.addHost( name, cls=InetboxRouter, root=root, ip=None )
+    net.addDocker( 'dhcpdns', dimage=DEBIAN, ip=None )
+    net.addDocker( 'notools', dimage='debian:13', ip=None )
     net.addHost( 'cpulimited', cls=CPULimitedHost, cpu=0.25, ip=None )
     exitNet = [ v4 for a, _, v4, _ in LINKS if a == 'uplinknat' ][ 0 ]
     net.addHost( 'uplinknat', cls=NAT, inNamespace=False, ip=None,
@@ -551,9 +691,17 @@ def addNodes( net, bridges ):
         # A switch port has no address: Open vSwitch leaves out a port
         # with an address
         seg = b if isSwitch( b ) else ( a, b )
-        net.addLink( a, b, params1={ 'ip': segments( a )[ seg ][ 0 ] },
-                     params2={} if isSwitch( b ) else
-                     { 'ip': segments( b )[ seg ][ 0 ] } )
+        p1, p2 = ( {} if isSwitch( n ) else { 'ip': segments( n )[ seg ][ 0 ] }
+                   for n in ( a, b ) )
+        # tc shapes what an interface sends: a's end the way to b, b's end
+        # the way back.
+        shaped = ( a, b ) in DELAYS or ( a, b ) in SPEEDS
+        if shaped:
+            bw = SPEEDS.get( ( a, b ), ( None, None ) )
+            for p, speed in zip( ( p1, p2 ), bw ):
+                p.update( delay=DELAYS.get( ( a, b ) ), bw=speed )
+        net.addLink( a, b, cls=TCLink if shaped else None, params1=p1,
+                     params2=p2 )
     # The exit link is the one lab link in the namespace of the host. The
     # host takes no router advertisement on it.
     quietRun( 'sysctl -qw net.ipv6.conf.uplinknat-eth0.accept_ra=0' )
@@ -589,13 +737,13 @@ def shielded():
             signal.signal( s, handler )
 
 
-def accept( bridges, add=True ):
+def accept( bridges ):
     """With br_netfilter, the bridged frames of the lab pass iptables and
-       ip6tables. Add the rules that accept them, or remove them: in the
-       table filter for each bridge, and in the table raw for the frames
-       to the Compose network, before the rules of Docker that drop a
-       frame to a container from another interface. A rule goes only into
-       a table that exists."""
+       ip6tables. Add the rules that accept them: in the table filter for
+       each bridge, and in the table raw for the frames to the Compose
+       network, before the rules of Docker that drop a frame to a
+       container from another interface. A rule goes only into a table
+       that exists."""
     app = ip_interface( segments( 'appgw' )[ APPSWITCH ][ 0 ] ).network
     for ipt in 'iptables', 'ip6tables':
         conf = '/proc/sys/net/bridge/bridge-nf-call-' + ipt
@@ -608,11 +756,21 @@ def accept( bridges, add=True ):
                             '--physdev-is-in' % app ) )
         for table, rule in rules:
             rule += ' -m comment --comment internetinabox -j ACCEPT'
-            there = '-A ' + rule in saved
-            if add and calls and not there and '*' + table in saved:
+            if calls and '-A ' + rule not in saved and '*' + table in saved:
                 quietRun( '%s -t %s -I %s' % ( ipt, table, rule ) )
-            elif not add and there:
-                quietRun( '%s -t %s -D %s' % ( ipt, table, rule ) )
+
+
+def unaccept():
+    """Remove each rule of accept(), also of a bridge that the lab no
+       longer holds: net.stop() forgets the attached bridges"""
+    for ipt in 'iptables', 'ip6tables':
+        table = None
+        for line in quietRun( ipt + '-save', shell=True ).splitlines():
+            if line.startswith( '*' ):
+                table = line[ 1: ]
+            elif ( line.startswith( '-A ' ) and
+                   '--comment internetinabox ' in line ):
+                quietRun( '%s -t %s -D %s' % ( ipt, table, line[ 3: ] ) )
 
 
 def stop( net ):
@@ -628,7 +786,7 @@ def stop( net ):
                     node.monitor( timeoutms=1000 )
                 node.waiting = False
         net.stop()
-        accept( net.externals, add=False )
+        unaccept()
 
 
 def configure( net ):
@@ -654,18 +812,24 @@ def configure( net ):
             if v6:
                 net[ name ].netCmd( 'ip -6 address add %s dev %s nodad'
                                     % ( v6, intf ) )
+    # The class of each router switches its forwarding on
     for name, ( asn, lo4, lo6 ) in ROUTERS.items():
-        node = net[ name ]
-        node.netCmd( 'sysctl -qw net.ipv4.ip_forward=1 '
-                     'net.ipv6.conf.all.forwarding=1' )
         if asn:
-            node.netCmd( 'ip address add %s/32 dev lo && '
-                         'ip -6 address add %s/128 dev lo' % ( lo4, lo6 ) )
+            net[ name ].netCmd( 'ip address add %s/32 dev lo && ip -6 '
+                                'address add %s/128 dev lo' % ( lo4, lo6 ) )
+    # FRR sets the static routes of its routers
+    frr = [ n for n in ROUTERS if isinstance( net[ n ], InetboxRouter ) ]
     for name, prefix, peer in ROUTES:
-        if name not in ROUTERS:
+        if name not in frr:
             v = ip_network( prefix ).version
             net[ name ].netCmd( 'ip -%d route add %s via %s'
                                 % ( v, prefix, hop( name, peer, v ) ) )
+    # homegw is the default router of its home network for IPv6
+    home = net[ 'homegw' ]
+    for i, ( _, v6, peer ) in enumerate( segments( home.name ).values() ):
+        if peer == LIBVIRT[ 0 ][ 2 ]:
+            home.popen( [ sys.executable, '-c', RADV, '%s-eth%d' % ( home, i ),
+                          str( ip_interface( v6 ).network ) ] )
     # The first NAT step: each home gateway masquerades its home network
     # to its provider. IPv6 of the home networks is routed.
     for gw, lan in ( 'homegw', 's1' ), ( 'cgnhomegw', 's6' ):
@@ -711,9 +875,10 @@ def configure( net ):
     inet.netCmd( 'ip link set nat64 up && ip route add %s dev nat64 && '
                  'ip -6 route add %s dev nat64' % ( NAT64[ 1 ], NAT64[ 2 ] ) )
     inet.cmd( 'tayga -c /etc/tayga.conf && unbound -c /etc/unbound/lab.conf' )
-    info( '*** Starting FRR in %d routers\n' % len( ROUTERS ) )
-    for name, ( asn, _, _ ) in ROUTERS.items():
+    info( '*** Starting FRR in %d routers\n' % len( frr ) )
+    for name in frr:
         node = net[ name ]
+        asn = ROUTERS[ name ][ 0 ]
         put( node, '/etc/frr', {
             'frr.conf': frrConf( name ),
             'vtysh.conf': 'service integrated-vtysh-config\n' } )
@@ -763,11 +928,6 @@ def delegate( server, client ):
         'logfile /var/log/dhcpcd.log\n'
         'allowinterfaces {0}-eth0 {0}-eth1\ninterface {0}-eth1\n'
         'ia_pd 1 {0}-eth0/0/64/1\n'.format( client.name ) ) } )
-    # dhcpcd sets promote_secondaries of each interface, unless it is set.
-    # /proc/sys is read-only in the container.
-    client.netCmd( 'sysctl -qw ' + ' '.join(
-        'net.ipv4.conf.%s-eth%d.promote_secondaries=1' % ( client.name, i )
-        for i in range( len( segments( client.name ) ) ) ) )
     info( client.cmd( 'dhcpcd -b' ) )
 
 
@@ -847,7 +1007,18 @@ def dhcpdns( server ):
         # A VM can drop a DHCP reply with a partial checksum: compute the
         # checksum in software, as vmnet.py does
         server.netCmd( 'ethtool -K %s tx off' % intf )
-    info( server.cmd( 'dnsmasq ' + ' '.join( args ) ) )
+    # dnsmasq is a service: it starts outside the control shell and stays
+    # in the foreground, with its output in a log file. It ends with the
+    # container. The lab waits at most 10 seconds for its start.
+    log = '/var/log/dnsmasq.log'
+    server.cmdDetached( 'exec dnsmasq --keep-in-foreground --log-facility=- '
+                        '%s > %s 2>&1' % ( ' '.join( args ), log ) )
+    try:
+        server.pexec( [ 'sh', '-c', 'until grep -qs "started, version" %s; '
+                        'do sleep 0.1; done' % log ], timeout=10 )
+    except subprocess.TimeoutExpired:
+        raise Exception( 'internetinabox: dnsmasq did not start:\n' +
+                         server.cmd( 'cat ' + log ) ) from None
 
 
 def virsh( *args, **kwargs ):
@@ -880,6 +1051,10 @@ def main():
                         stderr=subprocess.DEVNULL ):
         sys.exit( 'internetinabox: the command docker compose is missing. '
                   'The example needs Docker Compose, see '
+                  'doc/internetinabox.md' )
+    if not shutil.which( 'pivot_root' ):
+        sys.exit( 'internetinabox: pivot_root is missing. The routers need '
+                  'it. Install the package util-linux-extra, see '
                   'doc/internetinabox.md' )
     for sig in signal.SIGTERM, signal.SIGHUP:
         signal.signal( sig, leave )

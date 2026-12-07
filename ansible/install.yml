@@ -68,6 +68,11 @@
           - python3-venv
           - socat
           - ssh
+          # pivot_root for the routers of examples/internetinabox.py. It
+          # is in util-linux-extra on Ubuntu 26.04 and Kali, which the
+          # desktop of Ubuntu 26.04 lacks, and in util-linux on Ubuntu
+          # 24.04 and Debian 13
+          - util-linux-extra
           - x11-xserver-utils
           - xterm
         # An apt cache of the last hour is fresh enough

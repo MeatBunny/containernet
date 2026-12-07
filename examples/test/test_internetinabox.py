@@ -10,6 +10,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -17,9 +18,12 @@ import unittest
 from ipaddress import ip_address, ip_network
 
 import pytest
-from mininet.examples.internetinabox import ( APP, CGN, CLASSE, PD, ROUTERS,
-                                             build, compose, hop, image,
-                                             segments, stop )
+from mininet.examples.internetinabox import ( APP, CGN, CLASSE, DELAYS, PD,
+                                             ROOTS, ROUTERS, SPEEDS,
+                                             InetboxRouter, build, compose,
+                                             hop, image, segments, stop )
+from mininet.node import Docker
+from mininet.nodelib import LinuxRouter
 from mininet.util import numCores, quietRun
 from test_vmnet import DHCP, inVm, sh, vm
 
@@ -29,6 +33,9 @@ VMS = ( 'cnsha', 'cnshb', 'cnshc' )  # the VM stand-ins on BRIDGES
 WEB = ( '198.51.100.10', '2001:db8:9ec3:2:42:c6ff:fe33:640a' )
 NAT64 = ip_network( '2001:db8:3380:64::/96' )
 POOL = '192.52.193.0/24'  # the public pool of the CG-NAT
+# The programs of the lab routers: FRR, and the services of some routers
+FRRD = { 'watchfrr', 'zebra', 'mgmtd', 'staticd', 'bgpd', 'isisd' }
+DAEMONS = FRRD | { 'tayga', 'unbound', 'kea-dhcp6', 'dhcpcd' }
 
 # DNS query of the type argv[3] (1 A, 28 AAAA, 12 PTR) for argv[2] at the
 # server argv[1]. Prints the address or name of each answer of that type,
@@ -135,6 +142,39 @@ while True:
     s.accept()[ 0 ].close()
 '''
 
+# A TCP transfer of argv[3] seconds on port 5001. argv[1]: send or
+# receive, argv[2]: the address to connect to, or listen. The receiver
+# prints the rate in Mbit/s from its first to its last byte.
+SPEED = r'''
+import socket, sys, time
+role, peer, secs = sys.argv[ 1 ], sys.argv[ 2 ], float( sys.argv[ 3 ] )
+if peer == 'listen':
+    srv = socket.create_server( ( '', 5001 ) )
+    srv.settimeout( 20 )
+    s = srv.accept()[ 0 ]
+else:
+    for _ in range( 20 ):
+        try:
+            s = socket.create_connection( ( peer, 5001 ), timeout=20 )
+            break
+        except OSError:
+            time.sleep( 0.5 )
+s.settimeout( 20 )
+if role == 'send':
+    end = time.time() + secs
+    while time.time() < end:
+        s.sendall( bytes( 65536 ) )
+    s.close()
+else:
+    n, first = 0, None
+    while True:
+        d = s.recv( 65536 )
+        if not d:
+            break
+        first, n = first or time.time(), n + len( d )
+    print( '%.1f' % ( n * 8e-6 / ( time.time() - first ) ) )
+'''
+
 # The router advertisements on the interface argv[1] for argv[2] seconds,
 # after a router solicitation. Prints the link-local address of the
 # sender with each prefix and each DNS server in them.
@@ -190,6 +230,15 @@ def ping( ns, addr, ttl=None ):
     return ( m.group( 1 ) if ttl else int( m.group( 1 ) ) ) if m else None
 
 
+def rtt( ns, addr ):
+    "The shortest round-trip time in ms of three pings from the stand-in ns"
+    out = subprocess.run( [ 'ip', 'netns', 'exec', ns, 'ping', '-n', '-c', '3',
+                            '-i', '0.2', addr ], stdout=subprocess.PIPE,
+                          universal_newlines=True ).stdout
+    m = re.search( r'= ([\d.]+)/', out )
+    return float( m.group( 1 ) ) if m else None
+
+
 def dns( name, qtype, ns=VMS[ 0 ], server='192.168.148.2' ):
     """The answers of the lab DNS server server to the stand-in ns, [] if
        none. qtype 12 takes an address in place of name."""
@@ -239,6 +288,27 @@ def podman():
 def nat64( addr ):
     "The NAT64 address of the IPv4 address addr"
     return str( NAT64[ int( ip_address( addr ) ) ] )
+
+
+def routerState():
+    """The processes of DAEMONS outside the mount namespace of this machine,
+       as ( pid, name ), and the processes that see a mount of the unpacked
+       router image"""
+    init = os.readlink( '/proc/1/ns/mnt' )
+    procs, mounts = [], []
+    for pid in filter( str.isdigit, os.listdir( '/proc' ) ):
+        try:
+            with open( '/proc/%s/comm' % pid ) as f:
+                comm = f.read().strip()
+            if comm in DAEMONS and os.readlink(
+                    '/proc/%s/ns/mnt' % pid ) != init:
+                procs.append( ( pid, comm ) )
+            with open( '/proc/%s/mountinfo' % pid ) as f:
+                if ROOTS in f.read():
+                    mounts.append( pid )
+        except OSError:
+            pass  # the process ended
+    return procs, mounts
 
 
 def hostState():
@@ -416,6 +486,14 @@ class testInternetinabox( unittest.TestCase ):
         self.assertEqual( len( ROUTERS ), 36 )
         self.assertEqual( len( { a for a, _, _ in ROUTERS.values() if a } ),
                           5 )
+        self.routers()
+        # dnsmasq runs outside the control shell of dhcpdns and logs to a
+        # file, with its offers to the stand-ins on its three networks
+        with self.subTest( 'dnsmasq started by cmdDetached()' ):
+            self.assertEqual( set( re.findall(
+                r'DHCPOFFER\((dhcpdns-eth\d)\)', net[ 'dhcpdns' ].cmd(
+                    'cat /var/log/dnsmasq.log' ) ) ),
+                { 'dhcpdns-eth%d' % i for i in range( 3 ) } )
         net[ 'dhcpdns' ].netCmd( 'iptables -A OUTPUT -d %s -p udp --dport '
                                  '53' % ROUTERS[ 'internet' ][ 1 ] )
         # DNS of the lab: a name of each organisation with its IPv4 and
@@ -492,6 +570,7 @@ class testInternetinabox( unittest.TestCase ):
         self.assertTrue( counted( quietRun( ipt + '-v -x -n -L INPUT' ),
                                   '198.18.65.2' ) )
         self.assertIsNone( ping( VMS[ 1 ], home[ 0 ] ) )
+        self.lines( dmz )
         self.cloud( dmz )
         # A reset that conntrack marks INVALID passes no NAT rule: homegw
         # and internet drop it, so that it does not leave with the address
@@ -558,9 +637,12 @@ class testInternetinabox( unittest.TestCase ):
         # TFTP from the lab to the service
         for url in ( 'tftp://%s/marker' % WEB[ 0 ],
                      'tftp://[%s]/marker' % WEB[ 1 ] ):
+            # A TFTP request without an answer can wait long: the
+            # timeout ends it
             self.assertTrue( until( lambda: 'marker of the service web' in
-                                    net[ 'dhcpdns' ].cmd( 'curl -s -g ' +
-                                                          url ), 10 ) )
+                                    net[ 'dhcpdns' ].pexec(
+                                        'curl -s -g ' + url,
+                                        timeout=10 )[ 0 ], 10 ) )
         # The exit: the gateway of this machine, over IPv4 and over NAT64,
         # and DNS64 for an outside name. It needs a gateway that answers
         # ping and a DNS answer from the outside for this machine.
@@ -600,6 +682,19 @@ class testInternetinabox( unittest.TestCase ):
                           '%d 100000' % ( 25000 * numCores() ) )
         self.assertEqual( net[ 'notools' ].cmd( 'command -v ip' ).strip(),
                           '' )
+        # dockerNetMode='none': a container has no interface of a Docker
+        # network, only lo and its lab links. The routers are no
+        # containers.
+        with self.subTest( 'only lab links in the containers' ):
+            for node in net.hosts:
+                if not isinstance( node, Docker ):
+                    continue
+                own = { 'lo' } | set( node.intfNames() )
+                self.assertEqual( node.dcli.inspect_container( node.dc )[
+                    'HostConfig' ][ 'NetworkMode' ], 'none', node.name )
+                self.assertEqual( set( re.findall(
+                    r'^\d+: ([^:@]+)', node.netCmd( 'ip -o link' ), re.M ) ),
+                    own, node.name )
         for ns in VMS:
             for addr in '198.18.82.10', '2001:db8:e102:10::10':
                 self.assertTrue( until( lambda: ping( ns, addr ), 10 ) )
@@ -607,18 +702,77 @@ class testInternetinabox( unittest.TestCase ):
                   if 'mininet-nat:uplinknat' in l ]
         self.assertEqual( len( rules ), 5 )
         self.assertEqual( len( set( rules ) ), 5 )
+        # The stop removes the rules that accept() adds with br_netfilter,
+        # also after net.stop() forgot the bridges. This machine can lack
+        # br_netfilter, so the test adds such a rule itself.
+        for ipt in 'iptables', 'ip6tables':
+            if '*filter' in self.before[ ipt + '-save' ]:
+                sh( '%s -I FORWARD -i %s -o %s -m comment --comment '
+                    'internetinabox -j ACCEPT' % ( ipt, BRIDGES[ 0 ],
+                                                   BRIDGES[ 0 ] ) )
         start = time.time()
         stop( net )
         self.net = None
         print( 'stop(): %.0f s' % ( time.time() - start ) )
+        with self.subTest( 'the stop removes the rules of accept()' ):
+            for ipt in 'iptables', 'ip6tables':
+                self.assertNotIn( 'internetinabox',
+                                  quietRun( ipt + '-save', shell=True ) )
         self.assertNotIn( 'mininet-nat:uplinknat', quietRun( 'iptables-save' ) )
         self.assertNotIn( 'cnxv', quietRun( 'ip -o link' ) )
         for br in BRIDGES:
             self.assertTrue( os.path.exists( '/sys/class/net/%s/bridge' % br ) )
         self.assertEqual( quietRun( 'docker compose -p internetinabox ps -q '
                                     '--status running' ).count( '\n' ), 2 )
+        with self.subTest( 'no router process and no mount after the stop' ):
+            self.assertEqual( routerState(), ( [], [] ) )
+        # A second start right after the stop
+        net = self.net = build( BRIDGES, APP, src=SRC )
+        with self.subTest( 'second start' ):
+            for name in ROUTERS:
+                if isinstance( net[ name ], InetboxRouter ):
+                    self.assertIn( 'hostname %s' % name, net[ name ].cmd(
+                        "vtysh -c 'show running-config'" ) )
+        stop( net )
+        self.net = None
+        with self.subTest( 'no router process and no mount after the '
+                           'second stop' ):
+            self.assertEqual( routerState(), ( [], [] ) )
         self.tearDown()
         self.assertHost( list( self.before ) )
+
+    def lines( self, dmz ):
+        """The delay of the long lines and the speed of the home line.
+           dmz: the addresses of the dmz stand-in."""
+        # From the home to dmz, the path crosses one of the two lines
+        # between the sites of each Tier-1 network and the peering link
+        groups = ( ( ( 't1acore2', 't1acore3' ), ( 't1acore4', 't1acore1' ) ),
+                   ( ( 't1apeer', 't1bpeer' ), ),
+                   ( ( 't1bcore2', 't1bcore3' ), ( 't1bcore4', 't1bcore1' ) ) )
+        least, most = ( 2 * sum( f( int( DELAYS[ l ][ :-2 ] ) for l in g )
+                                 for g in groups ) for f in ( min, max ) )
+        with self.subTest( 'delay of the long lines' ):
+            for addr in dmz:
+                best = rtt( VMS[ 0 ], addr )
+                print( 'round trip from the home to %s: %s ms, the long lines '
+                       'give %d ms' % ( addr, best, least ) )
+                self.assertTrue( best and least <= best < most + 100, best )
+        # A transfer of 3 seconds between the home and cpulimited, a host
+        # of the access provider behind accedge, down and up
+        host = self.net[ 'cpulimited' ]
+        addr = segments( 'cpulimited' )[ 's2' ][ 0 ].split( '/' )[ 0 ]
+        for down, limit in zip( ( True, False ),
+                                SPEEDS[ ( 'accedge', 'homegw' ) ] ):
+            with self.subTest( 'speed of the home line', down=down ):
+                srv = host.popen( [ sys.executable, '-c', SPEED,
+                                   'send' if down else 'receive', 'listen',
+                                   '3' ], universal_newlines=True )
+                out = inVm( VMS[ 0 ], sys.executable, '-c', SPEED,
+                            'receive' if down else 'send', addr, '3' )
+                out += srv.communicate( timeout=30 )[ 0 ]
+                print( 'home line %s: %s Mbit/s, limit %d'
+                       % ( 'down' if down else 'up', out.strip(), limit ) )
+                self.assertLess( float( out ), limit * 1.1 )
 
     def cloud( self, dmz ):
         """The hosting provider numbers its routers and the links between
@@ -689,6 +843,63 @@ class testInternetinabox( unittest.TestCase ):
             time.sleep( 2 )
             self.assertFalse( counted( inet.netCmd(
                 'iptables -v -x -n -L FORWARD' ), str( classe ) ) )
+
+    def routers( self ):
+        """The routers are plain hosts with their own PID, UTS and IPC
+           namespaces: homegw a LinuxRouter without FRR, the others
+           InetboxRouters in the unpacked image"""
+        net = self.net
+        frr = [ n for n in ROUTERS if isinstance( net[ n ], InetboxRouter ) ]
+        with self.subTest( 'no router is a container' ):
+            self.assertEqual( len( frr ), len( ROUTERS ) - 1 )
+            self.assertEqual(
+                { n for n in quietRun( 'docker ps -a --format '
+                                       '{{.Names}}' ).split()
+                  if n.startswith( 'mn.' ) },
+                { 'mn.' + h.name for h in net.hosts
+                  if isinstance( h, Docker ) } )
+            self.assertFalse( set( ROUTERS ) & { h.name for h in net.hosts
+                                                 if isinstance( h, Docker ) } )
+        with self.subTest( 'host name of each router' ):
+            for name in ROUTERS:
+                self.assertEqual( net[ name ].cmd( 'hostname' ).strip(), name )
+        with self.subTest( 'each router sees only its own processes' ):
+            for name in frr:
+                node = net[ name ]
+                comms = node.cmd( 'cat /proc/[0-9]*/comm' ).split()
+                self.assertEqual( node.cmd( 'cat /proc/1/comm' ).strip(),
+                                  'bash' )
+                self.assertEqual( comms.count( 'zebra' ), 1, comms )
+        with self.subTest( 'separate configuration and run directories' ):
+            a, b = net[ frr[ 0 ] ], net[ frr[ 1 ] ]
+            mark = '/etc/frr/cnet-mark /run/frr/cnet-mark'
+            a.cmd( 'touch ' + mark )
+            self.assertEqual( a.cmd( 'ls ' + mark ).split(), mark.split() )
+            self.assertEqual( b.cmd( 'ls %s 2>/dev/null' % mark ), '' )
+            for path in mark.split():
+                self.assertFalse( os.path.exists( a.root + path ) )
+            self.assertNotEqual( a.cmd( 'grep ^hostname /etc/frr/frr.conf' ),
+                                 b.cmd( 'grep ^hostname /etc/frr/frr.conf' ) )
+            a.cmd( 'rm ' + mark )
+        with self.subTest( 'homegw is a LinuxRouter without FRR' ):
+            gw = net[ 'homegw' ]
+            self.assertIs( type( gw ), LinuxRouter )
+            self.assertFalse( FRRD & set( gw.cmd(
+                'cat /proc/[0-9]*/comm' ).split() ) )
+            self.assertEqual( gw.cmd( 'sysctl -n net.ipv4.ip_forward '
+                                      'net.ipv6.conf.all.forwarding' ).split(),
+                              [ '1', '1' ] )
+            # The default route of the home stand-in comes from homegw
+            ll = re.search( r'inet6 (fe80::[0-9a-f:]+)/64', gw.netPexec(
+                [ 'ip', '-6', 'address', 'show', 'dev', 'homegw-eth0',
+                  'scope', 'link' ] )[ 0 ] ).group( 1 )
+            self.assertIn( 'default via %s ' % ll,
+                           inVm( VMS[ 0 ], 'ip', '-6', 'route' ) )
+        with self.subTest( 'the check of the stop sees the routers' ):
+            procs, mounts = routerState()
+            self.assertEqual( sum( c == 'zebra' for _, c in procs ),
+                              len( frr ) )
+            self.assertTrue( mounts )
 
     def cgnHome( self, home, dmz, cgn ):
         """The home behind the CG-NAT, with the IPv4 and IPv6 addresses of
@@ -870,6 +1081,20 @@ class testInternetinabox( unittest.TestCase ):
                             universal_newlines=True, timeout=60 )
         self.assertEqual( p.returncode, 1, p.stdout )
         self.assertIn( 'virsh is missing', p.stdout )
+
+    def testRootsPrivate( self ):
+        """Only root reaches the unpacked router image, also when an
+           earlier start left it open: it has setuid programs and a tmp
+           that each user can write"""
+        if podman():
+            self.skipTest( 'internetinabox.py needs Docker, the engine of '
+                           'this machine is Podman' )
+        shutil.rmtree( ROOTS, ignore_errors=True )
+        image( SRC )
+        self.assertEqual( os.stat( ROOTS ).st_mode & 0o777, 0o700 )
+        os.chmod( ROOTS, 0o755 )
+        image( SRC )
+        self.assertEqual( os.stat( ROOTS ).st_mode & 0o777, 0o700 )
 
     def testPodman( self ):
         "With Podman, the example ends with exit code 1 and names Podman"
