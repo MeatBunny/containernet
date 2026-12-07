@@ -209,7 +209,8 @@ class testDockerImage( unittest.TestCase ):
             try:
                 d = net.addDocker( 'd1', dimage=IMAGE,
                                    dcmd=[ 'bash', '-c', main ],
-                                   volumes=[ out + ':/out' ],
+                                   # z: SELinux lets the container write
+                                   volumes=[ out + ':/out:z' ],
                                    stop_signal='SIGRTMIN+3',
                                    stop_timeout=20 )
                 config = d.dcli.inspect_container( d.dc )[ 'Config' ]
