@@ -6,20 +6,21 @@ Containernet 4.x
 
 The lab makes three libvirt networks: cnet-home (192.168.148.0/24 behind
 the NAT of a home gateway), cnet-cgn (192.168.217.0/24 behind the NAT of
-a home gateway and the carrier-grade NAT of its provider) and cnet-dmz
-(203.0.113.0/24). VMs can attach to all three. 36 routers connect them,
-34 of them in five autonomous systems with eBGP between the systems and
-IS-IS and iBGP inside them. The carriers have addresses from
-198.18.0.0/15, the provider with the exit from 192.0.2.0/24. The hosting
-provider numbers its own routers from 240.0.0.0/16, a range that never
-leaves it, as a large cloud does. The Compose project of
-compose_network/ joins the lab on 198.51.100.0/24. Each network also has
-IPv6 from 2001:db8::/32. The home behind the carrier-grade NAT gets its
-IPv6 prefix by DHCPv6 prefix delegation. The router internet holds the
-exit to the real internet, IPv4 only and behind two NAT steps. NAT64 and
-DNS64 inside the lab give the IPv6 of the lab the outside. Each
-organisation of the lab has a DNS domain of its own under example, the
-table NAMES holds the name of each node.
+a home gateway and the carrier-grade NAT of its provider) and cnet-cloud
+(203.0.113.0/24, the public network of the hosting provider). VMs can
+attach to all three. 36 routers connect them, 34 of them in five
+autonomous systems with eBGP between the systems and IS-IS and iBGP
+inside them. The carriers have addresses from 198.18.0.0/15, the
+provider with the exit from 192.0.2.0/24. The hosting provider numbers
+its own routers from 240.0.0.0/16, a range that never leaves it, as a
+large cloud does. The Compose project of compose_network/ joins the lab
+on 198.51.100.0/24. Each network also has IPv6 from 2001:db8::/32. The
+home behind the carrier-grade NAT gets its IPv6 prefix by DHCPv6 prefix
+delegation. The router internet holds the exit to the real internet,
+IPv4 only and behind two NAT steps. NAT64 and DNS64 inside the lab give
+the IPv6 of the lab the outside. Each organisation of the lab has a DNS
+domain of its own under example, the table NAMES holds the name of each
+node.
 
 The lab has four kinds of node:
 
@@ -86,7 +87,7 @@ ROOTS = '/var/cache/internetinabox'
 # The libvirt networks, the bridges and the lab switches. Each libvirt
 # network is a plain bridge: no address of the host, no DHCP, no NAT.
 LIBVIRT = ( ( 'cnet-home', 'cnet-home0', 's1' ),
-            ( 'cnet-dmz', 'cnet-dmz0', 's4' ),
+            ( 'cnet-cloud', 'cnet-cloud0', 's4' ),
             ( 'cnet-cgn', 'cnet-cgn0', 's6' ) )
 # The Docker network of the Compose project, on switch s5
 APP, APPSWITCH = 'internetinabox_default', 's5'

@@ -43,7 +43,7 @@ These features of Containernet are part of the lab:
 - The command `pivot_root` for the routers. The playbook installs it with the package `util-linux-extra`. Without it, the example ends with a message.
 - Docker, not Podman. With Podman, the example ends with a message.
 - The tests ran with Docker 28.0 and 29.4. An older release can lack a key of the override file.
-- No libvirt networks with the names `cnet-home`, `cnet-cgn` and `cnet-dmz`.
+- No libvirt networks with the names `cnet-home`, `cnet-cgn` and `cnet-cloud`.
 
 The lab needs a machine of at least this size:
 
@@ -70,7 +70,7 @@ sudo env PATH="$PATH" python3 examples/internetinabox.py
 
 The example does these steps:
 
-1. It defines and starts the libvirt networks `cnet-home`, `cnet-cgn` and `cnet-dmz`.
+1. It defines and starts the libvirt networks `cnet-home`, `cnet-cgn` and `cnet-cloud`.
 2. It starts the Compose project of `examples/compose_network/` with the override file `internetinabox.yaml`.
 3. It builds the images `containernet_example:frr3` from `examples/example-containers/Dockerfile.frr` and `containernet_example:systemd` from `Dockerfile.systemd` in the same directory, if they are missing. It unpacks the router image to `/var/cache/internetinabox/<image ID>`, if that directory is missing.
 4. It starts the lab and the CLI.
@@ -161,7 +161,7 @@ sudo docker image rm containernet_example:frr3
 |---|---|---|---|
 | `cnet-home` | 192.168.148.0/24 | 2001:db8:4cbd:1::/64 | libvirt network, bridge `cnet-home0`, behind the NAT of `homegw` |
 | `cnet-cgn` | 192.168.217.0/24 | 2001:db8:4cbd:100::/64, from the delegated prefix 2001:db8:4cbd:100::/56 | libvirt network, bridge `cnet-cgn0`, behind the NAT of `cgnhomegw` and the CG-NAT of `acccgn` |
-| `cnet-dmz` | 203.0.113.0/24 | 2001:db8:9ec3:1::/64 | libvirt network, bridge `cnet-dmz0` |
+| `cnet-cloud` | 203.0.113.0/24 | 2001:db8:9ec3:1::/64 | libvirt network, bridge `cnet-cloud0`, the public network of the hosting provider |
 | Compose | 198.51.100.0/24 | 2001:db8:9ec3:2::/64 | Docker network `internetinabox_default`, bridge `cnet-inetbox0` |
 | Loopbacks, links and LANs of the routers | 198.18.0.0/15, 192.0.2.0/24 and 240.0.0.0/16, see below | /64 prefixes of 2001:db8::/32 | lab links |
 | WAN link of `cgnhomegw` | 100.72.13.216/30 | 2001:db8:4cbd:6::/64 | lab link |
@@ -196,7 +196,7 @@ The three libvirt networks have no address of the host, no DHCP of libvirt and n
 The lab serves them.
 A VM on `cnet-home` gets an address from 192.168.148.100 to 192.168.148.199 and a SLAAC address.
 A VM on `cnet-cgn` gets an address from 192.168.217.100 to 192.168.217.199 and a SLAAC address.
-A VM on `cnet-dmz` gets an address from 203.0.113.100 to 203.0.113.199 and a SLAAC address.
+A VM on `cnet-cloud` gets an address from 203.0.113.100 to 203.0.113.199 and a SLAAC address.
 The table `LINKS` of the script holds each address of the lab.
 
 ## The routing design
@@ -218,7 +218,7 @@ The roles of the routers:
 
 - The access provider has two edge routers for its customers. `accedge` serves `cnet-home`, `accedge2` serves `cnet-cgn`. `acccgn` is the CG-NAT. It sits between `accedge2` and the rest of the network, so each IPv4 packet of `cnet-cgn` passes it. The two aggregation routers `accagg1` and `accagg2` connect the edge to the two core routers `acccore1` and `acccore2`. `accborder` is the border router to Tier-1 network A.
 - Each Tier-1 network has two sites with two core routers each. The four core routers form a ring. In Tier-1 network A, `t1aedge` at the first site connects the access provider. `t1apeer` at the second site connects Tier-1 network B, and `t1aedge2` connects AS 64500. In Tier-1 network B, `t1bpeer` at the first site connects Tier-1 network A. `t1bedge` at the second site connects the hosting provider, and `t1bedge2` connects AS 64500.
-- The hosting provider has a border router, two core routers, and one router for each server network: `servergw` for `cnet-dmz` and `appgw` for the Compose project.
+- The hosting provider has a border router, two core routers, and one router for each server network: `servergw` for `cnet-cloud` and `appgw` for the Compose project.
 - In AS 64500, `ineta` connects Tier-1 network A and `inetb` connects Tier-1 network B. `internet` between them holds the exit.
 
 eBGP connects the autonomous systems.
@@ -239,9 +239,9 @@ Inside an autonomous system, several paths of the same length can lead to the sa
 IS-IS then uses all of them.
 These paths have the same number of routers.
 
-- The path from `cnet-home` to `cnet-dmz` has 16 routers: `homegw`, `accedge`, `accagg1` or `accagg2`, `acccore1` or `acccore2`, `accborder`, `t1aedge`, two core routers of Tier-1 network A, `t1apeer`, `t1bpeer`, two core routers of Tier-1 network B, `t1bedge`, `hostborder`, `hostcore1` or `hostcore2`, and `servergw`.
+- The path from `cnet-home` to `cnet-cloud` has 16 routers: `homegw`, `accedge`, `accagg1` or `accagg2`, `acccore1` or `acccore2`, `accborder`, `t1aedge`, two core routers of Tier-1 network A, `t1apeer`, `t1bpeer`, two core routers of Tier-1 network B, `t1bedge`, `hostborder`, `hostcore1` or `hostcore2`, and `servergw`.
 - When the peering link goes down, the traffic takes the path through the AS 64500: `t1aedge2`, `ineta`, `internet`, `inetb` and `t1bedge2`. That path has 18 routers.
-- The path from `cnet-cgn` to `cnet-dmz` or to the Compose project has 17 routers. It starts with `cgnhomegw`, `accedge2` and `acccgn`.
+- The path from `cnet-cgn` to `cnet-cloud` or to the Compose project has 17 routers. It starts with `cgnhomegw`, `accedge2` and `acccgn`.
 
 ## Delay and speed
 
@@ -255,8 +255,8 @@ The tables `DELAYS` and `SPEEDS` of the script hold the values.
 - The other links are in one city and have no delay.
 - The access lines of the two homes, `accedge` to `homegw` and `accedge2` to `cgnhomegw`, have 100 Mbit/s down to the home and 40 Mbit/s up, as a VDSL line.
 
-The path from `cnet-home` to `cnet-dmz` crosses three long lines: 10 + 15 + 10 ms.
-So a ping from a VM on `cnet-home` to a VM on `cnet-dmz` takes at least 70 ms.
+The path from `cnet-home` to `cnet-cloud` crosses three long lines: 10 + 15 + 10 ms.
+So a ping from a VM on `cnet-home` to a VM on `cnet-cloud` takes at least 70 ms.
 In the test, it took about 71 ms.
 After `link t1apeer t1bpeer down`, the path through AS 64500 crosses a line of Tier-1 network A and the two lines of AS 64500: 10 + 15 + 15 = 40 ms in each direction.
 
@@ -275,15 +275,15 @@ The hosting provider is modelled on a large cloud.
 Such a cloud numbers its own routers from the old class E range 240.0.0.0/4, which never appears on the internet, and keeps its public addresses for its customers.
 
 - The loopbacks of the five routers are 240.0.0.1 to 240.0.0.5. The links between them are in 240.0.1.0/24. IS-IS and iBGP inside the provider run between these addresses.
-- No route of 240.0.0.0/4 goes into BGP. Over IPv4, the other providers learn only the networks of the customers, 203.0.113.0/24 of `cnet-dmz` and 198.51.100.0/24 of the Compose project, and the link from `hostborder` to `t1bedge` in the block of Tier-1 network B. IPv6 of the provider is as in the other systems.
+- No route of 240.0.0.0/4 goes into BGP. Over IPv4, the other providers learn only the networks of the customers, 203.0.113.0/24 of `cnet-cloud` and 198.51.100.0/24 of the Compose project, and the link from `hostborder` to `t1bedge` in the block of Tier-1 network B. IPv6 of the provider is as in the other systems.
 - No router outside the provider has a route to 240.0.0.0/4. The router `internet` has a blackhole route for it, so a packet to it from another network ends there and does not leave by the exit. From the homes, the routers of the provider do not answer at their addresses in 240.0.0.0/16. The networks of the customers answer as before.
-- A trace from a home to `cnet-dmz` shows `hostborder` with its address on the link to `t1bedge`, then `hostcore1` or `hostcore2`, then `servergw`, both with addresses of 240.0.1.0/24. A router sends its ICMP errors from the address of its link toward the sender. The reverse lookup of these addresses gives the names of the routers.
+- A trace from a home to `cnet-cloud` shows `hostborder` with its address on the link to `t1bedge`, then `hostcore1` or `hostcore2`, then `servergw`, both with addresses of 240.0.1.0/24. A router sends its ICMP errors from the address of its link toward the sender. The reverse lookup of these addresses gives the names of the routers.
 - The routers of the provider are set up as all other routers: Containernet gives them their addresses, and their `frr.conf` has no special command. FRR 10.4 and later take an address of 240.0.0.0/4 as any other address. FRR before 10.4 needs the command `allow-reserved-ranges` for it, so the lab does not run on an older FRR.
 
 ## The rented server
 
 `vps1` is a server that a customer rents from the hosting provider, as a small cloud instance.
-It is on `cnet-dmz` with 203.0.113.10 and 2001:db8:9ec3:1::10, and its name is `vps1.bigcloud.example`.
+It is on `cnet-cloud` with 203.0.113.10 and 2001:db8:9ec3:1::10, and its name is `vps1.bigcloud.example`.
 The example builds its image `containernet_example:systemd` from `examples/example-containers/Dockerfile.systemd` at its first start.
 
 systemd is the main process (PID 1) of the container, as on a real server.
@@ -586,7 +586,7 @@ Not tested.
 ```
 sudo virsh net-destroy cnet-home; sudo virsh net-undefine cnet-home
 sudo virsh net-destroy cnet-cgn; sudo virsh net-undefine cnet-cgn
-sudo virsh net-destroy cnet-dmz; sudo virsh net-undefine cnet-dmz
+sudo virsh net-destroy cnet-cloud; sudo virsh net-undefine cnet-cloud
 docker compose -p internetinabox down
 sudo env PATH="$PATH" mn -c
 ```

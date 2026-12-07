@@ -30,7 +30,7 @@ from mininet.util import numCores, quietRun
 from test_vmnet import DHCP, inVm, sh, vm
 
 SRC = os.path.join( os.path.dirname( os.path.abspath( __file__ ) ), '..' )
-BRIDGES = ( 'cnsh-home0', 'cnsh-dmz0', 'cnsh-cgn0' )  # as LIBVIRT
+BRIDGES = ( 'cnsh-home0', 'cnsh-cloud0', 'cnsh-cgn0' )  # as LIBVIRT
 VMS = ( 'cnsha', 'cnshb', 'cnshc' )  # the VM stand-ins on BRIDGES
 WEB = ( '198.51.100.10', '2001:db8:9ec3:2:42:c6ff:fe33:640a' )
 NAT64 = ip_network( '2001:db8:3380:64::/96' )
@@ -489,7 +489,7 @@ class testInternetinabox( unittest.TestCase ):
                            'this machine is Podman' )
         found = self.lab()
         net = self.net
-        home, dmz, cgn = ( found[ ns ] for ns in VMS )
+        home, pub, cgn = ( found[ ns ] for ns in VMS )
         # 36 routers in five autonomous systems. lab() counted their BGP
         # sessions and IS-IS adjacencies.
         self.assertEqual( len( ROUTERS ), 36 )
@@ -567,31 +567,31 @@ class testInternetinabox( unittest.TestCase ):
         self.assertEqual( dns( '2001:db8:3380:64::1', 12 ), [ 'NXDOMAIN' ] )
         self.assertFalse( counted( net[ 'dhcpdns' ].netCmd(
             'iptables -v -x -n -L OUTPUT' ), ROUTERS[ 'internet' ][ 1 ] ) )
-        # 16 routers from home to dmz. The NAT of homegw: the dmz stand-in
-        # sees the address of homegw at its provider, and the home network
-        # has no route from the outside.
+        # 16 routers from home to cnet-cloud. The NAT of homegw: the cloud
+        # stand-in sees the address of homegw at its provider, and the home
+        # network has no route from the outside.
         ipt = 'ip netns exec %s iptables ' % VMS[ 1 ]
         sh( ipt + '-A INPUT -s 198.18.65.2 -p icmp --icmp-type '
             'echo-request' )
         for v in 0, 1:
-            self.assertEqual( until( lambda: ping( VMS[ 0 ], dmz[ v ] ), 10 ),
+            self.assertEqual( until( lambda: ping( VMS[ 0 ], pub[ v ] ), 10 ),
                               48 )
             self.assertEqual( until( lambda: ping( VMS[ 1 ], home[ 1 ] ),
                                      10 ), 48 )
         self.assertTrue( counted( quietRun( ipt + '-v -x -n -L INPUT' ),
                                   '198.18.65.2' ) )
         self.assertIsNone( ping( VMS[ 1 ], home[ 0 ] ) )
-        self.lines( dmz )
-        self.cloud( dmz )
+        self.lines( pub )
+        self.cloud( pub )
         # A reset that conntrack marks INVALID passes no NAT rule: homegw
         # and internet drop it, so that it does not leave with the address
-        # that the NAT hides. The dmz stand-in and the exit of internet
+        # that the NAT hides. The cloud stand-in and the exit of internet
         # count such packets.
         inet = net[ 'internet' ]
         sh( ipt + '-A INPUT -s 192.168.148.0/24' )
         inet.netCmd( 'iptables -t mangle -A POSTROUTING -o internet-eth2 -p '
                      'tcp --tcp-flags RST RST' )
-        inVm( VMS[ 0 ], sys.executable, '-c', RST, dmz[ 0 ] )
+        inVm( VMS[ 0 ], sys.executable, '-c', RST, pub[ 0 ] )
         inVm( VMS[ 1 ], sys.executable, '-c', RST,
               hop( 'internet', 'uplinknat', 4 ) )
         time.sleep( 2 )
@@ -627,13 +627,13 @@ class testInternetinabox( unittest.TestCase ):
             self.assertTrue( until( lambda: ping( VMS[ 0 ], WEB[ v ] ), 10 ) )
             self.assertEqual( until( lambda: ping( VMS[ 1 ], WEB[ v ] ), 10 ),
                               61 )
-        # web reaches the dmz stand-in with its own IPv6 address
+        # web reaches the cloud stand-in with its own IPv6 address
         # A counter rule in the stand-in counts the echo requests by source
         ip6t = 'ip netns exec %s ip6tables ' % VMS[ 1 ]
         sh( ip6t + '-A INPUT -s %s -p ipv6-icmp --icmpv6-type echo-request'
             % WEB[ 1 ] )
         self.assertTrue( until( lambda: ' 0% packet loss' in service(
-            'web', 'ping -6 -c 1 -W 2 ' + dmz[ 1 ] ), 10 ) )
+            'web', 'ping -6 -c 1 -W 2 ' + pub[ 1 ] ), 10 ) )
         self.assertRegex( quietRun( ip6t + '-v -x -n -L INPUT' ),
                           r'(?m)^\s*[1-9]\d*\s+\d+\s.*%s' % WEB[ 1 ] )
         self.assertTrue( until( lambda: '198.18.82.10' in service(
@@ -644,7 +644,7 @@ class testInternetinabox( unittest.TestCase ):
         self.assertEqual( until( web, 15 ), [ WEB[ 1 ] ] )
         print( 'web after restart: route and address after %.0f s'
                % ( time.time() - start ) )
-        self.cgnHome( home, dmz, cgn )
+        self.cgnHome( home, pub, cgn )
         self.server()
         # TFTP from the lab to the service
         for url in ( 'tftp://%s/marker' % WEB[ 0 ],
@@ -677,7 +677,7 @@ class testInternetinabox( unittest.TestCase ):
             start = time.time()
             for v in 0, 1:
                 self.assertEqual( until( lambda: ping(
-                    VMS[ 0 ], dmz[ v ] ) == hops, 30 ), True )
+                    VMS[ 0 ], pub[ v ] ) == hops, 30 ), True )
             print( 'link %s: %d routers after %.0f s'
                    % ( status, 64 - hops, time.time() - start ) )
             if status == 'down':
@@ -782,10 +782,10 @@ class testInternetinabox( unittest.TestCase ):
         self.tearDown()
         self.assertHost( list( self.before ) )
 
-    def lines( self, dmz ):
+    def lines( self, pub ):
         """The delay of the long lines and the speed of the home line.
-           dmz: the addresses of the dmz stand-in."""
-        # From the home to dmz, the path crosses one of the two lines
+           pub: the addresses of the cloud stand-in."""
+        # From the home to cnet-cloud, the path crosses one of the two lines
         # between the sites of each Tier-1 network and the peering link
         groups = ( ( ( 't1acore2', 't1acore3' ), ( 't1acore4', 't1acore1' ) ),
                    ( ( 't1apeer', 't1bpeer' ), ),
@@ -793,7 +793,7 @@ class testInternetinabox( unittest.TestCase ):
         least, most = ( 2 * sum( f( int( DELAYS[ l ][ :-2 ] ) for l in g )
                                  for g in groups ) for f in ( min, max ) )
         with self.subTest( 'delay of the long lines' ):
-            for addr in dmz:
+            for addr in pub:
                 best = rtt( VMS[ 0 ], addr )
                 print( 'round trip from the home to %s: %s ms, the long lines '
                        'give %d ms' % ( addr, best, least ) )
@@ -832,10 +832,10 @@ class testInternetinabox( unittest.TestCase ):
             self.assertTrue( until( lambda: ping( VMS[ 0 ], gw ), 10 ) )
             self.assertTrue( until( lambda: ping( VMS[ 0 ], WEB[ 0 ] ), 10 ) )
 
-    def cloud( self, dmz ):
+    def cloud( self, pub ):
         """The hosting provider numbers its routers and the links between
            them from 240.0.0.0/16, and no route of 240.0.0.0/4 leaves it.
-           dmz: the addresses of the dmz stand-in."""
+           pub: the addresses of the cloud stand-in."""
         net = self.net
         cloud, classe = ip_network( '240.0.0.0/16' ), ip_network( CLASSE )
         hosts = [ n for n, ( asn, _, _ ) in ROUTERS.items() if asn == 64498 ]
@@ -882,10 +882,10 @@ class testInternetinabox( unittest.TestCase ):
         # it from 240.0.0.0/16, the 16th router is servergw
         with self.subTest( 'trace from the home through the provider' ):
             border = hop( 't1bedge', 'hostborder', 4 )
-            self.assertEqual( until( lambda: ping( VMS[ 0 ], dmz[ 0 ], 14 ),
+            self.assertEqual( until( lambda: ping( VMS[ 0 ], pub[ 0 ], 14 ),
                                      10 ), border )
             for ttl in 15, 16:
-                src = until( lambda: ping( VMS[ 0 ], dmz[ 0 ], ttl ), 10 )
+                src = until( lambda: ping( VMS[ 0 ], pub[ 0 ], ttl ), 10 )
                 self.assertTrue( src and ip_address( src ) in cloud, src )
         # The routers of the provider do not answer the homes at their
         # addresses, and a packet to 240.0.0.0/4 from each network of the
@@ -1039,11 +1039,11 @@ class testInternetinabox( unittest.TestCase ):
             self.assertNotIn( 'inet6', vps.netCmd(
                 'ip -6 address show dev eth0 scope global' ) )
 
-    def cgnHome( self, home, dmz, cgn ):
+    def cgnHome( self, home, pub, cgn ):
         """The home behind the CG-NAT, with the IPv4 and IPv6 addresses of
            its stand-in cgn: two NAT steps for IPv4, for IPv6 a prefix by
-           DHCPv6 and a firewall. home and dmz: the addresses of the home
-           stand-in without a firewall and of the dmz stand-in."""
+           DHCPv6 and a firewall. home and pub: the addresses of the home
+           stand-in without a firewall and of the cloud stand-in."""
         net = self.net
         # The shared address space is only on the link from cgnhomegw to
         # its provider, and no route to it leaves AS 64496 (RFC 6598). A
@@ -1106,7 +1106,7 @@ class testInternetinabox( unittest.TestCase ):
             self.assertRegex( net[ name ].netCmd(
                 'iptables -t nat -v -x -n -L POSTROUTING' ),
                 r'(?m)^\s*[1-9]\d*\s+\d+\s+%s ' % target )
-        # The dmz stand-in sees a datagram of the CG-NAT home from an
+        # The cloud stand-in sees a datagram of the CG-NAT home from an
         # address of the pool. Nobody outside reaches that address, also
         # while the CG-NAT holds its translation.
         recv = subprocess.Popen( [ 'ip', 'netns', 'exec', VMS[ 1 ],
@@ -1115,7 +1115,7 @@ class testInternetinabox( unittest.TestCase ):
                                  universal_newlines=True )
 
         def sent():
-            inVm( VMS[ 2 ], sys.executable, '-c', SEND, dmz[ 0 ] )
+            inVm( VMS[ 2 ], sys.executable, '-c', SEND, pub[ 0 ] )
             return recv.poll() is not None
 
         try:
@@ -1145,7 +1145,7 @@ class testInternetinabox( unittest.TestCase ):
         try:
             self.assertTrue( until( lambda: inVm(
                 VMS[ 2 ], sys.executable, '-c', CONNECT,
-                dmz[ 1 ] ).strip() == 'open', 10 ) )
+                pub[ 1 ] ).strip() == 'open', 10 ) )
         finally:
             srv.kill()
             srv.wait()
@@ -1154,14 +1154,14 @@ class testInternetinabox( unittest.TestCase ):
         for addr in cgn[ 0 ], '100.72.13.218':
             self.assertIsNone( ping( VMS[ 1 ], addr ) )
         # A reset that conntrack marks INVALID: cgnhomegw drops it from the
-        # home network, acccgn from cgnhomegw. The dmz stand-in counts
+        # home network, acccgn from cgnhomegw. The cloud stand-in counts
         # packets with the hidden addresses.
         ipt = 'ip netns exec %s iptables ' % VMS[ 1 ]
         for src in '192.168.217.0/24', CGN[ 0 ]:
             sh( ipt + '-A INPUT -s ' + src )
-        inVm( VMS[ 2 ], sys.executable, '-c', RST, dmz[ 0 ] )
+        inVm( VMS[ 2 ], sys.executable, '-c', RST, pub[ 0 ] )
         self.assertEqual( gw.netPexec( [ sys.executable, '-c', RST,
-                                         dmz[ 0 ] ] )[ 2 ], 0 )
+                                         pub[ 0 ] ] )[ 2 ], 0 )
         # A packet to the shared address space from each network of the
         # lab ends in the lab: the exit of internet counts none
         inet = net[ 'internet' ]
