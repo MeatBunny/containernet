@@ -220,7 +220,8 @@ In the default form, the bridge in the column "Kind" is the network.
 A VM on `cnet-home` gets an address from 192.168.148.100 to 192.168.148.199 and a SLAAC address from OpenWrt.
 A VM on `cnet-cgn` gets an address from 192.168.217.100 to 192.168.217.199 and a SLAAC address.
 A VM on `cnet-cloud` gets an address from 203.0.113.100 to 203.0.113.199 and a SLAAC address.
-The table `LINKS` of the script holds each address of the lab.
+The tables of the script hold the addresses of the lab: `LINKS` those of the links, `ROUTERS` the loopbacks, `PCS` the home PCs and `NAT64` the pool of NAT64.
+The Compose services get theirs from the override file `internetinabox.yaml`.
 
 ## The routing design
 
@@ -526,7 +527,8 @@ Before the first router advertisement, the example checks that the host takes no
 The Docker network must have no IPv6, and each bridge must have `accept_ra` 0 or IPv6 off.
 Else the example stops.
 
-The exit link `uplinknat-eth0` is the one lab interface on the host.
+The exit link `uplinknat-eth0` is the one lab interface on the host with an address of the lab.
+The other lab interfaces on the host, such as `homepc-br`, `cgnhomepc-br` and the veth pairs of `addExternal()`, have no address of the lab.
 It has the addresses 192.0.2.73/30 and 2001:db8:3380:3::1/64, so that each network of the lab has IPv6.
 The example sets its `accept_ra` to 0 when the link exists, before the first router starts.
 So the host takes no route and no address from the lab on it.
@@ -760,7 +762,7 @@ Not tested.
 sudo virsh net-destroy cnet-home; sudo virsh net-undefine cnet-home
 sudo virsh net-destroy cnet-cgn; sudo virsh net-undefine cnet-cgn
 sudo virsh net-destroy cnet-cloud; sudo virsh net-undefine cnet-cloud
-docker compose -p internetinabox down
+sudo docker compose -p internetinabox down
 sudo env PATH="$PATH" mn -c
 ```
 
