@@ -61,7 +61,7 @@ The lab needs a machine of at least this size:
 | Memory | 4 GB free | While the lab ran with its routing up, the machine used about 1.34 GB more than before. |
 | CPU | 2 cores | While the routing came up, the routers used up to 1.2 cores. At rest, they used less than 0.2 cores. |
 | Disk | 2 GB free | The router image `containernet_example:frr3` uses 362 MB with the containerd image store of Docker 29, or about 248 MB with the older image store. Its unpacked copy uses 256 MB. The image `containernet_example:systemd` of `vps1` uses 212 MB. The image of OpenWrt uses about 20 MB, its download about 5 MB. |
-| Time | 3 minutes for the first start | The build of the router image took about 26 seconds, the unpack of the image about 5 seconds. The start of the lab took about 36 seconds. All 122 BGP sessions (61 router pairs, each with an IPv4 and an IPv6 session) and 47 IS-IS adjacencies were up about 33 seconds later. The stop took about 10 seconds, of which OpenWrt takes about 4.5 seconds to power off. |
+| Time | 3 minutes for the first start | The build of the router image took about 26 seconds, the unpack of the image about 5 seconds. The start of the lab took about 36 seconds. All 122 BGP sessions (61 router pairs, each with an IPv4 and an IPv6 session) and 47 IS-IS adjacencies were up about 1 second later. The stop took about 10 seconds, of which OpenWrt takes about 4.5 seconds to power off. |
 
 The measurements come from tests on machines with 4 cores and 8 or 16 GB of memory.
 The CPU values come from a test with the routers in Docker hosts.
@@ -248,6 +248,7 @@ The roles of the routers:
 eBGP connects the autonomous systems.
 The two Tier-1 networks meet on the private peering link `t1apeer` to `t1bpeer`.
 Inside each autonomous system, IS-IS carries the loopbacks and the links, and iBGP runs between the loopbacks.
+A router sends a new LSP of IS-IS up to once a second (`lsp-gen-interval 1`), so the iBGP sessions come up with the IS-IS adjacencies. With the default interval of FRR, the iBGP sessions came up only about 30 seconds after the start.
 
 The access provider and the two Tier-1 networks use route reflectors for iBGP.
 A full mesh of 8 or 9 routers needs 28 or 36 iBGP sessions, and each new router needs a session to each other router.

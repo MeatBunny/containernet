@@ -486,7 +486,8 @@ class testInternetinabox( unittest.TestCase ):
                     "vtysh -c 'show isis neighbor'" ) ) )
             return ( up, adj )
 
-        result = until( lambda: routing() == ( 244, 94 ), 120 )
+        # Without lsp-gen-interval 1, each iBGP session waits about 30 s
+        result = until( lambda: routing() == ( 244, 94 ), 15 )
         print( 'BGP sessions and IS-IS adjacencies: %s after %.0f s'
                % ( routing(), time.time() - start ) )
         self.assertTrue( result )

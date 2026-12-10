@@ -557,6 +557,8 @@ def frrConf( name ):
                  ' ipv6 router isis ' + isis, ' isis passive',
                  'router isis ' + isis, ' is-type level-2-only',
                  ' metric-style wide',
+                 # The LSP of a new adjacency after 1 s, not 30
+                 ' lsp-gen-interval 1',
                  ' net 49.0001.%s.%s.%s.00' % ( d[ :4 ], d[ 4:8 ], d[ 8: ] ) ]
         # iBGP: a full mesh, or each reflector with all other routers
         rrs = REFLECTORS.intersection( mates + [ name ] )
