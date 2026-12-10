@@ -35,9 +35,14 @@ else
 fi
 # ENGINE: the container engine behind the docker command, docker or podman
 case $(sudo docker --version 2> /dev/null) in podman*) ENGINE=podman ;; *) ENGINE=docker ;; esac
-# PLAY: the playbook command of README-beta.md. A Podman install needs the engine again.
+# PLAY: the playbook command of README-beta.md. A Podman install needs the
+# engine again, an install from a mirror of the Docker apt repository
+# (DOCKER_REPO_MIRROR in the environment) the mirror.
 PLAY=(sudo ansible-playbook -i "localhost," -c local)
 [ "$ENGINE" = docker ] || PLAY+=(-e containernet_engine=$ENGINE)
+[ -z "${DOCKER_REPO_MIRROR:-}" ] || PLAY+=(-e docker_repo_mirror=$DOCKER_REPO_MIRROR)
+# DOCKER_REPO_MIRROR: docker_repo_mirror of the playbook
+DOCKER_REPO_MIRROR=${DOCKER_REPO_MIRROR:-$(sed -n 's/^ *docker_repo_mirror: *//p' ansible/install.yml)}
 pass() { echo "PASS: $*"; exit 0; }
 fail() { echo "FAIL: $*"; exit 1; }
 skip() { echo "SKIP: $*"; exit 77; }

@@ -94,6 +94,8 @@ The playbook installs the system packages, Docker and Open vSwitch. It builds an
 
 The clone can have any name and can be in any directory. Give the playbook the path to the `ansible/install.yml` file of your clone. You can run the playbook again at any time, for example after a `git pull`. To install Podman instead of Docker, follow [doc/podman.md](doc/podman.md).
 
+With `-e docker_repo_mirror=<URL>`, the playbook takes Docker CE from a mirror of the Docker apt repository with the directories `ubuntu` and `debian`. The default is `https://download.docker.com/linux`. The key of the repository still comes from `download.docker.com`, and apt checks the signature as before.
+
 Finally, install Containernet in a Python virtual environment (venv). The supported systems do not let `pip` install packages into the Python of the system, not even as root. If you try, `pip` stops with the error `externally-managed-environment` (see PEP 668). Create the venv in the clone and activate it:
 
 ```bash

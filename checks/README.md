@@ -52,7 +52,8 @@ The mark:
 1. Write `checks/NN-name.sh`. `NN` sets the order. The second line names what the check proves.
 2. Start the check with `. "$CHECKS/lib.sh"`. `lib.sh` gives these variables and functions:
    - `ENGINE`: the container engine behind the `docker` command, `docker` or `podman`.
-   - `PLAY`: the playbook command of `README-beta.md` as an array. With Podman, it has `-e containernet_engine=podman`.
+   - `DOCKER_REPO_MIRROR`: `docker_repo_mirror` of the playbook, the Docker apt repository or a mirror of it. The environment of the checks can set it, else it is the default of `ansible/install.yml`.
+   - `PLAY`: the playbook command of `README-beta.md` as an array. With Podman, it has `-e containernet_engine=podman`, with `DOCKER_REPO_MIRROR` from the environment `-e docker_repo_mirror=$DOCKER_REPO_MIRROR`.
    - `root <command>`: the command as root with the venv first on `PATH`.
    - `pass`, `fail`, `skip` and `infra`: print the text and exit with the code of the result.
    - `need <text> <command...>`: run the command. When it fails, the check fails with the text.

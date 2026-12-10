@@ -1,5 +1,5 @@
 #!/bin/bash
-# The README playbook install left OVS active and enabled at boot, the OVS test controller stopped and disabled, the Mininet packages (iproute2, xhost, pycodestyle), the OVS test controller program (on Rocky Linux built by the playbook from the source of the installed OVS, and not again by a second run), mnexec with its version and man page, the Docker repository of the distribution rule (none when the playbook kept the Docker of the machine), Docker and containerd active and enabled at boot (with Podman: the Podman packages, its API socket, podman-compose of podman_compose_version and its dependencies of podman_compose_requirements from PyPI, and nothing else, in the venv /opt/podman-compose with a link on the PATH, the drop-in of containers.conf that names it as the provider of docker compose and podman compose, no other Compose program and nothing of the Docker repository), NetworkManager (if active) with the unmanaged devices of the playbook and the lab devices unmanaged; the playbook also runs from a clone with another name, and mn --test pingall works
+# The README playbook install left OVS active and enabled at boot, the OVS test controller stopped and disabled, the Mininet packages (iproute2, xhost, pycodestyle), the OVS test controller program (on Rocky Linux built by the playbook from the source of the installed OVS, and not again by a second run), mnexec with its version and man page, the Docker repository of docker_repo_mirror (DOCKER_REPO_MIRROR) and of the distribution rule (none when the playbook kept the Docker of the machine), Docker and containerd active and enabled at boot (with Podman: the Podman packages, its API socket, podman-compose of podman_compose_version and its dependencies of podman_compose_requirements from PyPI, and nothing else, in the venv /opt/podman-compose with a link on the PATH, the drop-in of containers.conf that names it as the provider of docker compose and podman compose, no other Compose program and nothing of the Docker repository), NetworkManager (if active) with the unmanaged devices of the playbook and the lab devices unmanaged; the playbook also runs from a clone with another name, and mn --test pingall works
 . "$CHECKS/lib.sh"
 trap clean_mn EXIT
 
@@ -122,12 +122,12 @@ else
         echo "no $src, the playbook kept the Docker of the machine: $kept"
         eng="Docker of the machine: $kept"
     else
-        echo "expected Docker repository: linux/$os $suite"; cat "$src" || fail "the playbook did not write $src"
-        grep -qx "URIs: https://download.docker.com/linux/$os" "$src" || fail "$src does not use linux/$os"
+        echo "expected Docker repository: $DOCKER_REPO_MIRROR/$os $suite"; cat "$src" || fail "the playbook did not write $src"
+        grep -qxF "URIs: $DOCKER_REPO_MIRROR/$os" "$src" || fail "$src does not use $DOCKER_REPO_MIRROR/$os"
         grep -qx "Suites: $suite" "$src" || fail "$src does not use suite $suite"
         apt-cache policy docker-ce | sed -n '1,8p'
-        apt-cache policy docker-ce | grep -q "download.docker.com/linux/$os $suite" || fail "docker-ce does not come from linux/$os $suite"
-        eng="Docker linux/$os $suite"
+        apt-cache policy docker-ce | grep -qF " $DOCKER_REPO_MIRROR/$os $suite/" || fail "docker-ce does not come from $DOCKER_REPO_MIRROR/$os $suite"
+        eng="Docker $DOCKER_REPO_MIRROR/$os $suite"
     fi
     dv=$(sudo docker version --format '{{.Server.Version}}' 2>&1); echo "Docker server: $dv"
     [[ $dv =~ ^[0-9]+\. ]] || fail "the Docker server does not answer"
