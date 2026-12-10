@@ -587,8 +587,11 @@ class testInternetinabox( unittest.TestCase ):
                 r'DHCPOFFER\((dhcpdns-eth\d)\)', net[ 'dhcpdns' ].cmd(
                     'cat /var/log/dnsmasq.log' ) ) ),
                 { 'dhcpdns-eth%d' % i for i in range( 2 ) } )
-        net[ 'dhcpdns' ].netCmd( 'iptables -A OUTPUT -d %s -p udp --dport '
-                                 '53' % ROUTERS[ 'internet' ][ 1 ] )
+        # Lab names only: ntpd of homegw asks for the NTP pool at any time
+        for zone in '|04|arpa|00|', '|07|example|00|':
+            net[ 'dhcpdns' ].netCmd(
+                "iptables -A OUTPUT -d %s -p udp --dport 53 -m string --algo "
+                "bm --hex-string '%s'" % ( ROUTERS[ 'internet' ][ 1 ], zone ) )
         # DNS of the lab: a name of each organisation with its IPv4 and
         # IPv6 address, and the reverse lookup of these addresses and of
         # link addresses of the node. web has the name of the Compose
