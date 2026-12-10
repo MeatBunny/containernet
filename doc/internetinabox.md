@@ -130,6 +130,10 @@ If the FRR project signs with another key, the build stops at `apt-get update`.
 `FRR_KEY` is the key that signs the file `InRelease` of the repository. `keys.gpg` of the repository holds it, but the page https://deb.frrouting.org/ does not list it: the page lists three other keys.
 So the page cannot confirm a new key either. `gpg --list-packets` on the signature of `InRelease` shows the fingerprint of the new key. Have the FRR project confirm it, then change `FRR_KEY`.
 The build also stops if `frr` does not come from the repository of the FRR project.
+To build the image from a mirror of the repository, set the environment variable `FRR_MIRROR` of the example to the URL of the mirror, for example `sudo env PATH="$PATH" FRR_MIRROR=http://mirror.example/frr python3 examples/internetinabox.py`.
+The key `keys.gpg` still comes from https://deb.frrouting.org/, and apt checks the signature as before.
+In the same way, `DEBIAN_MIRROR` gives both images the Debian packages from a mirror of the Debian archive with the directories `debian` and `debian-security`, for example `DEBIAN_MIRROR=http://mirror.example`. The default is `http://deb.debian.org`.
+Each value must be a plain `http` or `https` URL of the letters, the digits and the characters `-._~:/@%[]!$'()*+,;=`, else the example stops before it makes anything: a newline, a space, `#`, `&` or a backslash could add a field such as `Trusted` to the apt sources. A slash at the end does not count.
 
 ## The routers
 

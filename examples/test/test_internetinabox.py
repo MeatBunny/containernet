@@ -1625,6 +1625,36 @@ class testInternetinabox( unittest.TestCase ):
         self.assertIn( 'the device %s exists' % bridge, p.stdout )
         self.assertNotIn( 'net-define', calls )
 
+    def example( self, env ):
+        "Run the example with env, return its exit code and its output"
+        p = subprocess.run( [ sys.executable, os.path.join(
+            SRC, 'internetinabox.py' ) ], env=dict( os.environ, **env ),
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT,
+                            universal_newlines=True, timeout=300 )
+        return p.returncode, p.stdout
+
+    def testMirrorRefused( self ):
+        """FRR_MIRROR or DEBIAN_MIRROR that is no plain http or https URL
+           ends the example with exit code 1 before it makes anything. A
+           newline would add a field such as Trusted to the apt sources.
+           The device of a bridge of the lab stops an example that takes
+           the value."""
+        bridge = LIBVIRT[ 0 ][ 1 ]
+        sh( 'ip link add %s type bridge' % bridge )
+        self.addCleanup( subprocess.call, [ 'ip', 'link', 'del', bridge ] )
+        for var in 'FRR_MIRROR', 'DEBIAN_MIRROR':
+            for url in ( 'http://mirror.example/x\nTrusted: yes',
+                         'http://mirror.example/x Trusted=yes',
+                         'http://mirror.example/x#', 'http://mirror.example/&',
+                         'http://mirror.example/x\\',
+                         'ftp://mirror.example/x' ):
+                with self.subTest( var=var, url=url ):
+                    rc, out = self.example( { var: url } )
+                    self.assertEqual( rc, 1, out )
+                    self.assertIn( '%s must be a plain http or https URL'
+                                   % var, out )
+
     def testRootsPrivate( self ):
         """Only root reaches the unpacked router image, also when an
            earlier start left it open: it has setuid programs and a tmp

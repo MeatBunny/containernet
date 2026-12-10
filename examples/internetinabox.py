@@ -620,6 +620,27 @@ def resolvers():
     return []
 
 
+def mirrors():
+    """FRR_MIRROR and DEBIAN_MIRROR of the environment: mirrors of the
+       repository of the FRR project and of the Debian archive. The value
+       goes into the apt sources of the images, so it must be a plain http
+       or https URL: no whitespace, #, & or backslash, which could add a
+       field such as Trusted to the apt sources.
+       returns: { variable: URL without a trailing slash }"""
+    urls = {}
+    for var in 'FRR_MIRROR', 'DEBIAN_MIRROR':
+        url = os.environ.get( var )
+        if not url:
+            continue
+        if not re.fullmatch( r"https?://[A-Za-z0-9._~:/@%\[\]!$'()*+,;=-]+",
+                             url ):
+            sys.exit( 'internetinabox: %s must be a plain http or https URL '
+                      'of the letters, digits and -._~:/@%%[]!$\'()*+,;= '
+                      'only, not %r' % ( var, url ) )
+        urls[ var ] = url.rstrip( '/' )
+    return urls
+
+
 def image( src=HERE ):
     """Build the router image from Dockerfile.frr and the image of the
        rented server from Dockerfile.systemd if they are missing, and
@@ -632,9 +653,14 @@ def image( src=HERE ):
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL ):
             info( '*** Building %s, this can take some minutes\n' % tag )
+            args = []
+            for var, url in mirrors().items():
+                if tag == FRR or var != 'FRR_MIRROR':
+                    args += [ '--build-arg', var + '=' + url ]
             subprocess.check_call( [ 'docker', 'build', '-t', tag, '-f',
-                                     dockerfile, '.' ], cwd=os.path.join(
-                                         src, 'example-containers' ) )
+                                     dockerfile ] + args + [ '.' ],
+                                   cwd=os.path.join( src,
+                                                     'example-containers' ) )
     iid = subprocess.check_output( [ 'docker', 'image', 'inspect', '-f',
                                      '{{.Id}}', FRR ],
                                    universal_newlines=True )
@@ -1226,6 +1252,7 @@ def main():
     libvirt = parser.parse_args().libvirt
     setLogLevel( 'info' )
     ensureRoot()
+    mirrors()
     if libvirt and not shutil.which( 'virsh' ):
         sys.exit( 'internetinabox: --libvirt needs libvirt, virsh is '
                   'missing. See doc/internetinabox.md' )

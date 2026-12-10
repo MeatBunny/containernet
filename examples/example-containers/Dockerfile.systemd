@@ -4,7 +4,11 @@
 # Containernet does not run the CMD /bin/bash of the image again.
 FROM debian:13
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# The Debian archive, or a mirror of it with the directories debian and
+# debian-security (DEBIAN_MIRROR in internetinabox.py)
+ARG DEBIAN_MIRROR=http://deb.debian.org
+RUN sed -i "s#http://deb.debian.org/#${DEBIAN_MIRROR%/}/#" /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && apt-get install -y --no-install-recommends \
     lighttpd \
     systemd \
     && rm -rf /var/lib/apt/lists/*
