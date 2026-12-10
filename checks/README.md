@@ -70,7 +70,7 @@ The mark:
 
 ## Download errors
 
-A failed download is not a fault of the product. `download-errors.txt` holds the patterns of a download error, one extended regular expression on each line. Examples are HTTP 403, 429 and 5xx, a failed name lookup, a refused connection, a time-out and the Docker Hub pull limit.
+A failed download is not a fault of the product. `download-errors.txt` holds the patterns of a download error, one extended regular expression on each line. Examples are HTTP 403, 429 and 5xx, a failed name lookup, a refused connection, a time-out, the Docker Hub pull limit and the apt messages of a mirror that is out of step with itself: an index file of the wrong size or hash (a mirror in sync), the summary "Some index files failed to download" and a 404 for a pool file that the index of the mirror names. A wrong package name, a wrong suite and a repository without a valid signature give other apt messages, so they stay a fault of the product.
 
 `download <log> <command...>` runs the command. If the command fails and its output has a download error, the function waits and tries again. It makes 3 tries in all. It prints one line for each try with the exit code and the error line. After 3 tries with a download error, the check ends with `INFRA: download failed after 3 tries: <line>` and exit code 75.
 

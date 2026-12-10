@@ -10,7 +10,7 @@ b='sudo docker build -t containernet/containernet .'
 r="sudo docker run --name containernet -it --rm --privileged --pid='host' --net='host' -v /var/run/docker.sock:/var/run/docker.sock containernet/containernet"
 for c in "$b" "$r"; do grep -Fxq "$c" README-beta.md || fail "the README has no line: $c"; done
 echo "== \$ $b"
-t=$SECONDS; sudo docker build -t $img . > "$CHECK_DIR/build.log" 2>&1; rc=$?
+t=$SECONDS; download "$CHECK_DIR/build.log" sudo docker build -t $img .; rc=$?
 grep -A1 'PLAY RECAP' "$CHECK_DIR/build.log"; tail -n 3 "$CHECK_DIR/build.log"; echo "exit code $rc in $((SECONDS - t)) s"
 [ "$rc" = 0 ] || fail "the README docker build failed"
 grep -q 'failed=0' "$CHECK_DIR/build.log" || fail "the playbook in the image build failed"
