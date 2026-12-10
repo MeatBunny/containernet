@@ -1160,21 +1160,21 @@ class Containernet( Mininet ):
                                  % ( name, dnet.attrs[ 'Driver' ] ) )
             dev = ( dnet.attrs.get( 'Options' ) or {} ).get(
                 'com.docker.network.bridge.name', 'br-' + dnet.id[ :12 ] )
-            # Podman names the bridge podman<n> and does not tell it. The
-            # bridge holds the gateway address of the network.
-            gws = [ c[ 'Gateway' ] for c in
-                    ( dnet.attrs.get( 'IPAM' ) or {} ).get( 'Config' ) or []
-                    if c.get( 'Gateway' ) ]
-            if not os.path.exists( '/sys/class/net/%s' % dev ) and gws:
-                dev = ( quietRun( 'ip -o address show to ' + gws[ 0 ] ).split()
-                        or [ None, None ] )[ 1 ]
-                if not dev:
+            # The Docker API of Podman does not tell the bridge, the libpod
+            # API of Podman does. Docker answers 404.
+            api = dnet.client.api
+            pod = not os.path.exists( '/sys/class/net/' + dev ) and api.get(
+                '%s/v4.0.0/libpod/networks/%s/json' % ( api.base_url,
+                                                        dnet.id ),
+                timeout=api.timeout )
+            if pod:
+                dev = pod.json()[ 'network_interface' ]
+                if not os.path.exists( '/sys/class/net/' + dev ):
                     raise Exception(
-                        'addExternal: Docker network %s has no bridge, no '
-                        'device holds its gateway %s. Podman makes the '
-                        'bridge with the first container of the network. '
-                        'Start a container in the network first'
-                        % ( name, gws[ 0 ] ) )
+                        'addExternal: Docker network %s has no bridge %s '
+                        'yet. Podman makes the bridge with the first '
+                        'container of the network. Start a container in '
+                        'the network first' % ( name, dev ) )
             if not os.path.exists( '/sys/class/net/%s/bridge' % dev ):
                 raise Exception( 'addExternal: no bridge %s of Docker '
                                  'network %s' % ( dev, name ) )

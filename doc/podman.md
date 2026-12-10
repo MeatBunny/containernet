@@ -80,7 +80,7 @@ Containernet removes these differences, so a topology works the same on both eng
 - Containernet stops a container with a timeout of 0 before it removes the container. Podman otherwise waits 10 s before a forced removal kills a container.
 - Containernet adds the capability `NET_RAW` to each container. Docker gives it by default, and Podman does not. Without it, `ping` of a current Ubuntu image fails.
 - Containernet stops the hosts in the reverse order of their start. Podman refuses to remove a container while another container shares one of its namespaces, for example with `ipc_mode`.
-- `addExternal()` finds the bridge of a Podman network by its gateway address. Podman names the bridge `podman<n>`, and its Docker API does not give this name.
+- `addExternal()` finds the bridge of a Podman network in the libpod API of Podman. Podman names the bridge `podman<n>`, and its Docker API does not give this name. So a network in the bridge mode `unmanaged`, whose bridge has no address, works too.
 - Containernet writes the DNS servers of a host with `network_mode='none'` into its `/etc/resolv.conf`. Podman ignores them in this mode.
 - All Docker hosts share one client of the Docker API. A new client asks the engine for its version, and Podman can take seconds for this answer.
 
@@ -93,6 +93,7 @@ These differences stay:
 - Podman has no network `host`. Docker creates it by default.
 - Podman makes the bridge of a network with its first running container and removes it when the last one stops. So `addExternal()` of a Podman network needs a running container in the network.
 - Podman refuses `removeDocker()` of a container while another container shares one of its namespaces. The call gives an error line, the container stops, and `net.stop()` removes it after the other container.
+- The Docker API of Podman drops the network option `com.docker.network.bridge.inhibit_ipv4`. Podman puts the gateway address on the bridge, and the bridge has `accept_ra` 1. A network in the bridge mode `unmanaged` on a bridge of the host keeps the bridge as it is: `docker network create --interface-name <bridge> --opt mode=unmanaged --disable-dns ...`. The DNS server of Podman needs the gateway address on the bridge.
 
 ## Debian Testing (unofficial)
 
