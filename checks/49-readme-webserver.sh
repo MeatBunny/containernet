@@ -11,7 +11,7 @@ grep '^sudo docker build -f Dockerfile' "$D/README-beta.md" > "$CHECK_DIR/builds
 [ "$(wc -l < "$CHECK_DIR/builds")" = 2 ] || fail "the README does not have the two docker build commands"
 while read -r b; do
     echo "== \$ $b"; download "$CHECK_DIR/build.log" eval "$b"; rc=$?; tail -n 2 "$CHECK_DIR/build.log"
-    [ "$rc" = 0 ] || fail "exit code $rc: $b"
+    [ "$rc" = 0 ] || { show_cause "$CHECK_DIR/build.log"; fail "exit code $rc: $b"; }
 done < "$CHECK_DIR/builds"
 d=$(grep -m 1 'python3 demo.py$' "$D/README-beta.md"); echo "== README: $d"
 [ "$d" = 'sudo ../../venv/bin/python3 demo.py' ] || fail "the README demo command is not the venv form"

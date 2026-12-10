@@ -1,4 +1,5 @@
-HTTPS? Error (403|429|5[0-9][0-9])
+HTTPS? [Ee]rror (403|429|5[0-9][0-9])
+Could not fetch URL [^ ]+: (403|429|5[0-9][0-9]) |too many (429|5[0-9][0-9]) error responses
 [^0-9](429|500|502|503|504) +(Too Many Requests|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Time-?out)
 toomanyrequests|pull rate limit
 Could not resolve host
@@ -9,3 +10,6 @@ Timeout on https?://
 [Oo]peration (timed out|too slow)
 TLS handshake timeout
 i/o timeout
+Mirror sync in progress|Hash Sum mismatch
+Some index files failed to download
+Failed to fetch https?://[^ ]*/pool/[^ ]* +404 +Not Found

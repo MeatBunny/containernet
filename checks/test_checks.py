@@ -19,6 +19,8 @@ PROJECT = os.path.dirname( CHECKS )
 LIMIT = 600
 LONG = { '09': 750, '13': 1600, '53': 1920 }
 SLOW = { '13', '49', '53' }
+# CHECK_LIMIT is this many seconds shorter: time to report and clean up
+MARGIN = 30
 
 
 def params():
@@ -139,7 +141,7 @@ def run( script, limit, env ):
 def testCheck( script ):
     name = os.path.basename( script )[ :-3 ]
     limit = LONG.get( name[ :2 ], LIMIT )
-    env = dict( os.environ, D=PROJECT, CHECKS=CHECKS,
+    env = dict( os.environ, D=PROJECT, CHECKS=CHECKS, CHECK_LIMIT=str( limit - MARGIN ),
                 OWNER='user' if os.access( PROJECT, os.W_OK ) else 'root' )
     if sys.prefix != sys.base_prefix:
         # The venv of this pytest, also without an activated venv

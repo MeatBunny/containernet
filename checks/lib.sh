@@ -1,8 +1,10 @@
 # Sourced by each check: . "$CHECKS/lib.sh". test_checks.py sets D (the
 # project directory), OWNER (user or root: the owner of $D),
-# CHECK_DIR (an empty work directory, removed after the check) and CHECKS
-# (this directory). The check runs as the normal user in $D with the venv
-# active. README.md in this directory has the rules.
+# CHECK_DIR (an empty work directory, removed after the check), CHECK_LIMIT
+# (the end of its downloads: 30 seconds before the time limit of the check, in
+# seconds from its start) and CHECKS (this directory). The check runs as the
+# normal user in $D with the venv active. README.md in this directory has the
+# rules.
 set -u
 
 # CHECK_TS (optional, a test runner can set it): a directory. Each output
@@ -78,7 +80,8 @@ rpm_of() { case $1 in xvfb | x11-utils) echo - ;; xauth) echo xorg-x11-xauth ;; 
 # apt_helper <package...>: install helper packages that the check needs and
 # that the install of Containernet does not give. Say so in the output. The
 # names are the Debian names. On Rocky Linux, dnf installs them by rpm_of, and
-# the check is skipped if Rocky Linux has no such package.
+# the check is skipped if Rocky Linux has no such package. A failed install is
+# INFRA.
 apt_helper() {
     local p r missing=()
     if ! command -v dpkg-query > /dev/null; then
@@ -89,15 +92,15 @@ apt_helper() {
         done
         [ ${#missing[@]} = 0 ] && return
         echo "NOTE: the check installs the helper packages ${missing[*]}"
-        sudo dnf -q -y install "${missing[@]}" > "$CHECK_DIR/apt.log" 2>&1 ||
-            { tail -n 5 "$CHECK_DIR/apt.log"; skip "the helper packages ${missing[*]} do not install"; }
+        download "$CHECK_DIR/apt.log" sudo dnf -q -y install "${missing[@]}" ||
+            { tail -n 5 "$CHECK_DIR/apt.log"; infra "the helper packages ${missing[*]} do not install"; }
         return
     fi
     for p in "$@"; do dpkg-query -W -f '${Status}' "$p" 2>/dev/null | grep -q 'ok installed' || missing+=("$p"); done
     [ ${#missing[@]} = 0 ] && return
     echo "NOTE: the check installs the helper packages ${missing[*]}"
-    sudo DEBIAN_FRONTEND=noninteractive apt-get -q -y -o DPkg::Lock::Timeout=300 install "${missing[@]}" > "$CHECK_DIR/apt.log" 2>&1 ||
-        { tail -n 5 "$CHECK_DIR/apt.log"; skip "the helper packages ${missing[*]} do not install"; }
+    download "$CHECK_DIR/apt.log" sudo DEBIAN_FRONTEND=noninteractive apt-get -q -y -o DPkg::Lock::Timeout=300 install "${missing[@]}" ||
+        { tail -n 5 "$CHECK_DIR/apt.log"; infra "the helper packages ${missing[*]} do not install"; }
 }
 # infra <text>: the check cannot run, the cause is outside the product (a
 # download failed). test_checks.py shows exit code 75 as INFRA, not as a
@@ -108,18 +111,36 @@ infra() { echo "INFRA: $*"; exit 75; }
 dl_error() { grep -m 1 -E -f "$CHECKS/download-errors.txt" "$1"; }
 # download <log> <command...>: run a command that downloads, its output in <log>.
 # After a failure with a download error, wait and try again, 3 tries in all.
-# Print each try. After 3 tries with a download error: infra. Else return the
-# exit code of the command. A host name that does not exist (NXDOMAIN) is a
-# fault of the product, not of the network: no retry.
+# Print each try with its time and the download rate of apt. After 3 tries
+# with a download error: infra.
+# Infra also when the wait and a try as long as the longest one so far do not
+# fit before CHECK_LIMIT. CHECK_LIMIT also ends a try of a sudo command: infra
+# when apt was in a download, else return 124 or 137. No try starts after it:
+# fail. Else return the exit code of the command. A host name that does not
+# exist (NXDOMAIN) is a fault of the product, not of the network: no retry.
 download() {
-    local log=$1 try rc line h
+    local log=$1 try rc line h t left cmd long=0
     shift
     for try in 1 2 3; do
-        rc=0
-        "$@" > "$log" 2>&1 || rc=$?
+        rc=0; t=$SECONDS; left=$((${CHECK_LIMIT:-999999} - t)); cmd=("$@")
+        [ $left -gt 0 ] || fail "no time left before the time limit for: $*"
+        # timeout runs as root: a normal user cannot end the processes of root
+        [[ "$*" != "sudo "[!-]* ]] || cmd=(sudo timeout -k 10 $left env "${@:2}")
+        # pip names an HTTP error of the package index only in its debug output
+        PIP_VERBOSE=2 "${cmd[@]}" > "$log" 2>&1 || rc=$?
+        t=$((SECONDS - t)); [ $t -le $long ] || long=$t
+        if [[ ( $rc = 124 || $rc = 137 ) && $t -ge $left ]]; then
+            echo "download try $try of 3: ended by the time limit after $t s ($*), the last lines of $log:"; tail -n 5 "$log"
+            # The last line of apt is one of these only while it downloads. An
+            # older error line in the log is not the cause.
+            h=$(tail -n 1 "$log" | grep -E '^(Get|Hit|Ign|Err):[0-9]+ |disk space will be used') &&
+                infra "a download did not end before the time limit: $h"
+            return $rc
+        fi
         line=''
         [ $rc = 0 ] || line=$(dl_error "$log")
-        echo "download try $try of 3: exit code $rc${line:+: $line} ($*)"
+        echo "download try $try of 3: exit code $rc after $t s${line:+: $line} ($*)"
+        grep '^Fetched ' "$log"
         [ -n "$line" ] || return $rc
         h=$(sed -n 's/.*Could not resolve host:* *\([A-Za-z0-9.-]*[A-Za-z0-9]\).*/\1/p' <<<"$line")
         if [ -n "$h" ] && python3 -c 'import socket, sys
@@ -130,9 +151,21 @@ sys.exit(1)' "$h"; then
             return $rc
         fi
         cp "$log" "$log.try$try"
-        [ $try = 3 ] || sleep $((try * 30))
+        [ $try = 3 ] && break
+        [ $((SECONDS + try * 30 + long)) -lt "${CHECK_LIMIT:-999999}" ] ||
+            infra "download failed after $try tries, no time for one more before the time limit: $line"
+        sleep $((try * 30))
     done
     infra "download failed after 3 tries: $line"
+}
+# show_cause <log>: after a failed build, print the lines of <log> that name
+# the cause: its first 20 error lines of apt, Ansible, Docker and pip, then
+# its last 10 lines, each line cut to 2000 characters
+show_cause() {
+    echo "== the first error lines of $1"
+    grep -m 20 -E '(^| )E: |fatal:|ERROR|[Ee]rror:' "$1" | cut -c 1-2000
+    echo "== the last lines of $1"
+    tail -n 10 "$1" | cut -c 1-2000
 }
 # images_note: note the Docker images and their names before a check that
 # builds or pulls images. images_restore in the trap of the check removes
