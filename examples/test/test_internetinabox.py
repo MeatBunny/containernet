@@ -27,7 +27,7 @@ from mininet.examples.internetinabox import ( APP, CGN, CLASSE, CONSOLE,
                                              OPENWRT, PCS, PD, ROOTS, ROUTERS,
                                              SIZE, SPEEDS, InetboxRouter,
                                              build, compose, hop, image,
-                                             segments, stop )
+                                             podman, segments, stop )
 from mininet.node import Docker
 from mininet.nodelib import LinuxRouter
 from mininet.util import numCores, quietRun
@@ -348,13 +348,6 @@ def counted( out, source ):
                       % re.escape( source ), out )
 
 
-def podman():
-    "Is Podman the engine behind the docker command?"
-    return subprocess.check_output( [ 'docker', '--version' ],
-                                    universal_newlines=True ).startswith(
-                                        'podman' )
-
-
 def nat64( addr ):
     "The NAT64 address of the IPv4 address addr"
     return str( NAT64[ int( ip_address( addr ) ) ] )
@@ -457,9 +450,8 @@ class testInternetinabox( unittest.TestCase ):
                 self.cli.expect( pexpect.EOF, timeout=300 )
             self.cli.close()
             self.cli = None
-        subprocess.call( [ 'docker', 'compose', '-p', 'internetinabox',
-                           'down', '-t', '1' ], stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL )
+        compose( 'down', '-t', '1', src=SRC, stdout=subprocess.DEVNULL,
+                 stderr=subprocess.DEVNULL )
         for name in VMS:
             subprocess.call( 'ip netns del %s; ip link del %s' % ( name, name ),
                              shell=True, stderr=subprocess.DEVNULL )
@@ -554,9 +546,6 @@ class testInternetinabox( unittest.TestCase ):
     @pytest.mark.slow
     def testLab( self ):
         "The lab with all its parts, then the host as before"
-        if podman():
-            self.skipTest( 'internetinabox.py needs Docker, the engine of '
-                           'this machine is Podman' )
         found = self.lab()
         net = self.net
         home, pub, cgn = ( found[ ns ] for ns in VMS )
@@ -701,9 +690,8 @@ class testInternetinabox( unittest.TestCase ):
                 'iptables -t mangle -v -x -n -L POSTROUTING' ),
                 r'(?m)^\s*[1-9]\d*\s+\d+\s.*internet-eth2' )
         # The Compose network: IPv4 only for Docker, IPv6 from appgw
-        self.assertEqual( quietRun( 'docker network inspect -f '
-                                    '{{.EnableIPv6}} ' + APP ).strip(),
-                          'false' )
+        self.assertIs( docker.from_env().networks.get( APP ).attrs[
+            'EnableIPv6' ], False )
         with open( '/proc/sys/net/ipv6/conf/cnet-inetbox0/accept_ra' ) as f:
             self.assertEqual( f.read().strip(), '0' )
         self.assertEqual( quietRun( 'ip -6 address show dev cnet-inetbox0 '
@@ -846,13 +834,17 @@ class testInternetinabox( unittest.TestCase ):
         # exit code 0 within stop_timeout, without a kill after it
         with self.subTest( 'clean stop of systemd in vps1' ):
             ends = [ e for e in events if e[ 'Action' ] in ( 'kill', 'die' ) ]
+            # Podman reports no kill event. Its kill after stop_timeout
+            # would give the exit code 137.
             self.assertEqual( [ e[ 'Action' ] for e in ends ],
-                              [ 'kill', 'die' ] )
-            self.assertEqual( ends[ 1 ][ 'Actor' ][ 'Attributes' ][
+                              [ 'die' ] if podman() else [ 'kill', 'die' ] )
+            self.assertEqual( ends[ -1 ][ 'Actor' ][ 'Attributes' ][
                 'exitCode' ], '0' )
-            took = ( ends[ 1 ][ 'timeNano' ] - ends[ 0 ][ 'timeNano' ] ) / 1e9
-            print( 'vps1: shutdown of systemd took %.2f s' % took )
-            self.assertLess( took, vps.stop_timeout )
+            if not podman():
+                took = ( ends[ 1 ][ 'timeNano' ] -
+                         ends[ 0 ][ 'timeNano' ] ) / 1e9
+                print( 'vps1: shutdown of systemd took %.2f s' % took )
+                self.assertLess( took, vps.stop_timeout )
         with self.subTest( 'the stop removes the rules of accept()' ):
             for ipt in 'iptables', 'ip6tables':
                 self.assertNotIn( 'internetinabox',
@@ -861,8 +853,9 @@ class testInternetinabox( unittest.TestCase ):
         self.assertNotIn( 'cnxv', quietRun( 'ip -o link' ) )
         for br in BRIDGES:
             self.assertTrue( os.path.exists( '/sys/class/net/%s/bridge' % br ) )
-        self.assertEqual( quietRun( 'docker compose -p internetinabox ps -q '
-                                    '--status running' ).count( '\n' ), 2 )
+        self.assertEqual( quietRun( 'docker ps -q --filter label=com.docker.'
+                                    'compose.project=internetinabox --filter '
+                                    'status=running' ).count( '\n' ), 2 )
         with self.subTest( 'no router process and no mount after the stop' ):
             self.assertEqual( routerState(), ( [], [] ) )
         # A second start right after the stop
@@ -1156,7 +1149,9 @@ class testInternetinabox( unittest.TestCase ):
         with self.subTest( 'homegw is OpenWrt without bash, not privileged' ):
             self.assertIsInstance( gw, Docker )
             attrs = gw.dcli.inspect_container( gw.dc )
-            self.assertEqual( attrs[ 'Config' ][ 'Image' ], OPENWRT )
+            # Podman names the image with its registry
+            self.assertEqual( attrs[ 'Image' ],
+                              gw.dcli.inspect_image( OPENWRT )[ 'Id' ] )
             self.assertFalse( attrs[ 'HostConfig' ][ 'Privileged' ] )
             self.assertEqual( gw.cmd( 'cat /proc/1/comm' ).strip(), 'procd' )
             self.assertEqual( gw.cmd( 'command -v bash' ).strip(), '' )
@@ -1423,9 +1418,6 @@ class testInternetinabox( unittest.TestCase ):
         """The script as a user starts it, without --libvirt: plain Linux
            bridges take the place of the libvirt networks, and after exit
            the machine is as before"""
-        if podman():
-            self.skipTest( 'internetinabox.py needs Docker, the engine of '
-                           'this machine is Podman' )
         # As standIns(): the image build before the snapshot
         image( SRC )
         before = hostState()
@@ -1597,9 +1589,6 @@ class testInternetinabox( unittest.TestCase ):
         """With --libvirt, a device with the name of a bridge of the lab
            ends the example with exit code 1 before it makes anything, as
            without --libvirt. A virsh stand-in knows no network."""
-        if podman():
-            self.skipTest( 'internetinabox.py needs Docker, the engine of '
-                           'this machine is Podman' )
         bridge = LIBVIRT[ 0 ][ 1 ]
         stub = tempfile.mkdtemp()
         virsh = os.path.join( stub, 'virsh' )
@@ -1655,30 +1644,32 @@ class testInternetinabox( unittest.TestCase ):
                     self.assertIn( '%s must be a plain http or https URL'
                                    % var, out )
 
+    def testLeftoverNetwork( self ):
+        """With Podman, the network of the Compose project that a SIGKILL
+           left ends the example with exit code 1 and the command that
+           removes it, before it makes anything"""
+        if not podman():
+            self.skipTest( 'docker compose of Docker removes the network' )
+        sh( 'docker network create ' + APP )
+        self.addCleanup( subprocess.call, [ 'docker', 'network', 'rm', APP ],
+                         stdout=subprocess.DEVNULL )
+        rc, out = self.example( {} )
+        self.assertEqual( rc, 1, out )
+        self.assertIn( 'the Docker network %s exists. Remove it with: docker '
+                       'network rm %s' % ( APP, APP ), out )
+        for _, bridge, _ in LIBVIRT:
+            self.assertFalse( os.path.exists( '/sys/class/net/' + bridge ) )
+
     def testRootsPrivate( self ):
         """Only root reaches the unpacked router image, also when an
            earlier start left it open: it has setuid programs and a tmp
            that each user can write"""
-        if podman():
-            self.skipTest( 'internetinabox.py needs Docker, the engine of '
-                           'this machine is Podman' )
         shutil.rmtree( ROOTS, ignore_errors=True )
         image( SRC )
         self.assertEqual( os.stat( ROOTS ).st_mode & 0o777, 0o700 )
         os.chmod( ROOTS, 0o755 )
         image( SRC )
         self.assertEqual( os.stat( ROOTS ).st_mode & 0o777, 0o700 )
-
-    def testPodman( self ):
-        "With Podman, the example ends with exit code 1 and names Podman"
-        if not podman():
-            self.skipTest( 'the engine of this machine is Docker' )
-        p = subprocess.run( [ sys.executable, '-m',
-                              'mininet.examples.internetinabox' ],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            universal_newlines=True, timeout=60 )
-        self.assertEqual( p.returncode, 1, p.stdout )
-        self.assertIn( 'it does not run with Podman', p.stdout )
 
 
 if __name__ == '__main__':

@@ -78,7 +78,8 @@ The example `examples/internetinabox.py` and its override file `examples/compose
 - The Docker network has no IPv6, and the file sets `enable_ipv6: false`.
 - The endpoint sysctl `net.ipv6.conf.IFNAME.disable_ipv6=0` keeps IPv6 on in each service. Docker disables IPv6 on an interface that it gives no IPv6 address.
 - The lab router sends router advertisements with a prefix. Each service then gets a SLAAC address and its IPv6 default route.
-- A service with a fixed MAC address gets a fixed SLAAC address.
+- A service with a fixed MAC address gets a fixed SLAAC address. The key `mac_address` at the level of the service also works with Podman, whose `docker compose` runs `podman-compose` from PyPI, see [podman.md](podman.md#differences-from-docker).
+- With Podman, `inhibit_ipv4` has no effect. [internetinabox.md](internetinabox.md#the-compose-network) shows the network that the example makes for Podman.
 
 The Docker network has no IPv6 on purpose.
 For a network with IPv6, Docker turns on IPv6 forwarding for the whole machine and leaves it on.
@@ -103,9 +104,9 @@ networks:
           gateway: 198.51.100.1
 services:
   web:
+    mac_address: 02:42:c6:33:64:0a
     networks:
       default:
-        mac_address: 02:42:c6:33:64:0a
         driver_opts:
           com.docker.network.endpoint.sysctls: net.ipv6.conf.IFNAME.disable_ipv6=0
 ```

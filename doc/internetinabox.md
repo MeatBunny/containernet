@@ -46,13 +46,12 @@ These features of Containernet are part of the lab:
 ## Preconditions
 
 - Containernet, installed by the playbook as [README-beta.md](../README-beta.md#installation) says.
-- Docker can pull the image `openwrt/rootfs:x86-64-25.12.6` of the OpenWrt project at the first start. The image is for x86-64 machines. The lab was tested only on x86-64.
+- The engine can pull the image `openwrt/rootfs:x86-64-25.12.6` of the OpenWrt project at the first start. The image is for x86-64 machines. The lab was tested only on x86-64.
 - libvirt with the command `virsh`, only for the option `--libvirt`. The install of Containernet does not install libvirt. With `--libvirt` and without a working libvirt, the example ends with a message. Without the option, the example does not use libvirt. See [Without libvirt](#without-libvirt).
-- Docker Compose, the command `docker compose`. Without it, the example ends with a message.
+- Docker Compose, the command `docker compose`. Without it, the example ends with a message. With Podman, `docker compose` runs `podman-compose`, which the playbook installs from PyPI in a venv of its own and sets as the Compose of Podman, see [podman.md](podman.md#install).
 - The command `pivot_root` for the routers. The playbook installs it with the package `util-linux-extra`. Without it, the example ends with a message.
-- Docker, not Podman. With Podman, the example ends with a message.
-- The tests ran with Docker 28.0 and 29.4. An older release can lack a key of the override file.
-- No devices with the names `cnet-home0`, `cnet-cgn0` and `cnet-cloud0`. With `--libvirt`, also no libvirt networks with the names `cnet-home`, `cnet-cgn` and `cnet-cloud`.
+- Docker 28.0 or later, or Podman. The tests use the current release of Docker CE. An older Docker lacks the security option `writable-cgroups=true` of the rented server, and the start of the lab fails with `invalid --security-opt 2: "writable-cgroups=true"`. `docker.io` of Debian 13, which the playbook installs with `-e docker_source=distribution`, is Docker 26.1.5: the example does not run with it. With Podman, the tests passed with `podman-compose` 1.6.0 and Podman 5.7.0 on Ubuntu 26.04, Podman 5.8.10 on Kali and on Debian Testing, an unofficial system, and Podman 6.1.4 on Rocky Linux 10, an unofficial system, with SELinux in the mode enforcing and firewalld running. Podman needs Podman 5.7.0 or later, see [podman.md](podman.md#requirements).
+- No devices with the names `cnet-home0`, `cnet-cgn0` and `cnet-cloud0`, with Podman also `cnet-inetbox0`. With `--libvirt`, also no libvirt networks with the names `cnet-home`, `cnet-cgn` and `cnet-cloud`.
 
 The lab needs a machine of at least this size:
 
@@ -92,7 +91,7 @@ The example does these steps:
 1. It makes the plain Linux bridges `cnet-home0`, `cnet-cgn0` and `cnet-cloud0`. With `--libvirt`, it defines and starts the libvirt networks `cnet-home`, `cnet-cgn` and `cnet-cloud` with these bridges. One line of its output names the form.
 2. It starts the Compose project of `examples/compose_network/` with the override file `internetinabox.yaml`.
 3. It builds the images `containernet_example:frr3` from `examples/example-containers/Dockerfile.frr` and `containernet_example:systemd` from `Dockerfile.systemd` in the same directory, if they are missing. It unpacks the router image to `/var/cache/internetinabox/<image ID>`, if that directory is missing.
-4. It starts the lab and the CLI. At the start of the lab, Docker pulls the image of OpenWrt if it is missing.
+4. It starts the lab and the CLI. At the start of the lab, the engine pulls the image of OpenWrt if it is missing.
 
 `exit` in the CLI stops the lab, the Compose project and the three networks.
 The example removes the three bridges, or undefines the three libvirt networks.
@@ -322,7 +321,7 @@ It starts the web server lighttpd as a service.
 
 - `dcmd='/usr/lib/systemd/systemd'`: systemd as the main process.
 - `cgroupns='private'`: systemd gets its own cgroup tree, with the cgroup of the container as its root.
-- `security_opt=['writable-cgroups=true']`: Docker mounts the cgroup tree of a container read-only, and systemd then stops at its start with "Failed to create /init.scope control group: Read-only file system". The option makes the tree writable. With the private cgroup namespace, systemd can only change the cgroups below its own. Each supported system needs the option. It needs Docker 28.0 or later. The container needs no `SYS_ADMIN`, no `privileged` and no change of AppArmor.
+- `security_opt=['writable-cgroups=true']`: Docker mounts the cgroup tree of a container read-only, and systemd then stops at its start with "Failed to create /init.scope control group: Read-only file system". The option makes the tree writable. With the private cgroup namespace, systemd can only change the cgroups below its own. Each supported system needs the option with Docker. It needs Docker 28.0 or later. The container needs no `SYS_ADMIN`, no `privileged` and no change of AppArmor. Podman refuses the option, and it gives systemd as the main process a writable cgroup tree itself. So with Podman, the example leaves the option out. On Rocky Linux, SELinux needs no change for it.
 - `tmpfs` for `/run`, `/run/lock` and `/tmp`: without `SYS_ADMIN`, systemd mounts no file system itself.
 - `stop_signal='SIGRTMIN+3'` and `stop_timeout=10`: at the stop of the lab, systemd gets the signal that shuts it down, stops its services and ends with exit code 0. In the test, this took 0.4 to 0.5 seconds. Without `stop_timeout`, the stop of the lab kills the container at once.
 
@@ -526,8 +525,17 @@ The override file `examples/compose_network/internetinabox.yaml` does these thin
 - It names the bridge `cnet-inetbox0` and gives the network 198.51.100.0/24.
 - `com.docker.network.bridge.inhibit_ipv4` keeps the address 198.51.100.1 off the bridge. The router `appgw` holds it.
 - The endpoint sysctl `net.ipv6.conf.IFNAME.disable_ipv6=0` keeps IPv6 on in each service. Docker disables IPv6 on an interface that it gives no IPv6 address.
-- The service `web` has a fixed MAC address. Its SLAAC address is therefore fixed: 2001:db8:9ec3:2:42:c6ff:fe33:640a.
+- The service `web` has a fixed MAC address. Its SLAAC address is therefore fixed: 2001:db8:9ec3:2:42:c6ff:fe33:640a. The key `mac_address` is at the level of the service, not of its network: Podman reports the Docker API 1.41, and Docker Compose refuses the MAC address of a network below the API 1.44.
 - The services ask the DNS server of the lab at 203.0.113.2.
+- The network has the name `internetinabox_default` and the key `x-podman` asks `podman-compose` for the names of Docker Compose, for example `internetinabox-web-1`.
+
+With Podman, the example makes the network `internetinabox_default` itself before Compose starts.
+Podman puts the gateway address 198.51.100.1 on the bridge of a network, its Docker API drops `inhibit_ipv4`, and its bridge would take the router advertisements of `appgw`.
+So the example makes the bridge `cnet-inetbox0` as a plain bridge of [Without libvirt](#without-libvirt), without an address and with IPv6 of the host off.
+It makes the network on this bridge in the bridge mode `unmanaged` of Podman, which leaves the bridge as it is, without the DNS server of Podman and with the subnet, the range and the gateway of the override file and the labels of Compose.
+Compose then uses this network.
+After `docker compose down`, the example removes the network and the bridge.
+After a `kill -9` of the example, the network stays. The next start then stops and names the command that removes it, `docker network rm internetinabox_default`, and `ip link del cnet-inetbox0` if the bridge stayed too.
 
 Before the first router advertisement, the example checks that the host takes nothing from them.
 The Docker network must have no IPv6, and each bridge must have `accept_ra` 0 or IPv6 off.
@@ -752,7 +760,7 @@ That happens for example after SIGKILL or a power loss.
 - The plain bridges, or the libvirt networks of `--libvirt`. The next start refuses to run and names them.
 - The NAT rules of `uplinknat` in iptables. `mn -c` does not remove them. A later normal stop of the example removes them.
 - The value 1 of `net.ipv4.ip_forward`. `uplinknat` sets it. A machine with Docker has the value 1 anyway.
-- The Compose project.
+- The Compose project. With Podman, also the network `internetinabox_default` and its bridge `cnet-inetbox0`.
 - The lab containers and switches.
 
 The routers end with the example, also after SIGKILL: their shells lose their terminal.
@@ -768,8 +776,18 @@ Not tested.
 sudo virsh net-destroy cnet-home; sudo virsh net-undefine cnet-home
 sudo virsh net-destroy cnet-cgn; sudo virsh net-undefine cnet-cgn
 sudo virsh net-destroy cnet-cloud; sudo virsh net-undefine cnet-cloud
-sudo docker compose -p internetinabox down
+(cd examples/compose_network && sudo docker compose -p internetinabox -f compose.yaml -f internetinabox.yaml down)
 sudo env PATH="$PATH" mn -c
+```
+
+`podman-compose` needs the two files for `down`, Docker Compose finds the project by its name.
+With Podman, these commands remove the network and its bridge:
+
+Not tested.
+
+```
+sudo docker network rm internetinabox_default
+sudo ip link del cnet-inetbox0
 ```
 
 After the default form, these commands remove the bridges in place of the `virsh` commands:
@@ -794,6 +812,5 @@ sudo ip link del cnet-cloud0
 - The firewall of `cgnhomegw` drops a connection from the outside at once. RFC 6092 recommends to answer a TCP connection attempt with an ICMPv6 error after 6 seconds.
 - OpenWrt runs from its image for x86-64. The lab was tested only on x86-64 machines.
 - OpenWrt in `homegw` runs its services without the jail `ujail` and without cgroups of its own, as it is not privileged. The user `root` of OpenWrt has no password, and its web interface and SSH are open to `cnet-home`.
-- The example needs Docker. Podman 5.4 refuses the MAC address of a service network in the override file. With a later Podman, the bridge of the Compose network takes router advertisements. So with Podman, the example ends at its start with a message and changes nothing.
 - The port 18080 of `vps1` must be free on the loopback of the machine. Else the start of the example fails.
 - The routers but `homegw` are plain hosts. Their programs run as root of the host with all capabilities. Their namespaces separate their network, mounts, processes, host name and IPC objects, but they do not limit the rights of these programs as a container does.

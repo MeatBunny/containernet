@@ -4,10 +4,13 @@
 # appgw of the lab is the gateway at 198.51.100.1, the bridge gets no
 # IPv4 address. Its router advertisements give the services their IPv6
 # addresses, so Docker must leave IPv6 on in the services. The services
-# ask the DNS server of the lab.
+# ask the DNS server of the lab. With Podman, the example makes the
+# network itself before Compose. The network name and x-podman give the
+# names of docker compose with podman-compose too.
 name: internetinabox
 networks:
   default:
+    name: internetinabox_default
     enable_ipv6: false
     driver_opts:
       com.docker.network.bridge.name: cnet-inetbox0
@@ -20,10 +23,12 @@ networks:
 services:
   web:
     dns: [203.0.113.2]
+    # Not in networks: Podman reports API 1.41, and Compose refuses a MAC
+    # address of a network below API 1.44
+    mac_address: 02:42:c6:33:64:0a
     networks:
       default:
         ipv4_address: 198.51.100.10
-        mac_address: 02:42:c6:33:64:0a
         driver_opts:
           com.docker.network.endpoint.sysctls: net.ipv6.conf.IFNAME.disable_ipv6=0
   worker:
@@ -32,3 +37,5 @@ services:
       default:
         driver_opts:
           com.docker.network.endpoint.sysctls: net.ipv6.conf.IFNAME.disable_ipv6=0
+x-podman:
+  name_separator_compat: true

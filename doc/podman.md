@@ -94,6 +94,11 @@ These differences stay:
 - Podman makes the bridge of a network with its first running container and removes it when the last one stops. So `addExternal()` of a Podman network needs a running container in the network.
 - Podman refuses `removeDocker()` of a container while another container shares one of its namespaces. The call gives an error line, the container stops, and `net.stop()` removes it after the other container.
 - The Docker API of Podman drops the network option `com.docker.network.bridge.inhibit_ipv4`. Podman puts the gateway address on the bridge, and the bridge has `accept_ra` 1. A network in the bridge mode `unmanaged` on a bridge of the host keeps the bridge as it is: `docker network create --interface-name <bridge> --opt mode=unmanaged --disable-dns ...`. The DNS server of Podman needs the gateway address on the bridge.
+- Podman takes the MAC address of a container only from its network, not from the configuration of the container (`MacAddress` of the Docker API).
+- `docker compose` runs `podman-compose`, see [Install](#install). `podman-compose` names a container `<project>_<service>_1` and the default network `<project>_default`. With `x-podman: {name_separator_compat: true}` in the Compose file, Docker ignores the key and `podman-compose` names the container `<project>-<service>-1`, as Docker does, and the default network `<project>-default`. The override file of `examples/internetinabox.py` has the key and names its network. `podman-compose` puts the key `mac_address` of a service into its first network. Its `down` needs the Compose files and leaves a network that `up` did not make.
+- Podman refuses the security option `writable-cgroups=true` of Docker. It gives systemd as the main process of a container a writable cgroup tree itself.
+- Podman reports no `kill` event when it stops a container, only `die`.
+- The inspect output of a container names the image with its registry, for example `docker.io/openwrt/rootfs:x86-64-25.12.6`.
 
 ## Debian Testing (unofficial)
 
@@ -110,7 +115,9 @@ Containernet works on it, but it is not part of the regular tests, so a change c
 It is not one of the supported systems of [README-beta.md](../README-beta.md#supported-systems).
 Only Podman works on Rocky Linux. The playbook stops if you do not give it `-e containernet_engine=podman`.
 
-The whole test suite passed on a Rocky Linux 10.3 server with Podman 6.1.4, Open vSwitch 3.5.3, SELinux in the mode enforcing and firewalld running. Besides the tests that skip with Podman on each system, only the checks that need a virtual X display, such as `47-xterm-xauthority`, were skipped, see [Skipped tests](#skipped-tests). SELinux gives the limits below.
+The whole test suite passed on a Rocky Linux 10.3 server with Podman 6.1.4, Open vSwitch 3.5.3, SELinux in the mode enforcing and firewalld running. Only the checks that need a virtual X display, such as `47-xterm-xauthority`, were skipped, see [Skipped tests](#skipped-tests). SELinux gives the limits below.
+
+The example `examples/internetinabox.py` runs on Rocky Linux 10 with SELinux in the mode enforcing and firewalld running. Its tests passed. It needs no change of SELinux and no `label=disable`. The host of Rocky Linux has a strict reverse path filter (`net.ipv4.conf.default.rp_filter` 1), so the routers of the example set a loose one, see [internetinabox.md](internetinabox.md#the-hosting-provider).
 
 ### Install on Rocky Linux
 
@@ -249,8 +256,7 @@ With the same CPU limit, a host on Rocky Linux therefore sends more than on Debi
 
 ## Skipped tests
 
-Two tests of Containernet have a skip for Podman: `testLab` and `testScript` of `examples/test/test_internetinabox.py`.
-The example `examples/internetinabox.py` needs Docker, see [internetinabox.md](internetinabox.md).
-With Podman, the example ends at its start with a message and changes nothing. `testPodman` of the same file tests that.
+No test of Containernet has a skip for Podman.
+The example `examples/internetinabox.py` runs with Podman. Its tests passed with `podman-compose` 1.6.0 and Podman 5.7.0 on Ubuntu 26.04, Podman 5.8.10 on Kali and on Debian Testing, and Podman 6.1.4 on Rocky Linux 10.
 
 On Rocky Linux, the checks `47-xterm-xauthority` and `54-xterm-privatepids` are skipped: they need a virtual X display, Xvfb or Xvnc, and no repository of Rocky Linux 10 (BaseOS, AppStream, CRB) and no repository of EPEL has one. They have only Xwayland, which needs a Wayland compositor.

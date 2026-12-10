@@ -110,8 +110,10 @@ ROOTS = '/var/cache/internetinabox'
 LIBVIRT = ( ( 'cnet-home', 'cnet-home0', 's1' ),
             ( 'cnet-cloud', 'cnet-cloud0', 's4' ),
             ( 'cnet-cgn', 'cnet-cgn0', 's6' ) )
-# The Docker network of the Compose project, on switch s5
-APP, APPSWITCH = 'internetinabox_default', 's5'
+# The Compose project, its Docker network on switch s5, and the bridge of
+# the network
+PROJECT, APP, APPSWITCH = 'internetinabox', 'internetinabox_default', 's5'
+APPBRIDGE = 'cnet-inetbox0'
 
 # The routers: AS number, IPv4 and IPv6 loopback. Each system has its
 # own block of 198.18.0.0/15 or 192.0.2.0/24, and of 2001:db8::/32. The
@@ -696,12 +698,41 @@ def image( src=HERE ):
     return root
 
 
+def podman():
+    "Is Podman the engine behind the docker command?"
+    return subprocess.check_output( [ 'docker', '--version' ],
+                                    universal_newlines=True ).startswith(
+                                        'podman' )
+
+
 def compose( *args, src=HERE, **kwargs ):
-    "Run docker compose on the Compose example with the override of the lab"
-    subprocess.check_call( [ 'docker', 'compose', '-f', 'compose.yaml', '-f',
-                             'internetinabox.yaml' ] + list( args ),
-                           cwd=os.path.join( src, 'compose_network' ),
-                           **kwargs )
+    """Run docker compose on the Compose example with the override of the
+       lab. With Podman, up makes the network of the override first, and
+       down removes it and its bridge after."""
+    if podman() and args[ 0 ] == 'up':
+        # Podman puts the gateway on the bridge, its Docker API drops
+        # inhibit_ipv4: a network on a bridge of ours that Podman leaves
+        # alone, with the labels of Compose and the IPAM of the override
+        app = ip_interface( segments( 'appgw' )[ APPSWITCH ][ 0 ] )
+        plain( APPBRIDGE )
+        errFail( [ 'docker', 'network', 'create', '--interface-name',
+                   APPBRIDGE, '--opt', 'mode=unmanaged', '--disable-dns',
+                   '--subnet', str( app.network ), '--ip-range',
+                   str( next( app.network.subnets() ) ), '--gateway',
+                   str( app.ip ), '--label', 'com.docker.compose.project=' +
+                   PROJECT, '--label', 'com.docker.compose.network=default',
+                   APP ] )
+    try:
+        subprocess.check_call( [ 'docker', 'compose', '-p', PROJECT, '-f',
+                                 'compose.yaml', '-f', 'internetinabox.yaml' ]
+                               + list( args ),
+                               cwd=os.path.join( src, 'compose_network' ),
+                               **kwargs )
+    finally:
+        if podman() and args[ 0 ] == 'down':
+            # docker compose removes the network, podman-compose does not
+            quietRun( 'docker network rm ' + APP )
+            quietRun( 'ip link del ' + APPBRIDGE )
 
 
 def guard( app, devs ):
@@ -782,8 +813,9 @@ def addNodes( net, bridges, root ):
     # lighttpd. systemd needs its own cgroup namespace and a writable
     # cgroup tree: Docker mounts it read-only. Without SYS_ADMIN, systemd
     # mounts no tmpfs itself. At the stop of the lab, systemd gets its
-    # stop signal and shuts down within stop_timeout. The size comes
-    # from SIZE. The default Docker network bridge carries only the port
+    # stop signal and shuts down within stop_timeout. Podman knows no
+    # writable-cgroups: it gives systemd a writable tree itself. The size
+    # comes from SIZE. The default Docker network bridge carries only the port
     # of CONSOLE: configure() puts the default routes into the lab, the
     # DNS server is dhcpdns.
     ns = segments( 'dhcpdns' )[ 's4' ][ 0 ].split( '/' )[ 0 ]
@@ -791,7 +823,8 @@ def addNodes( net, bridges, root ):
                    dcmd='/usr/lib/systemd/systemd', network_mode='bridge',
                    ports=[ 80 ], port_bindings={ 80: CONSOLE }, dns=[ ns ],
                    tmpfs=[ '/run', '/run/lock', '/tmp' ], cgroupns='private',
-                   security_opt=[ 'writable-cgroups=true' ],
+                   security_opt=[] if podman() else [
+                       'writable-cgroups=true' ],
                    stop_signal='SIGRTMIN+3', stop_timeout=10, **SIZE )
     net.addHost( 'cpulimited', cls=CPULimitedHost, cpu=0.25, ip=None )
     # A home PC is on the bridge of its home network, as a VM: the other
@@ -1268,11 +1301,6 @@ def main():
             sys.exit( 'internetinabox: --libvirt needs a working libvirt, '
                       'virsh -c qemu:///system version failed: '
                       + p.stderr.strip() )
-    if shutil.which( 'docker' ) and subprocess.check_output(
-            [ 'docker', '--version' ],
-            universal_newlines=True ).startswith( 'podman' ):
-        sys.exit( 'internetinabox: the example needs Docker, it does not '
-                  'run with Podman. See doc/internetinabox.md' )
     if not shutil.which( 'docker' ):
         sys.exit( 'internetinabox: docker is missing. The example needs '
                   'Docker Compose, see doc/internetinabox.md' )
@@ -1303,7 +1331,19 @@ def main():
             sys.exit( 'internetinabox: the libvirt network %s exists. '
                       'Remove it with: virsh net-destroy %s; virsh '
                       'net-undefine %s' % ( name, name, name ) )
-        # Also with --libvirt: net-start fails on a bridge that exists
+    # With Podman, compose() makes the network of the Compose project, and
+    # a SIGKILL leaves it
+    if podman() and not subprocess.call( [ 'docker', 'network', 'inspect',
+                                           APP ], stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL ):
+        sys.exit( 'internetinabox: the Docker network %s exists. Remove it '
+                  'with: docker network rm %s%s' % (
+                      APP, APP, '; ip link del ' + APPBRIDGE if os.path.exists(
+                          '/sys/class/net/' + APPBRIDGE ) else '' ) )
+    # Also with --libvirt: net-start fails on a bridge that exists. With
+    # Podman, compose() makes the bridge of the Compose network.
+    for bridge in [ b for _, b, _ in LIBVIRT ] + (
+            [ APPBRIDGE ] if podman() else [] ):
         if os.path.exists( '/sys/class/net/' + bridge ):
             sys.exit( 'internetinabox: the device %s exists. Remove it '
                       'with: ip link del %s' % ( bridge, bridge ) )
