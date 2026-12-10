@@ -8,6 +8,11 @@
     # The container engine: docker or podman. Set it with
     # -e containernet_engine=podman. Podman support is best effort.
     containernet_engine: docker
+    # The source of Docker: docker, Docker CE of the Docker apt repository, or
+    # distribution, docker.io and the Docker Compose of the distribution. Set
+    # it with -e docker_source=distribution. Containernet does not support
+    # Docker of the distribution.
+    docker_source: docker
     # Docker has apt repositories for Ubuntu and Debian only. Other
     # Ubuntu-based distributions use the Ubuntu repository of their Ubuntu
     # release. Other Debian-based distributions use the Debian repository
@@ -42,6 +47,23 @@
         that: containernet_engine in ['docker', 'podman']
         fail_msg: "containernet_engine must be docker or podman, not {{ containernet_engine }}"
 
+    - name: Check the source of Docker
+      ansible.builtin.assert:
+        that: docker_source in ['docker', 'distribution']
+        fail_msg: "docker_source must be docker or distribution, not {{ docker_source }}"
+
+    # Podman always comes from the distribution
+    - name: Check the source of Docker of a Podman install
+      when: containernet_engine == 'podman'
+      ansible.builtin.assert:
+        that: docker_source == 'docker'
+        fail_msg: "docker_source is only for Docker. Run the playbook with -e containernet_engine=podman and without -e docker_source."
+
+    - name: Note that Docker of the distribution is not supported
+      when: docker_source == 'distribution'
+      ansible.builtin.debug:
+        msg: "NOT SUPPORTED: -e docker_source=distribution installs docker.io and the Docker Compose of the distribution. Containernet does not support this install."
+
     # The Red Hat family: only Rocky Linux 10, only with Podman
     - name: Check the system of the Red Hat family
       when: ansible_facts['os_family'] == 'RedHat'
@@ -57,15 +79,24 @@
         that: containernet_engine == 'podman'
         fail_msg: "On Rocky Linux, Containernet works only with Podman. Run the playbook with -e containernet_engine=podman."
 
+    # The apt module also installs python3-apt if it is missing, package_facts needs it
+    - name: Update the apt cache
+      when: ansible_facts['os_family'] != 'RedHat'
+      ansible.builtin.apt:
+        update_cache: true
+
+    # The checks below stop before the playbook changes anything
+    - name: Gather the installed packages before the install
+      ansible.builtin.package_facts:
+        manager: "{{ 'rpm' if ansible_facts['os_family'] == 'RedHat' else 'apt' }}"
+
+    # Before the stop for an installed Docker: a removal of Docker does not
+    # help a system with an old Podman
     - name: Check the Podman version of the distribution
       when:
         - containernet_engine == 'podman'
         - ansible_facts['os_family'] != 'RedHat'
       block:
-        - name: Update the apt cache
-          ansible.builtin.apt:
-            update_cache: true
-
         - name: Get the candidate version of podman
           ansible.builtin.shell:
             cmd: "apt-cache policy podman | sed -n 's/^ *Candidate: //p'"
@@ -79,6 +110,58 @@
           when: >-
             podman_candidate.stdout in ['', '(none)'] or
             podman_candidate.stdout | regex_replace('^[0-9]+:', '') is version('5.7.0', '<')
+
+    - name: Look for the Docker snap
+      ansible.builtin.shell:
+        cmd: test -e /snap/bin/docker || snap list docker
+      register: docker_snap
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # Both claim the docker command and the Docker socket
+    - name: Stop if Docker is installed
+      vars:
+        any_docker: "{{ ['docker-ce', 'docker.io', 'moby-engine'] | select('in', ansible_facts['packages']) | list + (['the docker snap'] if docker_snap.rc == 0 else []) }}"
+      when:
+        - containernet_engine == 'podman'
+        - any_docker | length > 0
+      ansible.builtin.fail:
+        msg: "Docker is installed: {{ any_docker | join(', ') }}. Remove it before you install Podman."
+
+    # docker-ce comes only from the Docker apt repository, docker.io only from the distribution
+    - name: Stop if a Docker of another source is installed
+      vars:
+        other_docker: "{{ ((['docker.io'] if docker_source == 'docker' else ['docker-ce']) + ['moby-engine']) | select('in', ansible_facts['packages']) | list + (['the docker snap'] if docker_snap.rc == 0 else []) }}"
+      when:
+        - containernet_engine == 'docker'
+        - other_docker | length > 0
+      ansible.builtin.fail:
+        msg: "A Docker of another source is installed: {{ other_docker | join(', ') }}. Uninstall it and run the playbook again.{{ ' Or keep docker.io and run the playbook with -e docker_source=distribution, an install that Containernet does not support.' if 'docker.io' in other_docker else '' }}"
+
+    # Docker CE would remove podman-docker and break a Podman install
+    - name: Stop if Podman is installed
+      ansible.builtin.fail:
+        msg: Podman is installed. Run the playbook with -e containernet_engine=podman.
+      when:
+        - containernet_engine == 'docker'
+        - "'podman-docker' in ansible_facts['packages']"
+
+    # The link of the playbook, or no file at all: another podman-compose
+    # (pip install --break-system-packages) would stop the install halfway
+    - name: Look for podman-compose on the PATH
+      when: containernet_engine == 'podman'
+      ansible.builtin.stat:
+        path: /usr/local/bin/podman-compose
+      register: podman_compose_link
+
+    - name: Stop if another podman-compose is on the PATH
+      when:
+        - containernet_engine == 'podman'
+        - podman_compose_link.stat.exists
+        - not podman_compose_link.stat.islnk or podman_compose_link.stat.lnk_target != '/opt/podman-compose/bin/podman-compose'
+      ansible.builtin.fail:
+        msg: "/usr/local/bin/podman-compose is not the link of the playbook to /opt/podman-compose/bin/podman-compose, for example from pip install podman-compose. Remove it and run the playbook again."
 
     - name: Install the packages
       when: ansible_facts['os_family'] != 'RedHat'
@@ -158,6 +241,7 @@
           - xterm
         enablerepo: crb
 
+    # Again, with the packages of the install (Open vSwitch of Rocky Linux)
     - name: Gather the installed packages
       ansible.builtin.package_facts:
         manager: "{{ 'rpm' if ansible_facts['os_family'] == 'RedHat' else 'apt' }}"
@@ -169,21 +253,33 @@
       changed_when: false
       check_mode: false
 
-    # Docker CE conflicts with docker.io and moby-engine. An installed Docker stays.
     - name: Install Docker CE from the Docker apt repository
       when:
         - containernet_engine == 'docker'
-        - "'docker-ce' not in ansible_facts['packages']"
-        - "'docker.io' not in ansible_facts['packages']"
-        - "'moby-engine' not in ansible_facts['packages']"
+        - docker_source == 'docker'
       block:
-        # Docker CE would remove podman-docker and break a Podman install
-        - name: Stop if Podman is installed
-          ansible.builtin.fail:
-            msg: Podman is installed. Run the playbook with -e containernet_engine=podman.
-          when: "'podman-docker' in ansible_facts['packages']"
+        - name: Get the sources of apt
+          ansible.builtin.command:
+            cmd: "apt-get indextargets --format '$(SOURCESENTRY) $(SITE)' 'Identifier: Packages'"
+          register: apt_sources
+          changed_when: false
+          check_mode: false
+
+        # A source of an older guide of Docker (docker.list) stays. A second
+        # source with another key file would break apt.
+        - name: Look for a source of the Docker apt repository in another file
+          ansible.builtin.set_fact:
+            docker_lists: "{{ (apt_sources.stdout_lines | select('search', ' ' ~ ('https://download.docker.com/' | regex_escape)) | list +
+                              apt_sources.stdout_lines | select('search', ' ' ~ ((docker_repo_mirror ~ '/') | regex_escape)) | list) |
+                              map('regex_replace', ':[0-9]+ .*$', '') | reject('eq', '/etc/apt/sources.list.d/docker.sources') | unique | list }}"
+
+        - name: Keep the source of the Docker apt repository of the system
+          when: docker_lists | length > 0
+          ansible.builtin.debug:
+            msg: "The Docker apt repository is in {{ docker_lists | join(', ') }}. The playbook keeps it and writes no /etc/apt/sources.list.d/docker.sources."
 
         - name: Download the Docker apt key
+          when: docker_lists | length == 0
           ansible.builtin.get_url:
             url: "https://download.docker.com/linux/{{ docker_repo_os }}/gpg"
             dest: /etc/apt/keyrings/docker.asc
@@ -198,6 +294,7 @@
 
         # A plain file: it does not need the module deb822_repository (ansible-core 2.15)
         - name: Add the Docker apt repository
+          when: docker_lists | length == 0
           ansible.builtin.copy:
             dest: /etc/apt/sources.list.d/docker.sources
             mode: "0644"
@@ -216,17 +313,19 @@
           # Check mode does not write the repository file, so docker-ce is not found
           ignore_errors: "{{ ansible_check_mode }}"
 
+    # Ubuntu-based distributions name their Docker Compose docker-compose-v2
+    - name: Install docker.io and Docker Compose of the distribution
+      when:
+        - containernet_engine == 'docker'
+        - docker_source == 'distribution'
+      ansible.builtin.apt:
+        name:
+          - docker.io
+          - "{{ 'docker-compose-v2' if ubuntu_codename.stdout else 'docker-compose' }}"
+
     - name: Install Podman from the distribution
       when: containernet_engine == 'podman'
       block:
-        # Both claim the docker command and the Docker socket
-        - name: Stop if Docker is installed
-          ansible.builtin.fail:
-            msg: Docker is installed. Remove it before you install Podman.
-          when: "'docker-ce' in ansible_facts['packages'] or
-                 'docker.io' in ansible_facts['packages'] or
-                 'moby-engine' in ansible_facts['packages']"
-
         # podman-docker gives the docker command and the link /run/docker.sock
         - name: Install Podman and podman-docker
           ansible.builtin.package:
@@ -457,3 +556,8 @@
       tags:
         - notindocker
         - nopull
+
+    - name: Note again that Docker of the distribution is not supported
+      when: docker_source == 'distribution'
+      ansible.builtin.debug:
+        msg: "NOT SUPPORTED: Docker of this install is docker.io and the Docker Compose of the distribution. Containernet does not support this install."

@@ -40,9 +40,11 @@ It also does these steps:
 - It writes `/etc/containers/registries.conf.d/50-containernet.conf`. With it, Podman pulls a short image name such as `user/image` from Docker Hub, as Docker does.
 - It starts `podman.socket` and enables it at boot. `docker.from_env()` finds this socket through `/run/docker.sock`.
 
-The playbook stops if Docker is installed.
-On the Debian family, it also stops before it installs anything if the distribution offers no Podman 5.7.0 or later, for example on Debian 13 and Ubuntu 24.04.
+On the Debian family, the playbook stops before it installs anything if the distribution offers no Podman 5.7.0 or later, for example on Debian 13 and Ubuntu 24.04.
+It stops before it installs anything if Docker is installed: `docker-ce`, `docker.io`, `moby-engine` or the Docker snap. On a system with an old Podman and Docker, the message names the version of Podman.
+It also stops before it installs anything if `/usr/local/bin/podman-compose` is another file than its link, for example a `podman-compose` of `pip install`. Remove that file and run the playbook again.
 On Rocky Linux, it does not check the version of Podman.
+The option `-e docker_source` is only for Docker. With Podman, the playbook stops if it has another value than `docker`.
 
 A later run of the playbook needs the same option.
 Without the option, the playbook stops with the message "Podman is installed. Run the playbook with -e containernet_engine=podman."

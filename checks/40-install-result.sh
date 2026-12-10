@@ -1,5 +1,5 @@
 #!/bin/bash
-# The README playbook install left OVS active and enabled at boot, the OVS test controller stopped and disabled, the Mininet packages (iproute2, xhost, pycodestyle), the OVS test controller program (on Rocky Linux built by the playbook from the source of the installed OVS, and not again by a second run), mnexec with its version and man page, the Docker repository of docker_repo_mirror (DOCKER_REPO_MIRROR) and of the distribution rule (none when the playbook kept the Docker of the machine), Docker and containerd active and enabled at boot (with Podman: the Podman packages, its API socket, podman-compose of podman_compose_version and its dependencies of podman_compose_requirements from PyPI, and nothing else, in the venv /opt/podman-compose with a link on the PATH, the drop-in of containers.conf that names it as the provider of docker compose and podman compose, no other Compose program and nothing of the Docker repository), NetworkManager (if active) with the unmanaged devices of the playbook and the lab devices unmanaged; the playbook also runs from a clone with another name, and mn --test pingall works
+# The README playbook install left OVS active and enabled at boot, the OVS test controller stopped and disabled, the Mininet packages (iproute2, xhost, pycodestyle), the OVS test controller program (on Rocky Linux built by the playbook from the source of the installed OVS, and not again by a second run), mnexec with its version and man page, the Docker repository of docker_repo_mirror (DOCKER_REPO_MIRROR) and of the distribution rule (with -e docker_source=distribution none, docker.io and the Docker Compose of the distribution), Docker and containerd active and enabled at boot (with Podman: the Podman packages, its API socket, podman-compose of podman_compose_version and its dependencies of podman_compose_requirements from PyPI, and nothing else, in the venv /opt/podman-compose with a link on the PATH, the drop-in of containers.conf that names it as the provider of docker compose and podman compose, no other Compose program and nothing of the Docker repository), NetworkManager (if active) with the unmanaged devices of the playbook and the lab devices unmanaged; the playbook also runs from a clone with another name, refuses before it changes anything the other engine (with Docker on a distribution without Podman 5.7.0 or later for its Podman), a wrong docker_source, stand-ins of moby-engine (not on Rocky Linux) and of the Docker snap (with Podman also -e docker_source=distribution and a regular file /usr/local/bin/podman-compose, with Docker also a Docker of another source), with Docker CE keeps the source docker.list of an older Docker guide with another key file and apt works, writes its own source again without it, over docker.io of the distribution installs with -e docker_source=distribution and then Docker CE again, and mn --test pingall works
 . "$CHECKS/lib.sh"
 trap clean_mn EXIT
 
@@ -115,12 +115,20 @@ else
         ubuntu | debian) os=$ID suite=${VERSION_CODENAME:-} ;;
         *) if [ -n "${UBUNTU_CODENAME:-}" ]; then os=ubuntu suite=$UBUNTU_CODENAME; else os=debian suite=$fb; fi ;;
     esac
-    # The playbook keeps a Docker package that was installed before it and
-    # then writes no repository. Without such a package it must write one.
-    kept=$(dpkg-query -W -f '${db:Status-Abbrev}${Package} ${Version}\n' docker-ce docker.io moby-engine 2> /dev/null | sed -n 's/^ii *//p')
-    if [ ! -e "$src" ] && [ -n "$kept" ]; then
-        echo "no $src, the playbook kept the Docker of the machine: $kept"
-        eng="Docker of the machine: $kept"
+    # Docker of the distribution: docker.io and its Docker Compose, nothing of
+    # the Docker repository. Else Docker CE from the Docker repository.
+    cp=docker-compose; [ -z "${UBUNTU_CODENAME:-}" ] || cp=docker-compose-v2
+    echo "docker_source: $DOCKER_SOURCE"
+    if [ "$DOCKER_SOURCE" = distribution ]; then
+        for p in docker.io $cp; do
+            pkg_installed "$p" || fail "package $p is not installed"
+        done
+        ! pkg_installed docker-ce || fail "package docker-ce is installed"
+        for f in "$src" /etc/apt/keyrings/docker.asc; do
+            [ ! -e "$f" ] || fail "the playbook wrote $f for Docker of the distribution"
+        done
+        sudo docker compose version || fail "docker compose of $cp does not run"
+        eng="docker.io and $cp of the distribution"
     else
         echo "expected Docker repository: $DOCKER_REPO_MIRROR/$os $suite"; cat "$src" || fail "the playbook did not write $src"
         grep -qxF "URIs: $DOCKER_REPO_MIRROR/$os" "$src" || fail "$src does not use $DOCKER_REPO_MIRROR/$os"
@@ -187,8 +195,138 @@ if [ "$ID" = rocky ]; then
     t=$(grep -A1 -F 'TASK [Build ovs-testcontroller]' "$CHECK_DIR/play.log"); echo "$t"
     grep -q '^skipping:' <<< "$t" || fail "the second run of the playbook built ovs-testcontroller again"
 fi
+# refuse <message> <option...>: the playbook with the options stops with the
+# message before it changes anything: only the update of the apt cache may
+# change, no task of the install runs
+nr=0
+refuse() {
+    local m=$1 l t rc
+    shift
+    nr=$((nr + 1)) l=$CHECK_DIR/refuse$nr.log
+    r=(sudo ansible-playbook -i "localhost," -c local "$@" ansible/install.yml)
+    echo "== ${r[*]}"
+    download "$l" "${r[@]}"; rc=$?
+    grep -A1 'PLAY RECAP' "$l"; grep -m 1 'fatal:' "$l"; echo "exit code $rc"
+    [ "$rc" != 0 ] && grep -q -E "\"msg\": \"($m)" "$l" || fail "the playbook did not refuse $*"
+    t=$(awk '/^TASK \[/ { t = $0; sub(/^TASK \[/, "", t); sub(/\] \**$/, "", t) } /^changed:/ { print t }' "$l" | grep -vx 'Update the apt cache') &&
+        fail "the playbook changed the system before it refused $*: $t"
+    t=$(grep -E '^TASK \[(Install|Add|Download)' "$l") && fail "the playbook ran tasks of the install before it refused $*: $t"
+}
+# play <log> <option...>: the playbook of the tree with the options passes
+play() {
+    local l=$CHECK_DIR/$1 rc
+    shift
+    echo "== ${PLAY[*]} $* ansible/install.yml"
+    download "$l" "${PLAY[@]}" "$@" ansible/install.yml; rc=$?
+    grep -A1 'PLAY RECAP' "$l"; echo "exit code $rc"
+    [ "$rc" = 0 ] && grep -q 'failed=0' "$l" || { grep -A3 -m 3 'fatal:' "$l"; fail "the playbook failed with the options: $*"; }
+}
+# The other engine. Docker: a distribution without Podman 5.7.0 or later
+# is refused for its Podman first.
+o=podman; [ "$ENGINE" = docker ] || o=docker
+m='Podman is installed|On Rocky Linux, Containernet works only with Podman'
+if [ "$ENGINE" = docker ]; then
+    pv=$(apt-cache policy podman | sed -n 's/^ *Candidate: //p'); echo "podman of the distribution: ${pv:-(none)}"
+    m='Docker is installed: docker-ce\. '; [ "$DOCKER_SOURCE" = docker ] || m='Docker is installed: docker\.io\. '
+    [ -n "$pv" ] && [ "$pv" != '(none)' ] && ! dpkg --compare-versions "${pv#*:}" lt 5.7.0 ||
+        m='Containernet needs Podman 5\.7\.0 or later\. This distribution offers podman '
+fi
+refuse "$m" -e containernet_engine=$o
+refuse 'docker_source must be docker or distribution, not foo' -e docker_source=foo
+# rf: the refusals for the PASS line
+if [ "$ENGINE" = docker ]; then
+    rf="$o, docker_source=foo and Docker of another source"
+else
+    refuse 'docker_source is only for Docker' -e containernet_engine=podman -e docker_source=distribution
+    rf="$o, docker_source=foo and docker_source=distribution"
+fi
+# The playbook finds moby-engine by its package name and the Docker snap by
+# /snap/bin/docker: stand-ins of both. The real moby-engine (a repository of
+# Microsoft) and the real snap would fight the installed engine for its
+# socket. No stand-in package on Rocky Linux: it has no tool to build one.
+if [ "$ENGINE" = docker ]; then
+    e=(-e docker_source=$DOCKER_SOURCE) m='A Docker of another source is installed: '
+else
+    e=(-e containernet_engine=podman) m='Docker is installed: '
+fi
+if [ "$ID" != rocky ]; then
+    d=$CHECK_DIR/moby-engine; mkdir -p "$d/DEBIAN"
+    printf '%s\n' 'Package: moby-engine' 'Version: 0.0' 'Architecture: all' 'Maintainer: nobody <nobody@localhost>' \
+        'Description: stand-in of check 40' > "$d/DEBIAN/control"
+    need "no stand-in package moby-engine" dpkg-deb -b "$d" "$d.deb"
+    need "no install of the stand-in moby-engine" sudo dpkg -i "$d.deb"
+    refuse "${m}moby-engine\\. " "${e[@]}"
+    need "no removal of the stand-in moby-engine" sudo dpkg -r moby-engine
+    rf="$rf, moby-engine"
+fi
+# n: the directories that the stand-in makes, the deepest first
+n=(); [ -d /snap/bin ] || n+=(/snap/bin); [ -d /snap ] || n+=(/snap)
+sudo mkdir -p /snap/bin && sudo touch /snap/bin/docker || fail "no stand-in /snap/bin/docker"
+refuse "${m}the docker snap\\. " "${e[@]}"
+sudo rm /snap/bin/docker && { [ ${#n[@]} = 0 ] || sudo rmdir "${n[@]}"; } || fail "no removal of the stand-in /snap/bin/docker"
+rf="$rf, the docker snap"
+if [ "$ENGINE" = podman ]; then
+    # podman-compose of pip install in place of the link of the playbook
+    l=/usr/local/bin/podman-compose
+    sudo rm "$l" && sudo install -m 755 /dev/null "$l" || fail "no regular file $l"
+    refuse "$l is not the link of the playbook" -e containernet_engine=podman
+    sudo ln -sfn /opt/podman-compose/bin/podman-compose "$l" || fail "no link $l"
+    rf="$rf, a podman-compose of pip"
+fi
+other='A Docker of another source is installed'
+if [ "$DOCKER_SOURCE" = distribution ]; then
+    refuse "$other: docker.io\\. .* -e docker_source=distribution" -e docker_source=docker
+elif [ "$ENGINE" = docker ]; then
+    refuse "$other: docker-ce\\. Uninstall it and run the playbook again\\.\"" -e docker_source=distribution
+    # Docker CE of an older guide of Docker: its source in docker.list with
+    # another key file. The playbook keeps that source and apt works. Without
+    # it, the playbook writes its own source again.
+    echo "== Docker CE with the source of an older guide of Docker"
+    k=/etc/apt/keyrings/docker.gpg l=/etc/apt/sources.list.d/docker.list
+    sed '1,/^$/d; /^=/,$d' /etc/apt/keyrings/docker.asc | base64 -d | sudo tee "$k" > /dev/null || fail "no key $k"
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=$k] $DOCKER_REPO_MIRROR/$os $suite stable" | sudo tee "$l" || fail "no $l"
+    sudo rm "$src"
+    play old-guide.log
+    grep -A1 'Keep the source of the Docker apt repository' "$CHECK_DIR/old-guide.log"
+    [ ! -e "$src" ] || fail "the playbook wrote $src next to $l"
+    download "$CHECK_DIR/apt-old-guide.log" sudo apt-get update -q || { tail -n 5 "$CHECK_DIR/apt-old-guide.log"; fail "apt-get update fails after the playbook with $l"; }
+    apt-cache policy docker-ce | grep -qF " $DOCKER_REPO_MIRROR/$os $suite/" || fail "docker-ce does not come from $DOCKER_REPO_MIRROR/$os $suite of $l"
+    sudo rm "$l" "$k"
+    play own-source.log
+    grep -qxF "URIs: $DOCKER_REPO_MIRROR/$os" "$src" || fail "the playbook did not write $src again"
+    eng="$eng, keeps docker.list of an older guide"
+    # docker.io of the distribution in place of Docker CE: the default stops,
+    # -e docker_source=distribution installs. Then Docker CE again.
+    echo "== docker.io of the distribution in place of Docker CE"
+    sudo systemctl stop docker docker.socket containerd
+    download "$CHECK_DIR/apt-remove.log" sudo apt-get remove -y -q docker-ce docker-ce-cli containerd.io docker-compose-plugin docker-buildx-plugin docker-ce-rootless-extras ||
+        { tail -n 5 "$CHECK_DIR/apt-remove.log"; fail "no removal of Docker CE"; }
+    # Docker CE and docker.io keep images in other stores: start both empty
+    sudo rm -rf /var/lib/docker /var/lib/containerd "$src" /etc/apt/keyrings/docker.asc
+    download "$CHECK_DIR/apt-io.log" sudo sh -c 'apt-get update -q && apt-get install -y -q docker.io' ||
+        { tail -n 5 "$CHECK_DIR/apt-io.log"; fail "no install of docker.io"; }
+    pkg_installed docker.io || fail "package docker.io is not installed"
+    refuse "$other: docker.io\\. .* -e docker_source=distribution"
+    play distribution.log -e docker_source=distribution
+    n=$(grep -c '"msg": "NOT SUPPORTED: ' "$CHECK_DIR/distribution.log"); echo "notes NOT SUPPORTED: $n"
+    [ "$n" = 2 ] || fail "the playbook with -e docker_source=distribution does not say twice that it is not supported"
+    for p in docker.io $cp; do
+        pkg_installed "$p" || fail "package $p is not installed by -e docker_source=distribution"
+    done
+    [ ! -e "$src" ] || fail "-e docker_source=distribution wrote $src"
+    sudo docker compose version || fail "docker compose of $cp does not run"
+    echo "== Docker CE again"
+    sudo systemctl stop docker docker.socket containerd
+    download "$CHECK_DIR/apt-remove-io.log" sudo apt-get remove -y -q --autoremove docker.io $cp ||
+        { tail -n 5 "$CHECK_DIR/apt-remove-io.log"; fail "no removal of docker.io"; }
+    sudo rm -rf /var/lib/docker /var/lib/containerd
+    play docker-ce.log
+    apt-cache policy docker-ce | grep -qF " $DOCKER_REPO_MIRROR/$os $suite/" || fail "docker-ce does not come from $DOCKER_REPO_MIRROR/$os $suite after the new install"
+    ! pkg_installed docker.io || fail "package docker.io is installed after the new install of Docker CE"
+    sudo docker image inspect -f '{{.Id}}' containernet_example:debian13 || fail "no image containernet_example:debian13 after the new install of Docker CE"
+fi
 # The installed system runs a network (on other Debian-based distributions, mn works only if OVS runs)
 root mn --test pingall > "$CHECK_DIR/mn.log" 2>&1; rc=$?
 grep 'Results' "$CHECK_DIR/mn.log"; echo "mn --test pingall exit code $rc"
 [ "$rc" = 0 ] && grep -q 'Results: 0% dropped' "$CHECK_DIR/mn.log" || { tail -n 5 "$CHECK_DIR/mn.log"; fail "mn --test pingall after the install"; }
-pass "install results: pingall 0% dropped, OVS enabled+active, test controller off, packages, controller, mnexec $v, $eng, playbook in a clone named my-net, $nm"
+pass "install results: pingall 0% dropped, OVS enabled+active, test controller off, packages, controller, mnexec $v, $eng, playbook in a clone named my-net, refuses $rf, $nm"
