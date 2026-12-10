@@ -40,7 +40,7 @@ The project needs no change for the lab, and it keeps running when the lab stops
 
 ## Podman as a best-effort second engine
 
-**Decision.** The playbook option `-e containernet_engine=podman` installs Podman 5.1 or later from the distribution in place of Docker.
+**Decision.** The playbook option `-e containernet_engine=podman` installs Podman 5.7.0 or later from the distribution in place of Docker.
 The Python code stays on the Docker API, and Podman serves this API on its socket.
 Docker stays the default engine. Docker and Podman never run on the same machine.
 

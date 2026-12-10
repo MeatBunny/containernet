@@ -25,6 +25,12 @@
     # match the signed tag v3.5.3. doc/podman.md says how to update both values.
     ovs_source_version: 3.5.3
     ovs_source_sha256: b57109dc3cdb41586371e20dfc610c49c26305c39e170e010a7ddf7e1b567ce8
+    # The release of podman-compose from PyPI, the Compose of Podman, and
+    # the releases of its dependencies
+    podman_compose_version: 1.6.0
+    podman_compose_requirements:
+      - PyYAML==6.0.4
+      - python-dotenv==1.2.4
   tasks:
     - name: Check the container engine
       ansible.builtin.assert:
@@ -62,12 +68,12 @@
           changed_when: false
           check_mode: false
 
-        - name: Stop if the distribution has no Podman 5.1 or later
+        - name: Stop if the distribution has no Podman 5.7.0 or later
           ansible.builtin.fail:
-            msg: "Containernet needs Podman 5.1 or later. This distribution offers podman {{ podman_candidate.stdout or '(none)' }}."
+            msg: "Containernet needs Podman 5.7.0 or later. This distribution offers podman {{ podman_candidate.stdout or '(none)' }}."
           when: >-
             podman_candidate.stdout in ['', '(none)'] or
-            podman_candidate.stdout | regex_replace('^[0-9]+:', '') is version('5.1', '<')
+            podman_candidate.stdout | regex_replace('^[0-9]+:', '') is version('5.7.0', '<')
 
     - name: Install the packages
       when: ansible_facts['os_family'] != 'RedHat'
@@ -217,22 +223,53 @@
                  'moby-engine' in ansible_facts['packages']"
 
         # podman-docker gives the docker command and the link /run/docker.sock
-        - name: Install Podman, podman-docker and podman-compose
-          when: ansible_facts['os_family'] != 'RedHat'
-          ansible.builtin.apt:
+        - name: Install Podman and podman-docker
+          ansible.builtin.package:
             name:
               - podman
               - podman-docker
-              - podman-compose
 
-        # podman-compose is in EPEL
-        - name: Install Podman, podman-docker and podman-compose on Rocky Linux
-          when: ansible_facts['os_family'] == 'RedHat'
-          ansible.builtin.dnf:
+        # podman recommends docker-compose. Podman takes podman-compose from PyPI.
+        - name: Remove the Compose programs of the distribution
+          ansible.builtin.package:
             name:
-              - podman
-              - podman-docker
+              - docker-compose
+              - docker-compose-v2
               - podman-compose
+            state: absent
+
+        # A venv of its own: the Python of the system takes no pip install (PEP 668)
+        - name: Install podman-compose from PyPI
+          ansible.builtin.pip:
+            name: "{{ ['podman-compose==' ~ podman_compose_version] + podman_compose_requirements }}"
+            virtualenv: /opt/podman-compose
+            virtualenv_command: /usr/bin/python3 -m venv
+
+        - name: Put podman-compose on the PATH
+          ansible.builtin.file:
+            src: /opt/podman-compose/bin/podman-compose
+            dest: /usr/local/bin/podman-compose
+            state: link
+          # Check mode makes no venv, so the link has no target
+          ignore_errors: "{{ ansible_check_mode }}"
+
+        - name: Make the directory of the containers.conf drop-ins
+          ansible.builtin.file:
+            path: /etc/containers/containers.conf.d
+            state: directory
+            mode: "0755"
+
+        # docker compose and podman compose run the first program of
+        # compose_providers. Without the setting, Podman searches PATH and
+        # prints a note at each run.
+        - name: Run podman-compose for docker compose and podman compose
+          ansible.builtin.copy:
+            dest: /etc/containers/containers.conf.d/50-containernet.conf
+            content: |
+              [engine]
+              compose_providers = ["/opt/podman-compose/bin/podman-compose"]
+              compose_warning_logs = false
+            mode: "0644"
 
         # Without it, each docker command prints a note to stderr. Containernet
         # starts the shell of each container with docker exec and reads stderr.

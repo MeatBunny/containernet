@@ -1,5 +1,5 @@
 #!/bin/bash
-# The README playbook install left OVS active and enabled at boot, the OVS test controller stopped and disabled, the Mininet packages (iproute2, xhost, pycodestyle), the OVS test controller program (on Rocky Linux built by the playbook from the source of the installed OVS, and not again by a second run), mnexec with its version and man page, the Docker repository of the distribution rule (none when the playbook kept the Docker of the machine), Docker and containerd active and enabled at boot (with Podman: the Podman packages and its API socket), NetworkManager (if active) with the unmanaged devices of the playbook and the lab devices unmanaged; the playbook also runs from a clone with another name, and mn --test pingall works
+# The README playbook install left OVS active and enabled at boot, the OVS test controller stopped and disabled, the Mininet packages (iproute2, xhost, pycodestyle), the OVS test controller program (on Rocky Linux built by the playbook from the source of the installed OVS, and not again by a second run), mnexec with its version and man page, the Docker repository of the distribution rule (none when the playbook kept the Docker of the machine), Docker and containerd active and enabled at boot (with Podman: the Podman packages, its API socket, podman-compose of podman_compose_version and its dependencies of podman_compose_requirements from PyPI, and nothing else, in the venv /opt/podman-compose with a link on the PATH, the drop-in of containers.conf that names it as the provider of docker compose and podman compose, no other Compose program and nothing of the Docker repository), NetworkManager (if active) with the unmanaged devices of the playbook and the lab devices unmanaged; the playbook also runs from a clone with another name, and mn --test pingall works
 . "$CHECKS/lib.sh"
 trap clean_mn EXIT
 
@@ -65,12 +65,42 @@ grep -q "$v" "$m" || fail "$m does not name version $v"
 
 src=/etc/apt/sources.list.d/docker.sources
 if [ "$ENGINE" = podman ]; then
-    # Podman: the packages of the distribution, no Docker repository, the
+    # Podman: the packages of the distribution, podman-compose of PyPI in its
+    # own venv as the Compose of Podman, nothing of the Docker repository, the
     # Docker API of Podman for root, which the Python code uses
-    for p in podman podman-docker podman-compose; do
+    for p in podman podman-docker; do
         pkg_installed "$p" || fail "package $p is not installed"
     done
-    [ ! -e "$src" ] || fail "the playbook wrote $src for Podman"
+    for p in docker-compose docker-compose-v2 docker-compose-plugin podman-compose; do
+        ! pkg_installed "$p" || fail "package $p is installed"
+    done
+    for f in "$src" /etc/apt/keyrings/docker.asc /etc/yum.repos.d/docker-ce-stable.repo; do
+        [ ! -e "$f" ] || fail "the playbook wrote $f for Podman"
+    done
+    # The rpm key of Docker has the key ID 621e9f35
+    [ "$ID" != rocky ] || ! rpm -q gpg-pubkey-621e9f35 || fail "the rpm key of Docker is imported"
+    pcv=$(sed -n 's/^ *podman_compose_version: *//p' ansible/install.yml)
+    [ -n "$pcv" ] || fail "no podman_compose_version in ansible/install.yml"
+    pc=/opt/podman-compose/bin/podman-compose
+    iv=$(/opt/podman-compose/bin/pip show podman-compose 2>&1 | sed -n 's/^Version: //p')
+    echo "podman-compose $iv in /opt/podman-compose, podman_compose_version $pcv"
+    [ "$iv" = "$pcv" ] || fail "the venv /opt/podman-compose has podman-compose '$iv', not $pcv"
+    # Its dependencies too have the releases of the playbook, and nothing else is in the venv
+    want=$(printf '%s\n' "podman-compose==$pcv" $(sed -n '/^ *podman_compose_requirements:/,/^ *[a-z_]*:/s/^ *- //p' ansible/install.yml) | sort -f)
+    have=$(/opt/podman-compose/bin/pip freeze 2>&1 | sort -f)
+    echo "the venv /opt/podman-compose:" $have
+    [ "${have,,}" = "${want,,}" ] || fail "the venv /opt/podman-compose does not hold exactly the releases of the playbook:" $want
+    l=$(readlink /usr/local/bin/podman-compose); echo "/usr/local/bin/podman-compose -> $l"
+    [ "$l" = "$pc" ] || fail "/usr/local/bin/podman-compose is no link to $pc"
+    # Podman runs podman-compose of the venv without a note
+    d=/etc/containers/containers.conf.d/50-containernet.conf; cat "$d" || fail "the playbook did not write $d"
+    grep -qx "compose_providers = \[\"$pc\"\]" "$d" || fail "$d does not name $pc"
+    grep -qx 'compose_warning_logs = false' "$d" || fail "$d does not turn off the note of the provider"
+    for c in docker podman; do
+        cv=$(sudo $c compose version 2>&1); echo "$c compose version: $cv"
+        ! grep -q 'Executing external compose provider' <<< "$cv" || fail "$c compose prints the note of the provider"
+        grep -qx "podman-compose version $pcv" <<< "$cv" || fail "$c compose does not run podman-compose $pcv"
+    done
     e=$(systemctl is-enabled podman.socket 2>&1); a=$(systemctl is-active podman.socket 2>&1)
     echo "podman.socket: is-enabled=$e is-active=$a"
     [ "$e" = enabled ] && [ "$a" = active ] || fail "podman.socket is not enabled and active"
