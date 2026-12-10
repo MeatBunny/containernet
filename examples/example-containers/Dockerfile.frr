@@ -15,10 +15,17 @@ ARG FRR_LINE=frr-10.7
 # signatures of this key from keys.gpg: if the project signs with another
 # key, apt-get update fails and the build stops.
 ARG FRR_KEY=A90FC36D9429409798E9C2D874DEED43AB194DBF
+# The repository, or a mirror of it (FRR_MIRROR in internetinabox.py).
+# apt names it without the user, the password and the last slash.
+ARG FRR_MIRROR=http://deb.frrouting.org/frr
+# The Debian archive, or a mirror of it with the directories debian and
+# debian-security (DEBIAN_MIRROR in internetinabox.py)
+ARG DEBIAN_MIRROR=http://deb.debian.org
 
 ADD https://deb.frrouting.org/frr/keys.gpg /usr/share/keyrings/frrouting.gpg
-RUN chmod 644 /usr/share/keyrings/frrouting.gpg \
-    && printf '%s\n' 'Types: deb' 'URIs: http://deb.frrouting.org/frr' \
+RUN sed -i "s#http://deb.debian.org/#${DEBIAN_MIRROR%/}/#" /etc/apt/sources.list.d/debian.sources \
+    && chmod 644 /usr/share/keyrings/frrouting.gpg \
+    && printf '%s\n' 'Types: deb' "URIs: $FRR_MIRROR" \
         'Suites: trixie' "Components: $FRR_LINE" \
         "Signed-By: /usr/share/keyrings/frrouting.gpg $FRR_KEY" \
         > /etc/apt/sources.list.d/frr.sources \
@@ -30,8 +37,9 @@ RUN chmod 644 /usr/share/keyrings/frrouting.gpg \
     tayga \
     unbound \
     && apt-cache policy frr \
+    && site=$(echo "${FRR_MIRROR%/}" | sed 's#://[^/@]*@#://#') \
     && apt-cache policy frr | grep -A1 '^ \*\*\* ' \
-        | grep -q " http://deb.frrouting.org/frr trixie/$FRR_LINE " \
+        | grep -qF " $site trixie/$FRR_LINE " \
     && rm -rf /var/lib/apt/lists/*
 
 CMD /bin/bash
