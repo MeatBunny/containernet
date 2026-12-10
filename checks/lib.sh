@@ -1,8 +1,9 @@
 # Sourced by each check: . "$CHECKS/lib.sh". test_checks.py sets D (the
 # project directory), OWNER (user or root: the owner of $D),
-# CHECK_DIR (an empty work directory, removed after the check) and CHECKS
-# (this directory). The check runs as the normal user in $D with the venv
-# active. README.md in this directory has the rules.
+# CHECK_DIR (an empty work directory, removed after the check), CHECK_LIMIT
+# (the time limit of the check in seconds) and CHECKS (this directory). The
+# check runs as the normal user in $D with the venv active. README.md in this
+# directory has the rules.
 set -u
 
 # CHECK_TS (optional, a test runner can set it): a directory. Each output
@@ -108,15 +109,18 @@ infra() { echo "INFRA: $*"; exit 75; }
 dl_error() { grep -m 1 -E -f "$CHECKS/download-errors.txt" "$1"; }
 # download <log> <command...>: run a command that downloads, its output in <log>.
 # After a failure with a download error, wait and try again, 3 tries in all.
-# Print each try. After 3 tries with a download error: infra. Else return the
+# Print each try. After 3 tries with a download error: infra. Infra also when
+# the wait and a try as long as the longest one so far do not fit in the time
+# limit of the check (CHECK_LIMIT, seconds from its start). Else return the
 # exit code of the command. A host name that does not exist (NXDOMAIN) is a
 # fault of the product, not of the network: no retry.
 download() {
-    local log=$1 try rc line h
+    local log=$1 try rc line h t long=0
     shift
     for try in 1 2 3; do
-        rc=0
+        rc=0; t=$SECONDS
         "$@" > "$log" 2>&1 || rc=$?
+        [ $((SECONDS - t)) -le $long ] || long=$((SECONDS - t))
         line=''
         [ $rc = 0 ] || line=$(dl_error "$log")
         echo "download try $try of 3: exit code $rc${line:+: $line} ($*)"
@@ -130,7 +134,10 @@ sys.exit(1)' "$h"; then
             return $rc
         fi
         cp "$log" "$log.try$try"
-        [ $try = 3 ] || sleep $((try * 30))
+        [ $try = 3 ] && break
+        [ $((SECONDS + try * 30 + long)) -lt "${CHECK_LIMIT:-999999}" ] ||
+            infra "download failed after $try tries, no time for one more before the time limit: $line"
+        sleep $((try * 30))
     done
     infra "download failed after 3 tries: $line"
 }

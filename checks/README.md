@@ -28,7 +28,7 @@ The checks change the system. They install helper packages, pull Docker images a
 
 - The current directory is the project directory.
 - The check runs as the user of pytest, with the venv of pytest first on `PATH`.
-- These variables are set: `D` (the project directory), `CHECKS` (this directory), `CHECK_DIR` (an empty work directory) and `OWNER`. When the user can write the project directory, `OWNER` is `user`. When root owns the project directory, for example a clone in `/opt`, it is `root`. Then `root` runs its command in a login shell of root.
+- These variables are set: `D` (the project directory), `CHECKS` (this directory), `CHECK_DIR` (an empty work directory), `CHECK_LIMIT` (the time limit of the check in seconds) and `OWNER`. When the user can write the project directory, `OWNER` is `user`. When root owns the project directory, for example a clone in `/opt`, it is `root`. Then `root` runs its command in a login shell of root.
 - Each check has a time limit of 600 seconds. `LONG` in `test_checks.py` gives a longer limit to some checks. After a time-out, `test_checks.py` will kill each process of the check that lives on, also behind `sudo`, and name it in the output.
 - After the check, `test_checks.py` removes `CHECK_DIR`. After a time-out, the output first gets the last 30 lines of each file in `CHECK_DIR`.
 
@@ -38,7 +38,7 @@ The exit code of the check gives the result:
 |---|---|
 | 0 | Pass. |
 | 77 | Skip. The reason is the text of the last `SKIP:` line. The system cannot run the check, for example a kernel feature is missing. |
-| 75 | Fail with the text `INFRA`. A download failed after 3 tries. This is not a fault of the product. |
+| 75 | Fail with the text `INFRA`. A download failed after its tries. This is not a fault of the product. |
 | Other | Fail. The message shows the last 5 lines of the output. A time-out also fails. |
 
 After a failure, `test_checks.py` runs `mn -c`, so that the next check starts on a clean system.
@@ -73,6 +73,6 @@ The mark:
 
 A failed download is not a fault of the product. `download-errors.txt` holds the patterns of a download error, one extended regular expression on each line. Examples are HTTP 403, 429 and 5xx, a failed name lookup, a refused connection, a time-out, the Docker Hub pull limit and the apt messages of a mirror that is out of step with itself: an index file of the wrong size or hash (a mirror in sync), the summary "Some index files failed to download" and a 404 for a pool file that the index of the mirror names. A wrong package name, a wrong suite and a repository without a valid signature give other apt messages, so they stay a fault of the product.
 
-`download <log> <command...>` runs the command. If the command fails and its output has a download error, the function waits and tries again. It makes 3 tries in all. It prints one line for each try with the exit code and the error line. After 3 tries with a download error, the check ends with `INFRA: download failed after 3 tries: <line>` and exit code 75.
+`download <log> <command...>` runs the command. If the command fails and its output has a download error, the function waits and tries again. It makes 3 tries in all. It prints one line for each try with the exit code and the error line. After 3 tries with a download error, the check ends with `INFRA: download failed after 3 tries: <line>` and exit code 75. Before each new try, the function checks the time limit of the check: if the wait and a try as long as the longest try so far do not fit in `CHECK_LIMIT`, the check ends with `INFRA` and exit code 75 after fewer tries, not with a time-out.
 
 A failure without a download error gets no second try. A host name that does not exist (NXDOMAIN) is a fault of the product. It also gets no second try.
