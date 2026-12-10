@@ -45,18 +45,23 @@ DAEMONS = FRRD | { 'tayga', 'unbound', 'kea-dhcp6', 'dhcpcd' }
 
 # DNS query of the type argv[3] (1 A, 28 AAAA, 12 PTR) for argv[2] at the
 # server argv[1]. Prints the address or name of each answer of that type,
-# and NXDOMAIN for an unknown name.
+# NXDOMAIN for an unknown name, or the error. A short timeout leaves time
+# for more tries in until().
 DNS = r'''
 import socket, struct, sys
 server, name, qtype = sys.argv[ 1 ], sys.argv[ 2 ], int( sys.argv[ 3 ] )
 s = socket.socket( socket.AF_INET6 if ':' in server else socket.AF_INET,
                    socket.SOCK_DGRAM )
-s.settimeout( 10 )
+s.settimeout( 3 )
 q = b''.join( bytes( [ len( p ) ] ) + p.encode()
               for p in name.split( '.' ) ) + b'\0'
-s.sendto( b'\x12\x34\1\0\0\1\0\0\0\0\0\0' + q + struct.pack( '>HH', qtype, 1 ),
-          ( server, 53 ) )
-d = s.recv( 4096 )
+try:
+    s.sendto( b'\x12\x34\1\0\0\1\0\0\0\0\0\0' + q +
+              struct.pack( '>HH', qtype, 1 ), ( server, 53 ) )
+    d = s.recv( 4096 )
+except OSError as e:
+    print( e )
+    sys.exit()
 if d[ 3 ] & 15 == 3:
     print( 'NXDOMAIN' )
 
@@ -179,11 +184,15 @@ else:
     print( '%.1f' % ( n * 8e-6 / ( time.time() - first ) ) )
 '''
 
-# The HTTP status of the URL argv[1], without a proxy
+# The HTTP status of the URL argv[1], without a proxy, or the error. A
+# short timeout leaves time for more tries in until().
 GET = r'''
 import sys, urllib.request
 opener = urllib.request.build_opener( urllib.request.ProxyHandler( {} ) )
-print( opener.open( sys.argv[ 1 ], timeout=10 ).status )
+try:
+    print( opener.open( sys.argv[ 1 ], timeout=3 ).status )
+except OSError as e:
+    print( e )
 '''
 
 # The HTTP status of the URL argv[1], also an error status, and whether
@@ -227,12 +236,18 @@ while time.time() < end:
 '''
 
 
-def until( check, seconds ):
-    "Call check until it returns a true value or the time is over"
+def until( check, seconds, want=None ):
+    """Call check until it returns a true value, or want if given, or a
+       value for which the function want is true, or the time is over.
+       Return its last result."""
     end = time.time() + seconds
     while True:
         result = check()
-        if result or time.time() > end:
+        if callable( want ):
+            done = want( result )
+        else:
+            done = result if want is None else result == want
+        if done or time.time() > end:
             return result
         time.sleep( 1 )
 
@@ -264,12 +279,12 @@ def rtt( ns, addr ):
 
 def dns( name, qtype, ns=VMS[ 1 ], server='203.0.113.2' ):
     """The answers of the lab DNS server server to the stand-in ns, [] if
-       none. qtype 12 takes an address in place of name."""
+       none, or the error. qtype 12 takes an address in place of name."""
     if qtype == 12:
         name = ip_address( name ).reverse_pointer
     try:
         return inVm( ns, sys.executable, '-c', DNS, server, name,
-                     str( qtype ) ).split()
+                     str( qtype ) ).splitlines()
     except subprocess.CalledProcessError:
         return []
 
@@ -607,8 +622,8 @@ class testInternetinabox( unittest.TestCase ):
                   '2001:db8:3380:ff::1', ( '192.0.2.66',
                                            '2001:db8:3380:1::2' ) ) ):
             for qtype, addr in ( 1, v4 ), ( 28, v6 ):
-                self.assertEqual( until( lambda: dns( name, qtype ), 10 ),
-                                  [ addr ] )
+                self.assertEqual( until( lambda: dns( name, qtype ), 10,
+                                         [ addr ] ), [ addr ] )
             for addr in ( v4, v6 ) + links:
                 self.assertEqual( dns( addr, 12 ), [ name ], addr )
         for qtype, addr in ( 1, WEB[ 0 ] ), ( 28, WEB[ 1 ] ):
@@ -748,7 +763,7 @@ class testInternetinabox( unittest.TestCase ):
             self.exit( gw )
         # DNS64 is not for the names of the lab
         self.assertEqual( until( lambda: dns( 'www.smallshop.example', 28 ),
-                                 10 ), [ WEB[ 1 ] ] )
+                                 10, [ WEB[ 1 ] ] ), [ WEB[ 1 ] ] )
         self.replug()
         # The failover: the peering link goes down, the path takes the AS
         # internet, then the link comes back
@@ -1074,8 +1089,8 @@ class testInternetinabox( unittest.TestCase ):
             for ns in VMS[ 0 ], VMS[ 2 ]:
                 for url in 'http://%s/' % v4, 'http://[%s]/' % v6:
                     self.assertEqual( until( lambda: inVm(
-                        ns, sys.executable, '-c', GET, url ).strip(), 10 ),
-                                      '200' )
+                        ns, sys.executable, '-c', GET, url ).strip(), 10,
+                                             '200' ), '200', url )
         # The size: memory.max and cpu.max of the cgroup of the
         # container, at the start and after a change at run time
         with self.subTest( 'size of vps1' ):
@@ -1175,8 +1190,8 @@ class testInternetinabox( unittest.TestCase ):
                 ( pc4, 12, NAMES[ 'homepc' ] ),
                 ( pc6, 12, NAMES[ 'homepc' ] ) ):
             self.assertEqual( until( lambda: dns( name, qtype, VMS[ 0 ],
-                                                  dns4 ), 10 ), [ answer ],
-                              ( name, qtype ) )
+                                                  dns4 ), 10, [ answer ] ),
+                              [ answer ], ( name, qtype ) )
         # The firewall: a listener in the home stand-in. The router reaches
         # it, the outside does not: OpenWrt rejects the connection. Over
         # IPv4, the home network has no route from the outside, so accedge
@@ -1270,8 +1285,8 @@ class testInternetinabox( unittest.TestCase ):
                                      '%s prefix %s' % ( nsll, first64( FIXED ) ),
                                      '%s dns %s' % ( nsll, dns6 ) } )
         self.assertEqual( until( lambda: dns( 'www.smallshop.example', 28,
-                                              VMS[ 2 ], dns6 ), 10 ),
-                          [ WEB[ 1 ] ] )
+                                              VMS[ 2 ], dns6 ), 10,
+                                 [ WEB[ 1 ] ] ), [ WEB[ 1 ] ] )
         # web sees the stand-in at an address of the pool over IPv4, after
         # the NAT of cgnhomegw and of acccgn, and at its own address over
         # IPv6. 17 routers from web to the stand-in.
@@ -1390,8 +1405,9 @@ class testInternetinabox( unittest.TestCase ):
         if quietRun( 'getent ahostsv4 deb.debian.org' ):
             for ns, srv in ( VMS[ 1 ], '203.0.113.2' ), ( VMS[ 0 ], str(
                     server( 's1' ).ip ) ):
+                # until IPv6 addresses, not an error or NXDOMAIN
                 aaaa = until( lambda: dns( 'deb.debian.org', 28, ns, srv ),
-                              20 )
+                              20, lambda r: r and all( ':' in a for a in r ) )
                 print( 'AAAA deb.debian.org from %s:' % srv, aaaa )
                 self.assertTrue( aaaa )
                 self.assertTrue( all( ip_address( a ) in NAT64
@@ -1525,7 +1541,7 @@ class testInternetinabox( unittest.TestCase ):
             for url in 'http://%s/' % v4, 'http://[%s]/' % v6:
                 self.assertEqual( until( lambda: inNetns(
                     'mn.' + name, sys.executable, '-c', GET, url ).strip(),
-                                         10 ), '200', ( name, url ) )
+                                         10, '200' ), '200', ( name, url ) )
         # vps1 sees the first PC at the address of homegw, the PC behind
         # the CG-NAT at an address of its pool
         for src in '198.18.65.2', POOL:
