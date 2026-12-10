@@ -109,10 +109,12 @@ if [ "$ENGINE" = podman ]; then
     eng="Podman $dv"
 else
     # Docker repository: Ubuntu and Debian their own; others the Ubuntu one of
-    # UBUNTU_CODENAME, else Debian docker_fallback_release
+    # UBUNTU_CODENAME, else Debian docker_fallback_release. Debian Testing has
+    # no VERSION_ID and no Docker repository.
     fb=$(sed -n 's/^ *docker_fallback_release: *//p' ansible/install.yml)
     case $ID in
-        ubuntu | debian) os=$ID suite=${VERSION_CODENAME:-} ;;
+        ubuntu) os=ubuntu suite=${VERSION_CODENAME:-} ;;
+        debian) os=debian; if [ -n "${VERSION_ID:-}" ]; then suite=$VERSION_CODENAME; else suite=$fb; fi ;;
         *) if [ -n "${UBUNTU_CODENAME:-}" ]; then os=ubuntu suite=$UBUNTU_CODENAME; else os=debian suite=$fb; fi ;;
     esac
     # Docker of the distribution: docker.io and its Docker Compose, nothing of

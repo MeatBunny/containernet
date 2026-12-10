@@ -12,7 +12,7 @@ A test ran each block with the mark "tested" in the same form.
 - Podman 5.7.0 or later from the distribution.
 - Ubuntu 26.04 or later, Kali Linux, or another Debian-based distribution with such a Podman.
   Debian 13 has Podman 5.4.2, so it needs Docker.
-  Rocky Linux 10 works too, as an unofficial system, see [Rocky Linux 10 (unofficial)](#rocky-linux-10-unofficial).
+  Rocky Linux 10 and Debian Testing work too, as unofficial systems, see [Rocky Linux 10 (unofficial)](#rocky-linux-10-unofficial) and [Debian Testing (unofficial)](#debian-testing-unofficial).
 - No Docker on the same machine. Both engines claim the `docker` command and the Docker socket.
 
 The tests passed with Podman 5.7.0 on Ubuntu 26.04 and Podman 5.8.10 on Kali.
@@ -93,6 +93,14 @@ These differences stay:
 - Podman has no network `host`. Docker creates it by default.
 - Podman makes the bridge of a network with its first running container and removes it when the last one stops. So `addExternal()` of a Podman network needs a running container in the network.
 - Podman refuses `removeDocker()` of a container while another container shares one of its namespaces. The call gives an error line, the container stops, and `net.stop()` removes it after the other container.
+
+## Debian Testing (unofficial)
+
+Debian Testing with Podman or Docker is an unofficial system.
+Containernet works on it, but it is not part of the regular tests, so a change of Containernet or of Debian Testing can break it without notice.
+It is not one of the supported systems of [README-beta.md](../README-beta.md#supported-systems).
+The install is the one of Debian 13. With Podman, Debian Testing has Podman 5.8.10.
+With Docker, the playbook takes the Docker apt repository of Debian 13 (`docker_fallback_release`): Docker has no apt repository for Debian Testing, and Debian Testing has no `VERSION_ID` in `/etc/os-release`.
 
 ## Rocky Linux 10 (unofficial)
 

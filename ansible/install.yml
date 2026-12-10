@@ -13,16 +13,16 @@
     # it with -e docker_source=distribution. Containernet does not support
     # Docker of the distribution.
     docker_source: docker
-    # Docker has apt repositories for Ubuntu and Debian only. Other
-    # Ubuntu-based distributions use the Ubuntu repository of their Ubuntu
-    # release. Other Debian-based distributions use the Debian repository
-    # of this release.
+    # Docker has apt repositories for the releases of Ubuntu and Debian only.
+    # Other Ubuntu-based distributions use the Ubuntu repository of their
+    # Ubuntu release. Debian Testing, which has no VERSION_ID, and other
+    # Debian-based distributions use the Debian repository of this release.
     docker_fallback_release: trixie
     # The Docker apt repository, or a mirror of it with the directories
     # ubuntu and debian. The key always comes from download.docker.com.
     docker_repo_mirror: https://download.docker.com/linux
     docker_repo_os: "{{ ansible_facts['distribution'] | lower if ansible_facts['distribution'] in ['Ubuntu', 'Debian'] else ('ubuntu' if ubuntu_codename.stdout else 'debian') }}"
-    docker_repo_suite: "{{ ansible_facts['distribution_release'] if ansible_facts['distribution'] in ['Ubuntu', 'Debian'] else (ubuntu_codename.stdout or docker_fallback_release) }}"
+    docker_repo_suite: "{{ ansible_facts['distribution_release'] if ansible_facts['distribution'] in ['Ubuntu', 'Debian'] and os_version_id.stdout else (ubuntu_codename.stdout or docker_fallback_release) }}"
     # Rocky Linux 10 with Podman is an unofficial system (doc/podman.md). Its Open vSwitch
     # comes from the NFV SIG of CentOS, in packages named by the OVS release.
     ovs_rocky_package: openvswitch3.5
@@ -250,6 +250,13 @@
       ansible.builtin.shell:
         cmd: . /etc/os-release && echo "${UBUNTU_CODENAME:-}"
       register: ubuntu_codename
+      changed_when: false
+      check_mode: false
+
+    - name: Get the release number of the distribution
+      ansible.builtin.shell:
+        cmd: . /etc/os-release && echo "${VERSION_ID:-}"
+      register: os_version_id
       changed_when: false
       check_mode: false
 
