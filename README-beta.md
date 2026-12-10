@@ -585,7 +585,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - A `CPULimitedHost` needs cgroup v2. On a system that boots with cgroup v1, `CPULimitedHost` raises an error.
 - The nested Docker deployment does not support resource limits for containers.
 - With `shell='sh'` and BusyBox ash, as in Alpine and OpenWrt images, `cmd()` can hang when a background command of the host ends at the moment ash prints its prompt: ash then prints no prompt. After a `kill` of such a command, this happened up to about once in 100 times. End a background command with `kill <pid>; wait <pid> 2>/dev/null` in one command, or use an image with bash or dash.
-- Podman needs Podman 5.1 or later and no Docker on the same machine. [doc/podman.md](doc/podman.md) lists the supported systems and the differences from Docker.
+- Podman needs Podman 5.7.0 or later and no Docker on the same machine. Debian 13 has Podman 5.4.2, so Containernet on Debian 13 needs Docker. Podman uses `podman-compose` from PyPI, see [doc/podman.md](doc/podman.md#install). [doc/podman.md](doc/podman.md) lists the supported systems and the differences from Docker.
 
 ## Tests
 

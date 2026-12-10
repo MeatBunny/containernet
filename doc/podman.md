@@ -9,12 +9,13 @@ A test ran each block with the mark "tested" in the same form.
 
 ## Requirements
 
-- Podman 5.1 or later from the distribution.
-- Debian 13, Ubuntu 26.04 or later, Kali Linux, or another Debian-based distribution with such a Podman.
+- Podman 5.7.0 or later from the distribution.
+- Ubuntu 26.04 or later, Kali Linux, or another Debian-based distribution with such a Podman.
+  Debian 13 has Podman 5.4.2, so it needs Docker.
   Rocky Linux 10 works too, as an unofficial system, see [Rocky Linux 10 (unofficial)](#rocky-linux-10-unofficial).
 - No Docker on the same machine. Both engines claim the `docker` command and the Docker socket.
 
-The tests passed with Podman 5.4.2 on Debian 13, Podman 5.7.0 on Ubuntu 26.04 and Podman 5.8.6 on Kali.
+The tests passed with Podman 5.7.0 on Ubuntu 26.04 and Podman 5.8.10 on Kali.
 
 ## Install
 
@@ -27,15 +28,20 @@ Tested.
 sudo ansible-playbook -i "localhost," -c local containernet/ansible/install.yml -e containernet_engine=podman
 ```
 
-The playbook installs `podman`, `podman-docker` and `podman-compose` from the distribution.
+The playbook installs `podman` and `podman-docker` from the distribution, and `podman-compose` from PyPI.
+It adds nothing from the Docker repositories.
 It also does these steps:
+
+- It removes the Compose programs of the distribution: the packages `docker-compose`, `docker-compose-v2` and `podman-compose`. `podman` recommends `docker-compose`.
+- It installs `podman-compose` of the release `podman_compose_version` of the playbook from PyPI, with its dependencies of the releases `podman_compose_requirements` (PyYAML and python-dotenv), in a venv of its own, `/opt/podman-compose`. The Python of the system takes no `pip install` (PEP 668). The link `/usr/local/bin/podman-compose` puts the command on the `PATH`.
+- It writes `/etc/containers/containers.conf.d/50-containernet.conf` with `compose_providers` set to `/opt/podman-compose/bin/podman-compose` and `compose_warning_logs = false`. So `docker compose` and `podman compose` run this `podman-compose`, without a note at each run.
 
 - It creates `/etc/containers/nodocker`. Without it, each `docker` command of Podman prints a note to stderr. Containernet reads this output.
 - It writes `/etc/containers/registries.conf.d/50-containernet.conf`. With it, Podman pulls a short image name such as `user/image` from Docker Hub, as Docker does.
 - It starts `podman.socket` and enables it at boot. `docker.from_env()` finds this socket through `/run/docker.sock`.
 
 The playbook stops if Docker is installed.
-On the Debian family, it also stops before it installs anything if the distribution offers no Podman 5.1 or later.
+On the Debian family, it also stops before it installs anything if the distribution offers no Podman 5.7.0 or later, for example on Debian 13 and Ubuntu 24.04.
 On Rocky Linux, it does not check the version of Podman.
 
 A later run of the playbook needs the same option.
@@ -121,7 +127,7 @@ On Rocky Linux, the playbook does these steps in place of the steps for Debian:
 - It adds the repositories EPEL and the NFV SIG of CentOS (Open vSwitch) with their release packages from the repository `extras` of Rocky Linux.
   It installs `help2man` from the repository CRB.
 - It installs Open vSwitch as the package `openvswitch3.5` of the NFV SIG, in the version of `ovs_source_version`, not the newest, and starts the unit `openvswitch`.
-- It installs `podman`, `podman-docker` and `podman-compose` (EPEL).
+- It installs `podman` and `podman-docker` with `dnf`. `podman-compose` comes from PyPI, as on the Debian family, see [Install](#install).
 - It builds `ovs-testcontroller`, see below.
 
 ### The controller ovs-testcontroller
