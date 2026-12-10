@@ -13,6 +13,9 @@
     # release. Other Debian-based distributions use the Debian repository
     # of this release.
     docker_fallback_release: trixie
+    # The Docker apt repository, or a mirror of it with the directories
+    # ubuntu and debian. The key always comes from download.docker.com.
+    docker_repo_mirror: https://download.docker.com/linux
     docker_repo_os: "{{ ansible_facts['distribution'] | lower if ansible_facts['distribution'] in ['Ubuntu', 'Debian'] else ('ubuntu' if ubuntu_codename.stdout else 'debian') }}"
     docker_repo_suite: "{{ ansible_facts['distribution_release'] if ansible_facts['distribution'] in ['Ubuntu', 'Debian'] else (ubuntu_codename.stdout or docker_fallback_release) }}"
     # Rocky Linux 10 with Podman is an unofficial system (doc/podman.md). Its Open vSwitch
@@ -25,6 +28,8 @@
     # match the signed tag v3.5.3. doc/podman.md says how to update both values.
     ovs_source_version: 3.5.3
     ovs_source_sha256: b57109dc3cdb41586371e20dfc610c49c26305c39e170e010a7ddf7e1b567ce8
+    # The release directory of Open vSwitch, or a mirror of it
+    ovs_source_mirror: https://www.openvswitch.org/releases
     # The release of podman-compose from PyPI, the Compose of Podman, and
     # the releases of its dependencies
     podman_compose_version: 1.6.0
@@ -198,7 +203,7 @@
             mode: "0644"
             content: |
               Types: deb
-              URIs: https://download.docker.com/linux/{{ docker_repo_os }}
+              URIs: {{ docker_repo_mirror }}/{{ docker_repo_os }}
               Suites: {{ docker_repo_suite }}
               Components: stable
               Architectures: {{ dpkg_arch.stdout }}
@@ -372,7 +377,7 @@
 
             - name: Download the source release of Open vSwitch
               ansible.builtin.get_url:
-                url: "https://www.openvswitch.org/releases/openvswitch-{{ ovs_source_version }}.tar.gz"
+                url: "{{ ovs_source_mirror }}/openvswitch-{{ ovs_source_version }}.tar.gz"
                 dest: "{{ ovs_build.path }}/openvswitch.tar.gz"
                 checksum: "sha256:{{ ovs_source_sha256 }}"
                 mode: "0644"
