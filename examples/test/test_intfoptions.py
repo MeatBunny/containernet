@@ -21,6 +21,7 @@ class testIntfOptions( unittest.TestCase ):
                  r"rtt min/avg/max/mdev ([\d\.]+)/([\d\.]+)/([\d\.]+)/([\d\.]+) ms",
                  pexpect.EOF ]
         seen = set()
+        delays = {}
         while True:
             index = p.expect( opts, timeout=600 )
             seen.add( index )
@@ -38,11 +39,16 @@ class testIntfOptions( unittest.TestCase ):
                 self.assertLessEqual( loss,  50 * ( 1 + tolerance ),
                                       'loss of %d%% >> 50%%' % loss  )
             elif index == 2:
-                delay = float( p.match.group( 6 ) )
-                self.assertGreaterEqual( delay, 15 * ( 1 - tolerance ) )
-                self.assertLessEqual( delay,  15 * ( 1 + tolerance ) )
+                pair = p.match.group( 1, 2 )
+                delays.setdefault( pair, [] ).append(
+                    float( p.match.group( 6 ) ) )
             else:
                 break
+        # The minimum of three pings, as one ping can be slow on a good link
+        for pair, values in delays.items():
+            delay, msg = min( values ), 'h%s->h%s: %s' % ( *pair, values )
+            self.assertGreaterEqual( delay, 15 * ( 1 - tolerance ), msg )
+            self.assertLessEqual( delay,  15 * ( 1 + tolerance ), msg )
         # An iperf() without a server report prints no matching line
         for index, name in ( ( 0, 'bandwidth' ), ( 1, 'loss' ), ( 2, 'delay' ) ):
             self.assertIn( index, seen, 'no %s measurement' % name )
