@@ -35,11 +35,20 @@ else
 fi
 # ENGINE: the container engine behind the docker command, docker or podman
 case $(sudo docker --version 2> /dev/null) in podman*) ENGINE=podman ;; *) ENGINE=docker ;; esac
+# DOCKER_SOURCE: docker_source of the playbook: distribution for docker.io
+# with the Docker Compose of the distribution, else docker
+DOCKER_SOURCE=docker
+if [ "$ENGINE" = docker ] && dpkg-query -W -f '${db:Status-Abbrev}\n' docker.io 2> /dev/null | grep -q '^ii' &&
+    dpkg-query -W -f '${db:Status-Abbrev}\n' docker-compose docker-compose-v2 2> /dev/null | grep -q '^ii'; then
+    DOCKER_SOURCE=distribution
+fi
 # PLAY: the playbook command of README-beta.md. A Podman install needs the
-# engine again, an install from a mirror of the Docker apt repository
-# (DOCKER_REPO_MIRROR in the environment) the mirror.
+# engine again, Docker of the distribution its source, an install from a
+# mirror of the Docker apt repository (DOCKER_REPO_MIRROR in the
+# environment) the mirror.
 PLAY=(sudo ansible-playbook -i "localhost," -c local)
 [ "$ENGINE" = docker ] || PLAY+=(-e containernet_engine=$ENGINE)
+[ "$DOCKER_SOURCE" = docker ] || PLAY+=(-e docker_source=$DOCKER_SOURCE)
 [ -z "${DOCKER_REPO_MIRROR:-}" ] || PLAY+=(-e docker_repo_mirror=$DOCKER_REPO_MIRROR)
 # DOCKER_REPO_MIRROR: docker_repo_mirror of the playbook
 DOCKER_REPO_MIRROR=${DOCKER_REPO_MIRROR:-$(sed -n 's/^ *docker_repo_mirror: *//p' ansible/install.yml)}
