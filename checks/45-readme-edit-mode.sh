@@ -13,12 +13,12 @@ grep -Fx 'pip install -e .' "$D/README-beta.md" || fail "the README has no 'pip 
 ! grep -q -- '--no-binary' "$D/README-beta.md" "$D/Makefile" || fail "README or Makefile still use --no-binary"
 /usr/bin/python3 -m venv venv && . venv/bin/activate || fail "no venv"
 t=$SECONDS; pip install -e . > "$CHECK_DIR/pip.log" 2>&1; rc=$?; tail -n 2 "$CHECK_DIR/pip.log"
-echo "pip install -e . exit code $rc in $((SECONDS - t)) s"; [ "$rc" = 0 ] || fail "pip install -e . failed"
+echo "pip install -e . exit code $rc in $((SECONDS - t)) s"; [ "$rc" = 0 ] || { show_cause "$CHECK_DIR/pip.log"; fail "pip install -e . failed"; }
 f=$(cd / && python3 -c 'import mininet; print(mininet.__file__)'); echo "mininet from $f"
 [ "$f" = "$cn/mininet/__init__.py" ] || fail "the edit mode install does not use the tree"
 x='pip install -e ".[test]"'
 grep -Fx "$x" "$D/README-beta.md" || fail "the README has no line: $x"
-pip install -e ".[test]" > "$CHECK_DIR/pip2.log" 2>&1 || { tail -n 2 "$CHECK_DIR/pip2.log"; fail "$x failed"; }
+pip install -e ".[test]" > "$CHECK_DIR/pip2.log" 2>&1 || { show_cause "$CHECK_DIR/pip2.log"; fail "$x failed"; }
 f=$(cd / && python3 -c 'import mininet; print(mininet.__file__)'); echo "after the extra: mininet from $f"
 [ "$f" = "$cn/mininet/__init__.py" ] || fail "the extra step of the README replaced the edit mode install"
 f=$(cd / && sudo "$cn/venv/bin/python3" -c 'import mininet; print(mininet.__file__)'); echo "root: mininet from $f"

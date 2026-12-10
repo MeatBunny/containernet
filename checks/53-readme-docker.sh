@@ -12,7 +12,7 @@ for c in "$b" "$r"; do grep -Fxq "$c" README-beta.md || fail "the README has no 
 echo "== \$ $b"
 t=$SECONDS; download "$CHECK_DIR/build.log" sudo docker build -t $img .; rc=$?
 grep -A1 'PLAY RECAP' "$CHECK_DIR/build.log"; tail -n 3 "$CHECK_DIR/build.log"; echo "exit code $rc in $((SECONDS - t)) s"
-[ "$rc" = 0 ] || fail "the README docker build failed"
+[ "$rc" = 0 ] || { show_cause "$CHECK_DIR/build.log"; fail "the README docker build failed"; }
 grep -q 'failed=0' "$CHECK_DIR/build.log" || fail "the playbook in the image build failed"
 
 echo "== content of the image"

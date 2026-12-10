@@ -134,6 +134,15 @@ sys.exit(1)' "$h"; then
     done
     infra "download failed after 3 tries: $line"
 }
+# show_cause <log>: after a failed build, print the lines of <log> that name
+# the cause: its first 20 error lines of apt, Ansible, Docker and pip, then
+# its last 10 lines, each line cut to 2000 characters
+show_cause() {
+    echo "== the first error lines of $1"
+    grep -m 20 -E '(^| )E: |fatal:|ERROR|[Ee]rror:' "$1" | cut -c 1-2000
+    echo "== the last lines of $1"
+    tail -n 10 "$1" | cut -c 1-2000
+}
 # images_note: note the Docker images and their names before a check that
 # builds or pulls images. images_restore in the trap of the check removes
 # each name that the check added, each unnamed image that was not unnamed

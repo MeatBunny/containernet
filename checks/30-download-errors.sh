@@ -1,5 +1,5 @@
 #!/bin/bash
-# dl_error finds the apt messages of a mirror in sync, of a pool file that the mirror lacks and of failed index files, also inside a docker build or an Ansible task, and finds no download error in a wrong package name, a wrong suite, an unsigned repository or a failed task
+# dl_error finds the apt messages of a mirror in sync, of a pool file that the mirror lacks and of failed index files, also inside a docker build or an Ansible task, and finds no download error in a wrong package name, a wrong suite, an unsigned repository or a failed task; show_cause prints the first error line of a long build log and cuts long lines
 . "$CHECKS/lib.sh"
 
 mirror=(
@@ -28,4 +28,8 @@ for l in "${product[@]}"; do
 done
 [ $r = 0 ] || fail "download-errors.txt does not tell the faults of a mirror from the faults of the product"
 
-pass "dl_error tells the faults of a mirror from the faults of the product"
+{ echo "${mirror[0]}"; printf 'fatal: %03000d\n' 0; seq 1 40; } > "$CHECK_DIR/build.log"
+out=$(show_cause "$CHECK_DIR/build.log"); echo "$out" | cut -c 1-100
+grep -qxF "${mirror[0]}" <<< "$out" || fail "show_cause does not print the first error line of a long log"
+[ "$(wc -L <<< "$out")" -le 2000 ] || fail "show_cause prints a line longer than 2000 characters"
+pass "dl_error tells the faults of a mirror from the faults of the product, show_cause prints the cause of a long log"

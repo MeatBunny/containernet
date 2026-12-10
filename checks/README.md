@@ -60,6 +60,7 @@ The mark:
    - `need <text> <command...>`: run the command. When it fails, the check fails with the text.
    - `clean_mn`: run `mn -c`. Use it in a trap.
    - `download <log> <command...>`: run a command that downloads, with its output in `<log>`. See "Download errors".
+   - `show_cause <log>`: after a failed build, print the lines of the log that name the cause: the first 20 error lines of apt, Ansible, Docker and pip, then the last 10 lines. `CHECK_DIR` is removed after the check, so only the output keeps them.
    - `apt_helper <package...>`: install helper packages and say so.
    - `xvfb_start`: start a virtual display and set `DISPLAY`.
    - `images_note` and `images_restore`: for a check that builds or pulls Docker images. Call `images_note` before the trap. Call `images_restore` in the trap. It removes the images that the check added and the build cache. Each image name from before the check stays, also after a new build of that image.

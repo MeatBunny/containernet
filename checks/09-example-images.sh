@@ -11,7 +11,7 @@ download "$CHECK_DIR/build.txt" bash -c 'cd examples/example-containers && sudo 
 rc=$?
 echo "build.sh exit code $rc after $(( $(date +%s) - start )) s"
 grep -E 'naming to|ERROR' "$CHECK_DIR/build.txt" | head -n 20
-[ $rc = 0 ] || { tail -n 20 "$CHECK_DIR/build.txt"; fail "build.sh exit code $rc"; }
+[ $rc = 0 ] || { show_cause "$CHECK_DIR/build.txt"; fail "build.sh exit code $rc"; }
 for t in $tags; do
     sudo docker image inspect containernet_example:$t > /dev/null 2>&1 || fail "image containernet_example:$t is missing"
     out=$(sudo docker run --rm containernet_example:$t sh -c 'for c in ping ip; do command -v $c || exit 1; done')
