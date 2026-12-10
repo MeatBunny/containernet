@@ -49,7 +49,10 @@ The current beta is `4.0.0b1`. The command `mn --version` prints it.
 
 The complete test suite passes on each of these systems before a change goes into this branch. Other Debian-based distributions can work, but nobody tests them. Ubuntu 22.04 is not supported.
 
-Rocky Linux 10 with Podman is an unofficial system. Containernet works on it, but it is not part of the regular tests. [Install on Rocky Linux 10](#install-on-rocky-linux-10-unofficial) has the install, and [doc/podman.md](doc/podman.md#rocky-linux-10-unofficial) has its limits.
+Two systems are unofficial. Containernet works on them, but they are not part of the regular tests:
+
+- Rocky Linux 10 with Podman. [Install on Rocky Linux 10](#install-on-rocky-linux-10-unofficial) has the install, and [doc/podman.md](doc/podman.md#rocky-linux-10-unofficial) has its limits.
+- Debian Testing with Docker or Podman. The install is the same as on Debian 13. Docker has no apt repository for Debian Testing, so the playbook takes the Docker apt repository of Debian 13.
 
 ## Requirements
 
