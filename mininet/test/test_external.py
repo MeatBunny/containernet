@@ -10,6 +10,9 @@ import re
 import subprocess
 import sys
 import unittest
+from unittest import mock
+
+import requests
 
 from mininet.clean import cleanup
 from mininet.net import Containernet
@@ -173,11 +176,48 @@ class testAddExternal( unittest.TestCase ):
         engine = subprocess.check_output( [ 'docker', '--version' ],
                                           universal_newlines=True )
         if engine.startswith( 'podman' ):
-            with self.assertRaisesRegex( Exception, 'Start a container in '
-                                         'the network first' ):
-                self.net.addExternal( DNET, self.s1 )
+            # The request to the libpod API has the time limit of the client
+            get, limits = requests.Session.get, []
+
+            def spy( api, url, **kwargs ):
+                if '/libpod/' in url:
+                    limits.append( ( kwargs.get( 'timeout' ), api.timeout ) )
+                return get( api, url, **kwargs )
+
+            with mock.patch( 'requests.Session.get', spy ):
+                with self.assertRaisesRegex( Exception, 'Start a container '
+                                             'in the network first' ):
+                    self.net.addExternal( DNET, self.s1 )
+            self.assertEqual( len( limits ), 1 )
+            self.assertIsNotNone( limits[ 0 ][ 0 ] )
+            self.assertEqual( limits[ 0 ][ 0 ], limits[ 0 ][ 1 ] )
         else:
             self.net.addExternal( DNET, self.s1 )
+
+    def testDockerNetworkWithoutGateway( self ):
+        """A Docker network whose bridge has no address: a lab node is its
+           gateway. Docker with inhibit_ipv4, Podman in the bridge mode
+           unmanaged on a bridge of the host."""
+        self.addD1()
+        opts = '-o com.docker.network.bridge.inhibit_ipv4=true'
+        engine = subprocess.check_output( [ 'docker', '--version' ],
+                                          universal_newlines=True )
+        if engine.startswith( 'podman' ):
+            sh( 'ip link add %s type bridge' % BRIDGE )
+            sh( 'ip link set %s up' % BRIDGE )
+            opts = ( '--interface-name %s -o mode=unmanaged --disable-dns'
+                     % BRIDGE )
+        sh( 'docker network create --subnet 198.18.8.0/24 --gateway '
+            '198.18.8.1 %s %s' % ( opts, DNET ) )
+        sh( 'docker run -d --name %s --network %s --ip 198.18.8.100 %s '
+            'sleep infinity' % ( DPEER, DNET, IMAGE ) )
+        port = self.net.addExternal( DNET, self.s1 )
+        bridge = os.path.basename( os.readlink(
+            '/sys/class/net/%sa/master' % port.name[ :-1 ] ) )
+        self.assertEqual( subprocess.check_output(
+            [ 'ip', '-4', 'address', 'show', 'dev', bridge ] ), b'' )
+        self.net.start()
+        self.assertEqual( self.pingFar(), 0.0 )
 
     def testAttachAfterStart( self ):
         "A bridge attachment to the running switch"
