@@ -41,8 +41,9 @@ def intfOptions():
     # and then the single ping below goes through the controller or the
     # switch daemon. Ping again, so that the measured ping takes no slow path.
     net.pingAll()
-    info( '\n*** Run a ping to confirm delay\n' )
-    net.pingPairFull()
+    info( '\n*** Run three pings to confirm delay\n' )
+    for _ in range( 3 ):
+        net.pingPairFull()
 
     info( '\n*** Done testing\n' )
     net.stop()
