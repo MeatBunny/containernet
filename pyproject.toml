@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -15,10 +15,9 @@ description = "Containernet: Mininet with Docker containers as hosts."
 dependencies = [
     "docker",
 ]
-license = { text = "BSD" }
+license-files = ["LICENSE"]
 keywords = ["networking", "emulator", "protocol", "Internet", "OpenFlow", "SDN"]
 classifiers = [
-    "License :: OSI Approved :: BSD License",
     "Programming Language :: Python",
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
