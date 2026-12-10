@@ -462,8 +462,12 @@ class InetboxRouter( Node ):
     # pylint: disable=arguments-differ
     def config( self, **params ):
         r = super().config( **params )
+        # A loose reverse path filter, also on a host with a strict one
+        # (Rocky Linux): a strict filter of t1bedge drops the ICMP errors
+        # from 240.0.0.0/4 of the hosting provider
         self.netCmd( 'sysctl -qw net.ipv4.ip_forward=1 '
-                     'net.ipv6.conf.all.forwarding=1' )
+                     'net.ipv6.conf.all.forwarding=1 '
+                     'net.ipv4.conf.all.rp_filter=2' )
         return r
 
 
