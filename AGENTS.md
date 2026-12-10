@@ -31,7 +31,6 @@ The tests need root, and they change the network, the firewall and the Docker st
 - One logical change for each commit. No development debris.
 - Subject in the imperative, about 60 characters.
 - The body says what was broken or missing, why, and what the change does. It is as long as the change needs. No test history.
-- The last lines name the AI: `Assisted-by: <assistant>:<model>`, for example `Assisted-by: Claude:claude-opus-5-5`. No `Co-Authored-By` for the AI and no session links.
 
 ## Private data
 
