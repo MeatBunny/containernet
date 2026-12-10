@@ -19,6 +19,9 @@ from mininet.net import Mininet
 from mininet.node import CPULimitedHost
 from mininet.term import tunnelX11
 
+# The inode: readlink of coreutils 9.12 quotes on the terminal of cmd() only
+PIDNS = 'stat -L -c %i /proc/self/ns/pid'
+
 
 def running( tag ):
     "The PIDs of the machine whose command line has tag"
@@ -47,8 +50,8 @@ class testPrivatePids( unittest.TestCase ):
     def assertPrivatePids( self, host ):
         "host has its own host name and PID namespace"
         self.assertEqual( host.cmd( 'hostname' ).strip(), host.name )
-        self.assertNotEqual( host.cmd( 'readlink /proc/self/ns/pid' ).strip(),
-                             os.readlink( '/proc/self/ns/pid' ) )
+        self.assertNotEqual( host.cmd( PIDNS ).strip(),
+                             str( os.stat( '/proc/self/ns/pid' ).st_ino ) )
 
     def testProcessList( self ):
         "ps in the host shows only the shell as PID 1 and ps itself"
@@ -97,9 +100,8 @@ class testPrivatePids( unittest.TestCase ):
         self.assertPrivatePids( h1 )
         out, _err, code = h1.pexec( 'hostname' )
         self.assertEqual( ( out.strip(), code ), ( 'h1', 0 ) )
-        out, _err, _code = h1.pexec( 'readlink /proc/self/ns/pid' )
-        self.assertEqual( out.strip(),
-                          h1.cmd( 'readlink /proc/self/ns/pid' ).strip() )
+        out, _err, _code = h1.pexec( PIDNS )
+        self.assertEqual( out.strip(), h1.cmd( PIDNS ).strip() )
         self.assertEqual( h1.pexec( 'false' )[ 2 ], 1 )
         p = h1.popen( 'sleep 4713' )
         for _ in range( 50 ):
