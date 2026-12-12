@@ -12,11 +12,13 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager
 from ipaddress import ip_address, ip_interface, ip_network
 
 import pexpect
@@ -25,9 +27,10 @@ import docker
 from mininet.examples.internetinabox import ( APP, CGN, CLASSE, CONSOLE,
                                              DELAYS, FIXED, LIBVIRT, NAMES,
                                              OPENWRT, PCS, PD, ROOTS, ROUTERS,
-                                             SIZE, SPEEDS, InetboxRouter,
-                                             build, compose, hop, image,
-                                             podman, segments, stop )
+                                             SEAL, SIZE, SPEEDS,
+                                             InetboxRouter, build, compose,
+                                             hop, image, podman, seal,
+                                             segments, stop )
 from mininet.node import Docker
 from mininet.nodelib import LinuxRouter
 from mininet.util import numCores, quietRun
@@ -207,6 +210,29 @@ except urllib.error.HTTPError as e:
 print( r.getcode(), 'luci_password' in r.read().decode( errors='replace' ) )
 '''
 
+# A UDP datagram to port 9999 of the IPv4 address argv[3] in an Ethernet
+# frame to the MAC address argv[2], sent raw on the interface argv[1],
+# whatever the routes say: what root in a node can send. The source is
+# the address of the node toward argv[3].
+FRAME = r'''
+import socket, struct, sys
+dev, mac, dst = sys.argv[ 1:4 ]
+u = socket.socket( socket.AF_INET, socket.SOCK_DGRAM )
+u.connect( ( dst, 9999 ) )
+s = socket.socket( socket.AF_PACKET, socket.SOCK_RAW )
+s.bind( ( dev, 0 ) )
+udp = struct.pack( '>HHHH', 40000, 9999, 9, 0 ) + b'x'
+ip = struct.pack( '>BBHHHBBH4s4s', 0x45, 0, 29, 0, 0, 64, 17, 0,
+                  socket.inet_aton( u.getsockname()[ 0 ] ),
+                  socket.inet_aton( dst ) )
+c = sum( struct.unpack( '>10H', ip ) )
+c = ( c & 0xffff ) + ( c >> 16 )
+c = ( c & 0xffff ) + ( c >> 16 )
+ip = ip[ :10 ] + struct.pack( '>H', ~c & 0xffff ) + ip[ 12: ]
+s.send( bytes.fromhex( mac.replace( ':', '' ) ) + s.getsockname()[ 4 ] +
+        b'\x08\x00' + ip + udp )
+'''
+
 # The router advertisements on the interface argv[1] for argv[2] seconds,
 # after a router solicitation. Prints the link-local address of the
 # sender with each prefix and each DNS server in them.
@@ -310,6 +336,29 @@ def inNetns( name, *cmd ):
                            universal_newlines=True, timeout=60 ).stdout
 
 
+def netns( name ):
+    """The network namespace of name: a VM stand-in, a container, or the
+       shell of a node of the script. Never the one of this machine."""
+    if os.path.exists( '/run/netns/' + name ):
+        return '/run/netns/' + name
+    pid = quietRun( 'docker inspect -f {{.State.Pid}} ' + name ).strip()
+    if not pid.isdigit():
+        pid = quietRun( [ 'pgrep', '-o', '-f', 'mininet:%s$' % name ] ).strip()
+    path = '/proc/%s/ns/net' % pid
+    if os.stat( path ).st_ino == os.stat( '/proc/1/ns/net' ).st_ino:
+        raise Exception( '%s is in the network namespace of this machine'
+                         % name )
+    return path
+
+
+def inNs( name, *cmd ):
+    "Run the command cmd of this machine in netns( name ), return its output"
+    return subprocess.run( [ 'nsenter', '--net=' + netns( name ) ] +
+                           list( cmd ), stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, universal_newlines=True,
+                           timeout=60 ).stdout
+
+
 def pcPing( name, addr ):
     "The TTL of the reply to one ping from the home PC name, or None"
     m = re.search( r'ttl=(\d+)', inNetns( 'mn.' + name, 'ping', '-n', '-c',
@@ -351,6 +400,38 @@ def counted( out, source ):
 def nat64( addr ):
     "The NAT64 address of the IPv4 address addr"
     return str( NAT64[ int( ip_address( addr ) ) ] )
+
+
+@contextmanager
+def listening():
+    """A UDP socket on port 9999 of this machine, with the reverse path
+       filter off: the worst case, this machine takes a packet also on a
+       device without an address. A running firewalld, as on Rocky Linux,
+       opens the port for the time of the block. udev gives a new device
+       the rp_filter of sysctl.d: make the devices before the block."""
+    sh( 'udevadm settle' )
+    rpf = { f: open( f ).read() for f in glob.glob(
+        '/proc/sys/net/ipv4/conf/*/rp_filter' ) }
+    firewalld = not subprocess.call( 'firewall-cmd --state', shell=True,
+                                     stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL )
+    listener = socket.socket( socket.AF_INET, socket.SOCK_DGRAM )
+    try:
+        if firewalld:
+            sh( 'firewall-cmd -q --add-port=9999/udp' )
+        listener.bind( ( '', 9999 ) )
+        for f in rpf:
+            with open( f, 'w' ) as out:
+                out.write( '0' )
+        yield listener
+    finally:
+        for f, value in rpf.items():
+            if os.path.exists( f ):
+                with open( f, 'w' ) as out:
+                    out.write( value )
+        listener.close()
+        if firewalld:
+            sh( 'firewall-cmd -q --remove-port=9999/udp' )
 
 
 def routerState():
@@ -462,6 +543,8 @@ class testInternetinabox( unittest.TestCase ):
                     sh( '%s -D %s' % ( ipt, rule ) )
             subprocess.call( 'ip link del ' + br, shell=True,
                              stderr=subprocess.DEVNULL )
+        subprocess.call( 'nft delete table bridge ' + SEAL, shell=True,
+                         stderr=subprocess.DEVNULL )
 
     def assertHost( self, keys ):
         "The values of keys in hostState() are as before the test"
@@ -1574,6 +1657,188 @@ class testInternetinabox( unittest.TestCase ):
                 p.kill()
                 p.wait()
 
+    @pytest.mark.slow
+    def testSealed( self ):
+        """The script with --sealed: no node of each kind sends a packet
+           out of this machine or reaches this machine itself, also when
+           it ignores its routes, and the lab inside works. After exit,
+           the machine is as before."""
+        image( SRC )
+        before = hostState()
+        start = time.time()
+        p = self.cli = pexpect.spawn(
+            sys.executable, [ os.path.join( SRC, 'internetinabox.py' ),
+                              '--sealed' ],
+            cwd=os.path.dirname( os.path.abspath( SRC ) ), encoding='utf-8',
+            timeout=600 )
+        p.expect( '--sealed: the lab has no path to the real internet' )
+        p.expect( 'containernet>' )
+        print( 'start of the sealed lab: %.0f s' % ( time.time() - start ) )
+        bridges = [ b for _, b, _ in LIBVIRT ] + [ 'cnet-inetbox0' ]
+        switches = [ 's%d' % i for i in range( 1, 7 ) ]
+        # The parts of the seal: the rule of nftables for the bridges, which
+        # forward link-local multicast, the devices of the switches down,
+        # no exit link on this machine, vps1 without a Docker network
+        table = quietRun( 'nft list table bridge internetinabox' )
+        for br in bridges:
+            self.assertIn( '"%s"' % br, table )
+            for key, value in ( 'stp_state', '0' ), ( 'group_fwd_mask',
+                                                       '0x4000' ):
+                with open( '/sys/class/net/%s/bridge/%s' % ( br, key ) ) as f:
+                    self.assertEqual( f.read().strip(), value, ( br, key ) )
+        self.assertIn( 'drop', table )
+        for switch in switches:
+            with open( '/sys/class/net/%s/operstate' % switch ) as f:
+                self.assertEqual( f.read().strip(), 'down', switch )
+        self.assertFalse( os.path.exists( '/sys/class/net/uplinknat-eth0' ) )
+        self.assertEqual( quietRun( 'docker inspect -f '
+                                    '{{.HostConfig.NetworkMode}} mn.vps1'
+                                    ).strip(), 'none' )
+        self.assertEqual( set( re.findall( r'^\d+: ([^:@]+)', inNs(
+            'mn.vps1', 'ip', '-o', 'link' ), re.M ) ), { 'lo', 'vps1-eth0' } )
+        # A VM stand-in on each bridge, with an address of its network
+        for name, ( _, br, switch ) in zip( VMS, LIBVIRT ):
+            sub = server( switch ).network
+            vm( name, '%s/24' % sub[ 20 ], str( sub[ 1 ] ) )
+            sh( 'ip link set %s master %s' % ( name, br ) )
+        # The bridge without the seal for the control: before listening()
+        sh( 'ip link add %s type bridge' % BRIDGES[ 0 ] )
+        sh( 'ip link set %s up' % BRIDGES[ 0 ] )
+        # Each kind of node: an FRR router, the LinuxRouter, the CPU
+        # limited host, the end of the exit, Docker hosts, OpenWrt, the
+        # Compose services and the VM stand-ins
+        nodes = [ 'appgw', 'internet', 'cgnhomegw', 'cpulimited', 'uplinknat',
+                  'mn.dhcpdns', 'mn.vps1', 'mn.homepc', 'mn.cgnhomepc',
+                  'mn.homegw', 'internetinabox-web-1',
+                  'internetinabox-worker-1' ] + list( VMS )
+        # The lab inside works: each node reaches web, the end of the exit
+        # reaches the router internet
+        for name in nodes:
+            addr = ( hop( 'uplinknat', 'internet', 4 ) if name == 'uplinknat'
+                     else WEB[ 0 ] )
+            self.assertTrue( until( lambda: ' 0% packet loss' in inNs(
+                name, 'ping', '-n', '-c', '1', '-W', '2', addr ), 120 ),
+                             ( name, addr ) )
+        self.assertEqual( dns( 'www.smallshop.example', 1 ), [ WEB[ 0 ] ] )
+        self.assertIn( '198.18.82.10', service(
+            'worker', 'getent ahostsv4 demo-notools.westcarrier.example' ) )
+        # The outside: an address behind the default route of this
+        # machine. Counter rules of this machine count each packet to it
+        # or to the lab DNS server that leaves, one in uplinknat each packet
+        # to it that reaches the end of the exit.
+        outside = '192.88.99.1'
+        uplink = re.search( r'dev (\S+)', quietRun(
+            'ip route get ' + outside ) ).group( 1 )
+        host = re.search( r'src (\S+)', quietRun(
+            'ip route get ' + outside ) ).group( 1 )
+        rules = [ 'POSTROUTING -o %s -d %s' % ( uplink, addr )
+                  for addr in ( outside, '203.0.113.2' ) ]
+        for rule in rules:
+            sh( 'iptables -t mangle -A ' + rule )
+        try:
+            inNs( 'uplinknat', 'iptables', '-t', 'raw', '-A', 'PREROUTING',
+                  '-d', outside )
+            # The routes of each node, and NAT64 from IPv6
+            for name in nodes:
+                inNs( name, 'ping', '-n', '-c', '1', '-W', '1', outside )
+                inNs( name, sys.executable, '-c', SEND, outside )
+            inNs( 'mn.cgnhomepc', 'ping', '-n', '-c', '1', '-W', '1',
+                  nat64( outside ) )
+            self.assertTrue( counted( inNs(
+                'uplinknat', 'iptables', '-t', 'raw', '-v', '-x', '-n', '-L',
+                'PREROUTING' ), outside ) )
+            # Root in a node ignores its routes: frames from each node on a
+            # device of this machine, to the device, to all and as
+            # link-local multicast, which a bridge can pass up from a port.
+            # Neither the outside nor a listener of this machine gets one.
+            with listening() as listener:
+                attackers = [ ( ns, ns + 'p', br )
+                              for ns, ( _, br, _ ) in zip( VMS, LIBVIRT ) ]
+                attackers += [
+                    ( 'mn.homepc', 'homepc-eth0', LIBVIRT[ 0 ][ 1 ] ),
+                    ( 'internetinabox-worker-1', 'eth0', 'cnet-inetbox0' ),
+                    ( 'servergw', 'servergw-eth%d' % list( segments(
+                        'servergw' ) ).index( 's4' ), 's4' ) ]
+                for name, dev, target in attackers:
+                    with open( '/sys/class/net/%s/address' % target ) as f:
+                        mac = f.read().strip()
+                    for dst in ( mac, 'ff:ff:ff:ff:ff:ff', '01:80:c2:00:00:00',
+                                 '01:80:c2:00:00:02', '01:80:c2:00:00:0e' ):
+                        for addr in host, outside:
+                            out = inNs( name, sys.executable, '-c', FRAME,
+                                        dev, dst, addr )
+                            self.assertEqual( out, '', ( name, dst, addr ) )
+                time.sleep( 2 )
+                listener.settimeout( 0 )
+                self.assertRaises( BlockingIOError, listener.recvfrom, 16 )
+                # The listener works: the same frame from a VM stand-in on
+                # a bridge without the seal reaches it. A firewall of this
+                # machine that drops it fails the test.
+                sh( 'ip link set %s master %s' % ( VMS[ 0 ], BRIDGES[ 0 ] ) )
+                with open( '/sys/class/net/%s/address' % BRIDGES[ 0 ] ) as f:
+                    mac = f.read().strip()
+                inNs( VMS[ 0 ], sys.executable, '-c', FRAME, VMS[ 0 ] + 'p',
+                      mac, host )
+                listener.settimeout( 5 )
+                self.assertEqual( listener.recvfrom( 16 )[ 1 ][ 0 ], str(
+                    server( LIBVIRT[ 0 ][ 2 ] ).network[ 20 ] ) )
+            # The DNS server of the lab and the DNS of Docker in a service
+            # give no address of an outside name
+            name = 'deb.debian.org'
+            self.assertFalse( [ a for a in dns( name, 1 ) if re.fullmatch(
+                r'[\d.]+', a ) ] )
+            self.assertEqual( service( 'worker', 'getent ahostsv4 ' + name ),
+                              '' )
+            out = quietRun( 'iptables -t mangle -v -x -n -L POSTROUTING' )
+            for addr in outside, '203.0.113.2':
+                self.assertFalse( counted( out, addr ), out )
+            # The counter works: this machine reaches the outside
+            subprocess.call( [ 'ping', '-n', '-c', '1', '-W', '1', outside ],
+                             stdout=subprocess.DEVNULL )
+            self.assertTrue( counted( quietRun(
+                'iptables -t mangle -v -x -n -L POSTROUTING' ), outside ) )
+        finally:
+            for rule in rules:
+                sh( 'iptables -t mangle -D ' + rule )
+        p.sendline( 'exit' )
+        p.expect( pexpect.EOF, timeout=300 )
+        p.close()
+        self.cli = None
+        self.assertEqual( p.exitstatus, 0, p.before )
+        self.assertNotIn( 'internetinabox', quietRun( 'nft list tables' ) )
+        self.tearDown()
+        self.assertEqual( hostState(), before )
+
+    def testSealStp( self ):
+        """seal() turns STP off: a bridge with STP on, as libvirt makes it,
+           passes a frame to the STP group up to this machine before the
+           rule of nftables. From a VM stand-in on a bridge with STP on,
+           the frame reaches a listener of this machine only without the
+           seal."""
+        addrs = []
+        for name, br, ( _, _, switch ) in zip( VMS, BRIDGES, LIBVIRT[ :2 ] ):
+            sh( 'ip link add %s type bridge stp_state 1' % br )
+            sh( 'ip link set %s up' % br )
+            sub = server( switch ).network
+            vm( name, '%s/24' % sub[ 20 ], str( sub[ 1 ] ) )
+            sh( 'ip link set %s master %s' % ( name, br ) )
+            addrs.append( str( sub[ 20 ] ) )
+        seal( BRIDGES[ :1 ] )
+        host = re.search( r'src (\S+)', quietRun(
+            'ip route get 192.88.99.1' ) ).group( 1 )
+        with listening() as listener:
+            # The second frame, from the bridge without the seal, shows
+            # that the listener works
+            for name in VMS[ :2 ]:
+                self.assertEqual( inNs( name, sys.executable, '-c', FRAME,
+                                        name + 'p', '01:80:c2:00:00:00',
+                                        host ), '' )
+            listener.settimeout( 5 )
+            self.assertEqual( listener.recvfrom( 16 )[ 1 ][ 0 ], addrs[ 1 ] )
+            time.sleep( 2 )
+            listener.settimeout( 0 )
+            self.assertRaises( BlockingIOError, listener.recvfrom, 16 )
+
     def testLibvirtNoVirsh( self ):
         """With --libvirt and without virsh, the example ends with exit code
            1 and names virsh"""
@@ -1657,6 +1922,19 @@ class testInternetinabox( unittest.TestCase ):
         self.assertEqual( rc, 1, out )
         self.assertIn( 'the Docker network %s exists. Remove it with: docker '
                        'network rm %s' % ( APP, APP ), out )
+        for _, bridge, _ in LIBVIRT:
+            self.assertFalse( os.path.exists( '/sys/class/net/' + bridge ) )
+
+    def testLeftoverTable( self ):
+        """The table of nftables of --sealed that a SIGKILL left ends the
+           example with exit code 1 and the command that removes it, before
+           it makes anything: the table would seal the bridges of the lab"""
+        sh( 'nft add table bridge ' + SEAL )
+        rc, out = self.example( {} )
+        self.assertEqual( rc, 1, out )
+        self.assertIn( 'the table bridge %s of nftables exists. Remove it '
+                       'with: nft delete table bridge %s' % ( SEAL, SEAL ),
+                       out )
         for _, bridge, _ in LIBVIRT:
             self.assertFalse( os.path.exists( '/sys/class/net/' + bridge ) )
 
