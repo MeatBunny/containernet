@@ -1063,6 +1063,11 @@ def configure( net ):
     # masquerades the exit link to this machine: two NAT steps.
     inet = net[ 'internet' ]
     nat( inet, '-o internet-eth2', 'MASQUERADE' )
+    # No reverse path filter in internet: its only route to 240.0.0.0/4 is
+    # the blackhole, so a loose filter drops the ICMP errors of the routers
+    # of the hosting provider to a trace over AS 64500
+    inet.netCmd( 'for f in /proc/sys/net/ipv4/conf/*/rp_filter; do '
+                 'echo 0 > $f; done' )
     forward = ''.join( '  forward-addr: %s\n' % a for a in resolvers() )
     put( inet, '/etc', {
         'tayga.conf': 'tun-device nat64\nipv4-addr %s\nprefix %s\n'
