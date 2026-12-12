@@ -179,6 +179,8 @@
           - iproute2
           - iptables
           - iputils-ping
+          # nft for --sealed of examples/internetinabox.py
+          - nftables
           - openvswitch-switch
           - openvswitch-testcontroller
           - psmisc
@@ -225,6 +227,8 @@
           - iputils
           - libcgroup-tools
           - make
+          # nft for --sealed of examples/internetinabox.py
+          - nftables
           - openssh-clients
           # The version of the source of ovs-testcontroller, not the newest
           - "{{ ovs_rocky_package }}-{{ ovs_source_version }}"
