@@ -73,9 +73,10 @@ It pulls the image of OpenWrt for x86-64 at its first start.
 With --sealed, the lab is a closed network with no path to the real
 internet: the exit ends in uplinknat, a host of its own, vps1 has no
 Docker network, and this machine takes no frame from the bridges of the
-lab and keeps the devices of the lab switches down. The routers and
-cgnhomegw, cpulimited and uplinknat are plain hosts that share the files
-of this machine, so only a Docker host or a VM holds untrusted code.
+lab and keeps the devices of the lab switches down. It closes network
+paths only: each node shares the kernel of this machine, and the routers
+run as root on it. For untrusted code, run the lab on a dedicated
+machine or VM.
 
 exit stops the lab, the Compose project and the three networks.
 Ctrl-C during the start, SIGTERM and SIGHUP do the same.

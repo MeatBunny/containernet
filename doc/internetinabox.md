@@ -61,7 +61,7 @@ The lab needs a machine of at least this size:
 | Memory | 4 GB free | While the lab ran with its routing up, the machine used about 1.34 GB more than before. |
 | CPU | 2 cores | While the routing came up, the routers used up to 1.2 cores. At rest, they used less than 0.2 cores. |
 | Disk | 2 GB free | The router image `containernet_example:frr3` uses 362 MB with the containerd image store of Docker 29, or about 248 MB with the older image store. Its unpacked copy uses 256 MB. The image `containernet_example:systemd` of `vps1` uses 212 MB. The image of OpenWrt uses about 20 MB, its download about 5 MB. |
-| Time | 3 minutes for the first start | The build of the router image took about 26 seconds, the unpack of the image about 5 seconds. The start of the lab took about 36 seconds. All 122 BGP sessions (61 router pairs, each with an IPv4 and an IPv6 session) and 47 IS-IS adjacencies were up about 1 second later. The stop took about 10 seconds, of which OpenWrt takes about 4.5 seconds to power off. |
+| Time | 3 minutes for the first start | The first start builds the router image in about 28 seconds and the image of `vps1` in about 9 seconds, and unpacks the router image. With a package mirror nearby, it reached the CLI prompt after 78 seconds. With the images built, the start took about 34 seconds to the prompt. All 122 BGP sessions (61 router pairs, each with an IPv4 and an IPv6 session) and 47 IS-IS adjacencies were up 2 to 4 seconds later. The stop took about 11 seconds, of which OpenWrt takes about 4.5 seconds to power off. |
 
 The measurements come from tests on machines with 4 cores and 8 or 16 GB of memory.
 The CPU values come from a test with the routers in Docker hosts.
@@ -72,7 +72,7 @@ The minimum values have a margin of about two times.
 Run the example in the `containernet` directory with the venv active.
 The default form needs no libvirt:
 
-Not tested.
+Tested.
 
 ```
 sudo env PATH="$PATH" python3 examples/internetinabox.py
@@ -81,7 +81,7 @@ sudo env PATH="$PATH" python3 examples/internetinabox.py
 With libvirt, the option `--libvirt` makes libvirt networks, so that VMs can join the lab.
 The rest of this guide uses this form:
 
-Not tested.
+Tested.
 
 ```
 sudo env PATH="$PATH" python3 examples/internetinabox.py --libvirt
@@ -172,14 +172,18 @@ Run a command in a router in the CLI, for example `t1aedge vtysh -c 'show bgp su
 `docker exec` works only for `homegw`, `dhcpdns`, `notools`, `vps1`, the home PCs and the Compose services.
 
 The copy of the image uses about 256 MB on the disk.
-These commands remove it and the image:
+These commands remove it, the image and the build cache of Docker:
 
-Not tested.
+Tested.
 
 ```
 sudo rm -rf /var/cache/internetinabox
 sudo docker image rm containernet_example:frr3
+sudo docker builder prune -f
 ```
+
+The last command removes the build cache of all images, not only of this one.
+Without it, the cache keeps the layers of the image on the disk, and the next start builds the image from the cache in a few seconds.
 
 ## The networks
 
@@ -289,7 +293,7 @@ So a ping from a VM on `cnet-home` to a VM on `cnet-cloud` takes at least 70 ms.
 In the test, it took about 71 ms.
 After `link t1apeer t1bpeer down`, the path through AS 64500 crosses a line of Tier-1 network A and the two lines of AS 64500: 10 + 15 + 15 = 40 ms in each direction.
 
-Not tested.
+Tested.
 
 ```
 containernet> homegw ping -c 3 203.0.113.2
@@ -308,6 +312,7 @@ Such a cloud numbers its own routers from the old class E range 240.0.0.0/4, whi
 - No router outside the provider has a route to 240.0.0.0/4. The router `internet` has a blackhole route for it, so a packet to it from another network ends there and does not leave by the exit. From the homes, the routers of the provider do not answer at their addresses in 240.0.0.0/16. The networks of the customers answer as before.
 - A trace from a home to `cnet-cloud` shows `hostborder` with its address on the link to `t1bedge`, then `hostcore1` or `hostcore2`, then `servergw`, both with addresses of 240.0.1.0/24. A router sends its ICMP errors from the address of its link toward the sender. The reverse lookup of these addresses gives the names of the routers.
 - The routers outside the provider forward these ICMP errors without a route back to 240.0.0.0/4. So each `InetboxRouter` has a loose reverse path filter (`rp_filter` 2), also on a machine with a strict one, as Rocky Linux has. A strict filter of `t1bedge` drops the ICMP errors, and the trace shows no router of the provider.
+- The router `internet` has no reverse path filter. Its only route to 240.0.0.0/4 is the blackhole route, and a loose filter drops each packet from an address without another route. So the trace over AS 64500, after `link t1apeer t1bpeer down`, shows the routers of the provider too.
 - The routers of the provider are set up as all other routers: Containernet gives them their addresses, and their `frr.conf` has no special command. FRR 10.4 and later take an address of 240.0.0.0/4 as any other address. FRR before 10.4 needs the command `allow-reserved-ranges` for it, so the lab does not run on an older FRR.
 
 ## The rented server
@@ -329,7 +334,7 @@ It starts the web server lighttpd as a service.
 The size of the server comes from the table `SIZE` of the script: 1 CPU (`cpu_quota=100000`, `cpu_period=100000`) and 512 MB of memory (`mem_limit`).
 As with a cloud instance, the size can change while the server runs:
 
-Not tested.
+Tested.
 
 ```
 containernet> py vps1.updateCpuLimit( cpu_quota=200000 )
@@ -343,7 +348,7 @@ A rented server has a console outside its own network.
 Here, the web server of `vps1` is also on port 18080 of the loopback address 127.0.0.1 of the machine, on no other address (`ports=[80]`, `port_bindings={80: ('127.0.0.1', 18080)}`).
 In another terminal of the machine:
 
-Not tested.
+Tested.
 
 ```
 curl -I http://127.0.0.1:18080/
@@ -410,7 +415,7 @@ The firewall and the other settings are the defaults of OpenWrt.
 
 ### Commands for the OpenWrt home
 
-Not tested.
+Tested.
 
 ```
 containernet> homegw cat /etc/openwrt_release
@@ -430,7 +435,7 @@ The log of Kea in `accedge` shows the delegation.
 The web interface: with `--libvirt`, open http://192.168.148.1/ in the browser of a VM on `cnet-home`.
 In both forms, this command on the machine asks LuCI from the network namespace of the home PC:
 
-Not tested.
+Tested.
 
 ```
 sudo nsenter -t "$(sudo docker inspect -f '{{.State.Pid}}' mn.homepc)" -n curl -s -o /dev/null -w '%{http_code}\n' http://192.168.148.1/cgi-bin/luci/
@@ -517,7 +522,8 @@ So a VM of the lab reaches each outside name over IPv6, as in many mobile networ
 ## The sealed mode
 
 With `--sealed`, the lab is a closed network.
-No node of the lab has a path to the real internet or to the host.
+The option is a network seal, not a sandbox.
+No node of the lab has a network path to the real internet or to the host.
 This holds for the routers, the Docker hosts, OpenWrt, the home PCs, the Compose project and the VMs on the three networks.
 
 Tested.
@@ -526,13 +532,13 @@ Tested.
 sudo env PATH="$PATH" python3 examples/internetinabox.py --sealed
 ```
 
-The option also works with `--libvirt`.
-It needs the command `nft` of the package `nftables`, which Debian 13 and Ubuntu 24.04 have by default.
+The option also works with `--libvirt` and with Podman.
+It needs the command `nft` of the package `nftables`, which the playbook installs.
 Without `nft`, the example ends with a message.
 
 The sealed mode closes each path from the lab to the host:
 
-- The exit. `uplinknat` is a plain host in a network namespace of its own, with no NAT, no route and no link to the host. The default route of the router `internet` ends there. A packet to an outside address crosses the lab and stops in `uplinknat`. So NAT64 leads nowhere, and an outside name gets no address.
+- The exit. `uplinknat` is a plain host in a network namespace of its own, with no NAT, no route and no link to the host. The default route of the router `internet` ends there. A packet to an outside address crosses the lab and stops in `uplinknat`. So NAT64 leads nowhere, and a lookup of an outside name, for example `deb.debian.org`, gets no address, neither from the DNS server of the lab nor from the DNS of Docker in a Compose service.
 - The Docker network of `vps1`. `vps1` has only its lab link: no Docker network `bridge` with the NAT of Docker, and no port on the loopback of the host.
 - The bridges on the host: `cnet-home0`, `cnet-cgn0`, `cnet-cloud0` and the bridge `cnet-inetbox0` of the Compose network. The table `bridge internetinabox` of nftables drops each frame that one of them passes to the host: frames to the bridge itself, broadcasts, and link-local multicast frames that a bridge passes up from a port. A bridge passes up the frames to the STP group address and to LLDP before nftables sees them. So each bridge runs without STP and with `group_fwd_mask` 0x4000: it then handles these frames as others, and the rule sees them. So the host does not answer a lab node and does not route its packets, whatever routes the node sets. Without these steps, root in a node could send a raw frame to the bridge. A host with the reverse path filter off (`rp_filter` 0) would take it, and the Docker NAT of the Compose network would send it to the internet.
 - The devices of the lab switches `s1` to `s6` on the host. They stay down, so they take no frame.
@@ -548,8 +554,10 @@ What stays:
 
 Limits of the sealed mode:
 
-- The routers, `cgnhomegw`, `cpulimited` and `uplinknat` are plain hosts, see [Limits](#limits). A program in one of them runs as root of the host and can leave its namespaces. Run untrusted code only in a Docker host, a Compose service or a VM. The Docker hosts of the lab have the capability `NET_ADMIN`, but their only network devices are their lab links.
-- A VM with a second network device on another network has the path of that network.
+- The sealed mode closes network paths only. Containers and network namespaces are not security boundaries: each node of the lab, router or container, shares the kernel of the machine, and the routers run as root on it, see [Limits](#limits).
+- The machine that runs Containernet is the boundary: a dedicated VM or a dedicated physical machine. When the lab itself runs VMs, it is a physical machine or a VM with nested virtualization. For a red team range, malware analysis, or tests of untrusted software or AI agents, lock that machine down: no shared folders, no credentials, and no network path out that you did not choose.
+- A VM in the lab with a second network device on another network has the path of that network.
+- One lab runs on a machine: the bridges of the lab have fixed names.
 
 `testSealed` in `examples/test/test_internetinabox.py` checks the sealed mode.
 From each kind of node, it sends packets to an outside address by the routes of the node.
@@ -635,7 +643,7 @@ So the reverse lookup of a NAT64 address gets no name.
 
 The service `web` asks the DNS server of the lab:
 
-Not tested.
+Tested.
 
 ```
 sudo docker exec internetinabox-web-1 getent hosts peer.westcarrier.example
@@ -647,7 +655,7 @@ The second one shows the name of `t1apeer` for the address of its link to `t1bpe
 
 ## Commands in the CLI
 
-Not tested.
+Tested.
 
 ```
 containernet> t1aedge vtysh -c 'show bgp ipv4 unicast 203.0.113.0/24'
@@ -664,7 +672,7 @@ The service `web` serves its marker over TFTP.
 
 The log of dnsmasq, with each DHCP lease:
 
-Not tested.
+Tested.
 
 ```
 containernet> dhcpdns cat /var/log/dnsmasq.log
@@ -672,7 +680,7 @@ containernet> dhcpdns cat /var/log/dnsmasq.log
 
 The home behind the CG-NAT:
 
-Not tested.
+Tested.
 
 ```
 containernet> py acccgn.netCmd( 'iptables -t nat -v -n -L POSTROUTING' )
@@ -689,7 +697,7 @@ The example sets the NAT rules of `acccgn` with the `iptables` of the host in th
 
 The failover:
 
-Not tested.
+Tested.
 
 ```
 containernet> link t1apeer t1bpeer down
@@ -697,12 +705,15 @@ containernet> t1aedge vtysh -c 'show bgp ipv4 unicast 203.0.113.0/24'
 containernet> link t1apeer t1bpeer up
 ```
 
+Wait a few seconds after the first command.
+Right after it, the second command can still show the old path.
 After the link goes down, the best path of 203.0.113.0/24 on `t1aedge` has the AS path 64500 64499 64498.
-The failover took about 1 second in the test, and the return about 4 seconds.
+In the test, the failover took less than 1 second, and the return about 1 second.
+A ping every 50 ms from `homepc` to `vps1` had no reply for 0.36 seconds after the cut.
 
 The first home loses its line to the lab and gets it back, while the lab runs:
 
-Not tested.
+Tested.
 
 ```
 containernet> py net.removeExternal( 'cnet-home0' )
@@ -735,6 +746,10 @@ A PC gets its addresses as a VM does:
 
 - dhcpcd asks for an IPv4 address by DHCP. The DHCP server of the home gives the PC a fixed address for its fixed MAC address, with the gateway and the DNS server of the network. In the first home, this is OpenWrt, with a static lease. In the second home, it is dnsmasq in `dhcpdns`.
 - The kernel of the PC makes its IPv6 address by SLAAC from the router advertisements of the home gateway. The fixed MAC address gives a fixed address.
+
+The example starts dhcpcd before FRR, and dhcpcd skips the ARP check of its address.
+So the PCs have their addresses and DNS servers when the CLI starts.
+A name lookup in a PC answers as soon as the routing reaches the DNS server of the lab, 2 to 3 seconds later in the test.
 
 The PC behind the CG-NAT shows the NAT steps.
 A server of the lab sees the first PC at the address of `homegw` toward its provider, 198.18.65.2.
@@ -815,7 +830,7 @@ The copy of the image in `/var/cache/internetinabox` stays for the next start.
 
 These commands remove them:
 
-Not tested.
+Tested.
 
 ```
 sudo virsh net-destroy cnet-home; sudo virsh net-undefine cnet-home
@@ -828,7 +843,7 @@ sudo env PATH="$PATH" mn -c
 `podman-compose` needs the two files for `down`, Docker Compose finds the project by its name.
 With Podman, these commands remove the network and its bridge:
 
-Not tested.
+Tested.
 
 ```
 sudo docker network rm internetinabox_default
@@ -837,7 +852,7 @@ sudo ip link del cnet-inetbox0
 
 After the default form, these commands remove the bridges in place of the `virsh` commands:
 
-Not tested.
+Tested.
 
 ```
 sudo ip link del cnet-home0
