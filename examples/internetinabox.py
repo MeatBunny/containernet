@@ -73,9 +73,10 @@ It pulls the image of OpenWrt for x86-64 at its first start.
 With --sealed, the lab is a closed network with no path to the real
 internet: the exit ends in uplinknat, a host of its own, vps1 has no
 Docker network, and this machine takes no frame from the bridges of the
-lab and keeps the devices of the lab switches down. The routers and
-cgnhomegw, cpulimited and uplinknat are plain hosts that share the files
-of this machine, so only a Docker host or a VM holds untrusted code.
+lab and keeps the devices of the lab switches down. It closes network
+paths only: each node shares the kernel of this machine, and the routers
+run as root on it. For untrusted code, run the lab on a dedicated
+machine or VM.
 
 exit stops the lab, the Compose project and the three networks.
 Ctrl-C during the start, SIGTERM and SIGHUP do the same.
@@ -1063,6 +1064,11 @@ def configure( net ):
     # masquerades the exit link to this machine: two NAT steps.
     inet = net[ 'internet' ]
     nat( inet, '-o internet-eth2', 'MASQUERADE' )
+    # No reverse path filter in internet: its only route to 240.0.0.0/4 is
+    # the blackhole, so a loose filter drops the ICMP errors of the routers
+    # of the hosting provider to a trace over AS 64500
+    inet.netCmd( 'for f in /proc/sys/net/ipv4/conf/*/rp_filter; do '
+                 'echo 0 > $f; done' )
     forward = ''.join( '  forward-addr: %s\n' % a for a in resolvers() )
     put( inet, '/etc', {
         'tayga.conf': 'tun-device nat64\nipv4-addr %s\nprefix %s\n'
@@ -1085,6 +1091,17 @@ def configure( net ):
     # it did not announce the prefix again.
     delegate( net[ 'accedge' ], net[ 'homegw' ] )
     openwrt( net[ 'homegw' ] )
+    dhcpdns( net[ 'dhcpdns' ] )
+    # The home PCs get their leases while FRR starts. dhcpcd asks for IPv4
+    # only, and without the ARP probe of its address, which takes 6 s. The
+    # kernel of the PC takes the router advertisements, as in a VM. dhcpcd
+    # ends at its start if it cannot set promote_secondaries itself:
+    # /proc/sys of a container is read-only.
+    for name in PCS:
+        net[ name ].netCmd( 'sysctl -qw net.ipv4.conf.%s-eth0.'
+                            'promote_secondaries=1' % name )
+        info( net[ name ].cmd( 'dhcpcd -4 -A -b -j /var/log/dhcpcd.log '
+                               '%s-eth0' % name ) )
     info( '*** Starting FRR in %d routers\n' % len( frr ) )
     for name in frr:
         node = net[ name ]
@@ -1096,16 +1113,6 @@ def configure( net ):
             node.cmd( "sed -i -e 's/^bgpd=no/bgpd=yes/' "
                       "-e 's/^isisd=no/isisd=yes/' /etc/frr/daemons" )
         info( node.cmd( '/usr/lib/frr/frrinit.sh start' ) )
-    dhcpdns( net[ 'dhcpdns' ] )
-    # dhcpcd asks for IPv4 only. The kernel of the PC takes the router
-    # advertisements, as in a VM. dhcpcd ends at its start if it cannot
-    # set promote_secondaries itself: /proc/sys of a container is
-    # read-only.
-    for name in PCS:
-        net[ name ].netCmd( 'sysctl -qw net.ipv4.conf.%s-eth0.'
-                            'promote_secondaries=1' % name )
-        info( net[ name ].cmd( 'dhcpcd -4 -b -j /var/log/dhcpcd.log '
-                               '%s-eth0' % name ) )
 
 
 def nat( node, match, target ):

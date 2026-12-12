@@ -857,6 +857,12 @@ class testInternetinabox( unittest.TestCase ):
                                     if p.get( 'bestpath', {} ).get(
                                         'overall' ) ],
                                   [ '64500 64499 64498' ] )
+                # The trace over AS 64500 shows the routers of the
+                # hosting provider too, 17 and 18 routers away
+                for ttl in 17, 18:
+                    src = until( lambda: ping( VMS[ 0 ], pub[ 0 ], ttl ), 10 )
+                    self.assertTrue( src and ip_address( src ) in ip_network(
+                        '240.0.1.0/24' ), ( ttl, src ) )
         # The CPU limit: cpu=0.25 is a quarter of all cores of the host.
         # And the host without tools.
         self.assertEqual( quietRun( 'cgget -n -v -r cpu.max /cpulimited'
@@ -1514,6 +1520,13 @@ class testInternetinabox( unittest.TestCase ):
         p.expect( 'containernet>' )
         with self.subTest( 'no debug output at the level info' ):
             self.assertNotRegex( p.before, 'kwargs|update resources' )
+        for name, ( switch, _, v4, _ ) in PCS.items():
+            with self.subTest( 'lease and DNS server at the prompt', pc=name ):
+                self.assertIn( 'inet %s/24 ' % v4, inNetns(
+                    'mn.' + name, 'ip', '-4', 'address' ) )
+                self.assertIn( 'nameserver %s' % server( switch ).ip,
+                               inContainer( 'mn.' + name,
+                                            'cat /etc/resolv.conf' ) )
         calls = quietRun( 'cat /proc/sys/net/bridge/bridge-nf-call-iptables'
                           ).strip() == '1'
         saved = quietRun( 'iptables-save' )
