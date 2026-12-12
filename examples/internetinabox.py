@@ -1090,6 +1090,17 @@ def configure( net ):
     # it did not announce the prefix again.
     delegate( net[ 'accedge' ], net[ 'homegw' ] )
     openwrt( net[ 'homegw' ] )
+    dhcpdns( net[ 'dhcpdns' ] )
+    # The home PCs get their leases while FRR starts. dhcpcd asks for IPv4
+    # only, and without the ARP probe of its address, which takes 6 s. The
+    # kernel of the PC takes the router advertisements, as in a VM. dhcpcd
+    # ends at its start if it cannot set promote_secondaries itself:
+    # /proc/sys of a container is read-only.
+    for name in PCS:
+        net[ name ].netCmd( 'sysctl -qw net.ipv4.conf.%s-eth0.'
+                            'promote_secondaries=1' % name )
+        info( net[ name ].cmd( 'dhcpcd -4 -A -b -j /var/log/dhcpcd.log '
+                               '%s-eth0' % name ) )
     info( '*** Starting FRR in %d routers\n' % len( frr ) )
     for name in frr:
         node = net[ name ]
@@ -1101,16 +1112,6 @@ def configure( net ):
             node.cmd( "sed -i -e 's/^bgpd=no/bgpd=yes/' "
                       "-e 's/^isisd=no/isisd=yes/' /etc/frr/daemons" )
         info( node.cmd( '/usr/lib/frr/frrinit.sh start' ) )
-    dhcpdns( net[ 'dhcpdns' ] )
-    # dhcpcd asks for IPv4 only. The kernel of the PC takes the router
-    # advertisements, as in a VM. dhcpcd ends at its start if it cannot
-    # set promote_secondaries itself: /proc/sys of a container is
-    # read-only.
-    for name in PCS:
-        net[ name ].netCmd( 'sysctl -qw net.ipv4.conf.%s-eth0.'
-                            'promote_secondaries=1' % name )
-        info( net[ name ].cmd( 'dhcpcd -4 -b -j /var/log/dhcpcd.log '
-                               '%s-eth0' % name ) )
 
 
 def nat( node, match, target ):

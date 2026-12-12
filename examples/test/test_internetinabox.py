@@ -1484,6 +1484,13 @@ class testInternetinabox( unittest.TestCase ):
         p.expect( 'containernet>' )
         with self.subTest( 'no debug output at the level info' ):
             self.assertNotRegex( p.before, 'kwargs|update resources' )
+        for name, ( switch, _, v4, _ ) in PCS.items():
+            with self.subTest( 'lease and DNS server at the prompt', pc=name ):
+                self.assertIn( 'inet %s/24 ' % v4, inNetns(
+                    'mn.' + name, 'ip', '-4', 'address' ) )
+                self.assertIn( 'nameserver %s' % server( switch ).ip,
+                               inContainer( 'mn.' + name,
+                                            'cat /etc/resolv.conf' ) )
         calls = quietRun( 'cat /proc/sys/net/bridge/bridge-nf-call-iptables'
                           ).strip() == '1'
         saved = quietRun( 'iptables-save' )
