@@ -954,7 +954,7 @@ def seal( bridges ):
                     'table bridge {0} {{\n chain input {{\n  type filter hook '
                     'input priority 0\n  meta ibrname {{ {1} }} drop\n }}\n'
                     '}}\n'.format( SEAL, ', '.join( '"%s"' % b
-                                                   for b in bridges ) ) )
+                                                    for b in bridges ) ) )
 
 
 def unaccept():
