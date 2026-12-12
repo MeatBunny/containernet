@@ -1397,6 +1397,14 @@ def main():
                   'with: docker network rm %s%s' % (
                       APP, APP, '; ip link del ' + APPBRIDGE if os.path.exists(
                           '/sys/class/net/' + APPBRIDGE ) else '' ) )
+    # A SIGKILL of --sealed leaves the table: it would seal the bridges of
+    # the next lab, also without --sealed
+    if shutil.which( 'nft' ) and not subprocess.call(
+            [ 'nft', 'list', 'table', 'bridge', SEAL ],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL ):
+        sys.exit( 'internetinabox: the table bridge %s of nftables exists. '
+                  'Remove it with: nft delete table bridge %s'
+                  % ( SEAL, SEAL ) )
     # Also with --libvirt: net-start fails on a bridge that exists. With
     # Podman, compose() makes the bridge of the Compose network.
     for bridge in [ b for _, b, _ in LIBVIRT ] + (

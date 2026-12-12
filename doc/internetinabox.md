@@ -546,6 +546,8 @@ The sealed mode closes each path from the lab to the host:
 The libvirt networks of `--libvirt` have no forward mode, no address and no DHCP of libvirt, also without `--sealed`.
 The Compose services start after the seal of their bridge.
 The rule goes after the example removes the bridges.
+After a `kill -9` of the example, the table stays, and it would seal the bridges of the next lab.
+The next start then stops and names the command that removes it, see [After a crash](#after-a-crash).
 
 What stays:
 
@@ -818,6 +820,7 @@ If the example ends without its stop, some parts can stay.
 That happens for example after SIGKILL or a power loss.
 
 - The plain bridges, or the libvirt networks of `--libvirt`. The next start refuses to run and names them.
+- The table `bridge internetinabox` of nftables of `--sealed`. The next start refuses to run and names it.
 - The NAT rules of `uplinknat` in iptables. `mn -c` does not remove them. A later normal stop of the example removes them.
 - The value 1 of `net.ipv4.ip_forward`. `uplinknat` sets it. A machine with Docker has the value 1 anyway.
 - The Compose project. With Podman, also the network `internetinabox_default` and its bridge `cnet-inetbox0`.
@@ -858,6 +861,14 @@ Tested.
 sudo ip link del cnet-home0
 sudo ip link del cnet-cgn0
 sudo ip link del cnet-cloud0
+```
+
+After `--sealed`, this command removes the table of nftables:
+
+Tested.
+
+```
+sudo nft delete table bridge internetinabox
 ```
 
 ## Limits

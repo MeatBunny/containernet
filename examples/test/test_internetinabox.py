@@ -26,9 +26,10 @@ import docker
 from mininet.examples.internetinabox import ( APP, CGN, CLASSE, CONSOLE,
                                              DELAYS, FIXED, LIBVIRT, NAMES,
                                              OPENWRT, PCS, PD, ROOTS, ROUTERS,
-                                             SIZE, SPEEDS, InetboxRouter,
-                                             build, compose, hop, image,
-                                             podman, segments, stop )
+                                             SEAL, SIZE, SPEEDS,
+                                             InetboxRouter, build, compose,
+                                             hop, image, podman, segments,
+                                             stop )
 from mininet.node import Docker
 from mininet.nodelib import LinuxRouter
 from mininet.util import numCores, quietRun
@@ -509,6 +510,8 @@ class testInternetinabox( unittest.TestCase ):
                     sh( '%s -D %s' % ( ipt, rule ) )
             subprocess.call( 'ip link del ' + br, shell=True,
                              stderr=subprocess.DEVNULL )
+        subprocess.call( 'nft delete table bridge ' + SEAL, shell=True,
+                         stderr=subprocess.DEVNULL )
 
     def assertHost( self, keys ):
         "The values of keys in hostState() are as before the test"
@@ -1873,6 +1876,19 @@ class testInternetinabox( unittest.TestCase ):
         self.assertEqual( rc, 1, out )
         self.assertIn( 'the Docker network %s exists. Remove it with: docker '
                        'network rm %s' % ( APP, APP ), out )
+        for _, bridge, _ in LIBVIRT:
+            self.assertFalse( os.path.exists( '/sys/class/net/' + bridge ) )
+
+    def testLeftoverTable( self ):
+        """The table of nftables of --sealed that a SIGKILL left ends the
+           example with exit code 1 and the command that removes it, before
+           it makes anything: the table would seal the bridges of the lab"""
+        sh( 'nft add table bridge ' + SEAL )
+        rc, out = self.example( {} )
+        self.assertEqual( rc, 1, out )
+        self.assertIn( 'the table bridge %s of nftables exists. Remove it '
+                       'with: nft delete table bridge %s' % ( SEAL, SEAL ),
+                       out )
         for _, bridge, _ in LIBVIRT:
             self.assertFalse( os.path.exists( '/sys/class/net/' + bridge ) )
 
