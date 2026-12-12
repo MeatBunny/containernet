@@ -1476,6 +1476,8 @@ class testInternetinabox( unittest.TestCase ):
         p.expect( 'The lab makes the plain Linux bridges %s. With --libvirt, '
                   'it makes libvirt networks for VMs.' % ', '.join( bridges ) )
         p.expect( 'containernet>' )
+        with self.subTest( 'no debug output at the level info' ):
+            self.assertNotRegex( p.before, 'kwargs|update resources' )
         calls = quietRun( 'cat /proc/sys/net/bridge/bridge-nf-call-iptables'
                           ).strip() == '1'
         saved = quietRun( 'iptables-save' )

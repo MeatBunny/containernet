@@ -937,7 +937,7 @@ class Docker ( Host ):
         debug("Created docker container object %s\n" % name)
         debug("image: %s\n" % str(self.dimage))
         debug("dcmd: %s\n" % str(self.dcmd))
-        info("%s: kwargs %s\n" % (name, str(kwargs)))
+        debug("%s: kwargs %s\n" % (name, str(kwargs)))
 
         # creats host config for container
         # see: https://docker-py.readthedocs.io/en/stable/api.html#docker.api.container.ContainerApiMixin.create_host_config
@@ -1471,7 +1471,7 @@ class Docker ( Host ):
         resources_filtered = {res: self.resources[res] for res in self.resources if self.resources[res]}
         # No limit: no update call
         if resources_filtered:
-            info("{1}: update resources {0}\n".format(resources_filtered, self.name))
+            debug("{1}: update resources {0}\n".format(resources_filtered, self.name))
             self.dcli.update_container(self.dc, **resources_filtered)
 
     def updateCpuLimit(self, cpu_quota=None, cpu_period=-1, cpu_shares=-1, cores=None):
