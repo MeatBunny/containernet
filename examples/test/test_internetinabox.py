@@ -29,8 +29,8 @@ from mininet.examples.internetinabox import ( APP, CGN, CLASSE, CONSOLE,
                                              OPENWRT, PCS, PD, ROOTS, ROUTERS,
                                              SEAL, SIZE, SPEEDS,
                                              InetboxRouter, build, compose,
-                                             hop, image, podman, segments,
-                                             stop )
+                                             hop, image, podman, seal,
+                                             segments, stop )
 from mininet.node import Docker
 from mininet.nodelib import LinuxRouter
 from mininet.util import numCores, quietRun
@@ -1823,6 +1823,36 @@ class testInternetinabox( unittest.TestCase ):
         self.assertNotIn( 'internetinabox', quietRun( 'nft list tables' ) )
         self.tearDown()
         self.assertEqual( hostState(), before )
+
+    def testSealStp( self ):
+        """seal() turns STP off: a bridge with STP on, as libvirt makes it,
+           passes a frame to the STP group up to this machine before the
+           rule of nftables. From a VM stand-in on a bridge with STP on,
+           the frame reaches a listener of this machine only without the
+           seal."""
+        addrs = []
+        for name, br, ( _, _, switch ) in zip( VMS, BRIDGES, LIBVIRT[ :2 ] ):
+            sh( 'ip link add %s type bridge stp_state 1' % br )
+            sh( 'ip link set %s up' % br )
+            sub = server( switch ).network
+            vm( name, '%s/24' % sub[ 20 ], str( sub[ 1 ] ) )
+            sh( 'ip link set %s master %s' % ( name, br ) )
+            addrs.append( str( sub[ 20 ] ) )
+        seal( BRIDGES[ :1 ] )
+        host = re.search( r'src (\S+)', quietRun(
+            'ip route get 192.88.99.1' ) ).group( 1 )
+        with listening() as listener:
+            # The second frame, from the bridge without the seal, shows
+            # that the listener works
+            for name in VMS[ :2 ]:
+                self.assertEqual( inNs( name, sys.executable, '-c', FRAME,
+                                        name + 'p', '01:80:c2:00:00:00',
+                                        host ), '' )
+            listener.settimeout( 5 )
+            self.assertEqual( listener.recvfrom( 16 )[ 1 ][ 0 ], addrs[ 1 ] )
+            time.sleep( 2 )
+            listener.settimeout( 0 )
+            self.assertRaises( BlockingIOError, listener.recvfrom, 16 )
 
     def testLibvirtNoVirsh( self ):
         """With --libvirt and without virsh, the example ends with exit code
