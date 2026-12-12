@@ -19,6 +19,7 @@ One home network is behind OpenWrt, the system of many real home routers, with i
 The other one is behind the NAT of its home gateway and the carrier-grade NAT (CG-NAT) of its provider.
 Each network has IPv4 and IPv6.
 One exit leads to the real internet.
+With `--sealed`, the lab is a closed network without it, see [The sealed mode](#the-sealed-mode).
 
 Each command block has the mark "tested" or "not tested".
 A test ran each block with the mark "tested" in the same form.
@@ -513,6 +514,50 @@ The translator tayga turns the IPv6 packets to these addresses into IPv4 packets
 These IPv4 packets then take the two NAT steps.
 So a VM of the lab reaches each outside name over IPv6, as in many mobile networks.
 
+## The sealed mode
+
+With `--sealed`, the lab is a closed network.
+No node of the lab has a path to the real internet or to the host.
+This holds for the routers, the Docker hosts, OpenWrt, the home PCs, the Compose project and the VMs on the three networks.
+
+Tested.
+
+```
+sudo env PATH="$PATH" python3 examples/internetinabox.py --sealed
+```
+
+The option also works with `--libvirt`.
+It needs the command `nft` of the package `nftables`, which Debian 13 and Ubuntu 24.04 have by default.
+Without `nft`, the example ends with a message.
+
+The sealed mode closes each path from the lab to the host:
+
+- The exit. `uplinknat` is a plain host in a network namespace of its own, with no NAT, no route and no link to the host. The default route of the router `internet` ends there. A packet to an outside address crosses the lab and stops in `uplinknat`. So NAT64 leads nowhere, and an outside name gets no address.
+- The Docker network of `vps1`. `vps1` has only its lab link: no Docker network `bridge` with the NAT of Docker, and no port on the loopback of the host.
+- The bridges on the host: `cnet-home0`, `cnet-cgn0`, `cnet-cloud0` and the bridge `cnet-inetbox0` of the Compose network. The table `bridge internetinabox` of nftables drops each frame that one of them passes to the host: frames to the bridge itself, broadcasts, and link-local multicast frames that a bridge passes up from a port. A bridge passes up the frames to the STP group address and to LLDP before nftables sees them. So each bridge runs without STP and with `group_fwd_mask` 0x4000: it then handles these frames as others, and the rule sees them. So the host does not answer a lab node and does not route its packets, whatever routes the node sets. Without these steps, root in a node could send a raw frame to the bridge. A host with the reverse path filter off (`rp_filter` 0) would take it, and the Docker NAT of the Compose network would send it to the internet.
+- The devices of the lab switches `s1` to `s6` on the host. They stay down, so they take no frame.
+
+The libvirt networks of `--libvirt` have no forward mode, no address and no DHCP of libvirt, also without `--sealed`.
+The Compose services start after the seal of their bridge.
+The rule goes after the example removes the bridges.
+
+What stays:
+
+- The whole lab: the routing, DHCP, DNS of the lab names, the web services and the NAT steps inside the lab.
+- The CLI, `docker exec` and `nsenter` reach each node from the host. The host can send a packet into the lab, but no answer comes back.
+
+Limits of the sealed mode:
+
+- The routers, `cgnhomegw`, `cpulimited` and `uplinknat` are plain hosts, see [Limits](#limits). A program in one of them runs as root of the host and can leave its namespaces. Run untrusted code only in a Docker host, a Compose service or a VM. The Docker hosts of the lab have the capability `NET_ADMIN`, but their only network devices are their lab links.
+- A VM with a second network device on another network has the path of that network.
+
+`testSealed` in `examples/test/test_internetinabox.py` checks the sealed mode.
+From each kind of node, it sends packets to an outside address by the routes of the node.
+They reach `uplinknat` and stop there.
+It also sends raw frames from a node on each bridge and switch, to the bridge, to all, and as link-local multicast, to the outside and to the host.
+For this part, it turns the reverse path filter of the host off.
+No packet leaves the host, and the host takes none of them.
+
 ## The Compose network
 
 The Docker network has no IPv6 on purpose.
@@ -812,5 +857,5 @@ sudo ip link del cnet-cloud0
 - The firewall of `cgnhomegw` drops a connection from the outside at once. RFC 6092 recommends to answer a TCP connection attempt with an ICMPv6 error after 6 seconds.
 - OpenWrt runs from its image for x86-64. The lab was tested only on x86-64 machines.
 - OpenWrt in `homegw` runs its services without the jail `ujail` and without cgroups of its own, as it is not privileged. The user `root` of OpenWrt has no password, and its web interface and SSH are open to `cnet-home`.
-- The port 18080 of `vps1` must be free on the loopback of the machine. Else the start of the example fails.
+- The port 18080 of `vps1` must be free on the loopback of the machine. Else the start of the example fails. With `--sealed`, `vps1` has no such port.
 - The routers but `homegw` are plain hosts. Their programs run as root of the host with all capabilities. Their namespaces separate their network, mounts, processes, host name and IPC objects, but they do not limit the rights of these programs as a container does.

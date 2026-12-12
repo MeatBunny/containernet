@@ -65,9 +65,17 @@ It pulls the image of OpenWrt for x86-64 at its first start.
 
     sudo env PATH="$PATH" python3 examples/internetinabox.py
     sudo env PATH="$PATH" python3 examples/internetinabox.py --libvirt
+    sudo env PATH="$PATH" python3 examples/internetinabox.py --sealed
     containernet> t1aedge vtysh -c 'show bgp ipv4 unicast 203.0.113.0/24'
     containernet> link t1apeer t1bpeer down
     containernet> exit
+
+With --sealed, the lab is a closed network with no path to the real
+internet: the exit ends in uplinknat, a host of its own, vps1 has no
+Docker network, and this machine takes no frame from the bridges of the
+lab and keeps the devices of the lab switches down. The routers and
+cgnhomegw, cpulimited and uplinknat are plain hosts that share the files
+of this machine, so only a Docker host or a VM holds untrusted code.
 
 exit stops the lab, the Compose project and the three networks.
 Ctrl-C during the start, SIGTERM and SIGHUP do the same.
@@ -114,6 +122,8 @@ LIBVIRT = ( ( 'cnet-home', 'cnet-home0', 's1' ),
 # the network
 PROJECT, APP, APPSWITCH = 'internetinabox', 'internetinabox_default', 's5'
 APPBRIDGE = 'cnet-inetbox0'
+# The nftables table of --sealed
+SEAL = 'internetinabox'
 
 # The routers: AS number, IPv4 and IPv6 loopback. Each system has its
 # own block of 198.18.0.0/15 or 192.0.2.0/24, and of 2001:db8::/32. The
@@ -753,12 +763,14 @@ def guard( app, devs ):
                              % ( dev, values[ 1 ] ) )
 
 
-def build( bridges, app, src=HERE ):
+def build( bridges, app, src=HERE, sealed=False ):
     """Build and start the lab.
        bridges: the bridges of the libvirt networks, in the order of
        LIBVIRT
        app: the Docker network of the Compose project
        src: the directory of the examples, for the image build
+       sealed: no exit, vps1 without a Docker network, the devices of the
+       lab switches down. seal() closes the bridges.
        returns: the running Containernet"""
     root = image( src )
     # The lab links are the only network of a container, unless
@@ -768,8 +780,10 @@ def build( bridges, app, src=HERE ):
         # stop() removes only the parts that net holds: a signal waits
         # while a container, a cgroup or a link is made
         with deferred():
-            addNodes( net, bridges, root )
+            addNodes( net, bridges, root, sealed )
         net.start()
+        for switch in net.switches if sealed else ():
+            errFail( 'ip link set %s down' % switch.deployed_name )
         # An attachment after the start
         net.addExternal( app, APPSWITCH )
         guard( app, list( net.externals ) + [ 'uplinknat-eth0' ] )
@@ -782,9 +796,11 @@ def build( bridges, app, src=HERE ):
     return net
 
 
-def addNodes( net, bridges, root ):
+def addNodes( net, bridges, root, sealed ):
     """The nodes and links of the lab, and the libvirt bridges.
-       root: the unpacked router image"""
+       root: the unpacked router image
+       sealed: the exit ends in a host of its own, vps1 has no Docker
+       network"""
     # homegw is OpenWrt with its own init procd, not privileged: /proc/sys
     # is read-only, so the engine sets the forwarding that OpenWrt asks for.
     # The image has no bash. Its stop signal powers procd off. cgnhomegw
@@ -817,15 +833,18 @@ def addNodes( net, bridges, root ):
     # writable-cgroups: it gives systemd a writable tree itself. The size
     # comes from SIZE. The default Docker network bridge carries only the port
     # of CONSOLE: configure() puts the default routes into the lab, the
-    # DNS server is dhcpdns.
+    # DNS server is dhcpdns. Sealed, vps1 has neither: that network has
+    # the NAT of Docker.
     ns = segments( 'dhcpdns' )[ 's4' ][ 0 ].split( '/' )[ 0 ]
+    console = {} if sealed else { 'network_mode': 'bridge', 'ports': [ 80 ],
+                                  'port_bindings': { 80: CONSOLE } }
     net.addDocker( 'vps1', dimage=SYSTEMD, ip=None,
-                   dcmd='/usr/lib/systemd/systemd', network_mode='bridge',
-                   ports=[ 80 ], port_bindings={ 80: CONSOLE }, dns=[ ns ],
+                   dcmd='/usr/lib/systemd/systemd', dns=[ ns ],
                    tmpfs=[ '/run', '/run/lock', '/tmp' ], cgroupns='private',
                    security_opt=[] if podman() else [
                        'writable-cgroups=true' ],
-                   stop_signal='SIGRTMIN+3', stop_timeout=10, **SIZE )
+                   stop_signal='SIGRTMIN+3', stop_timeout=10, **console,
+                   **SIZE )
     net.addHost( 'cpulimited', cls=CPULimitedHost, cpu=0.25, ip=None )
     # A home PC is on the bridge of its home network, as a VM: the other
     # end of its link stays on this machine and joins the bridge
@@ -837,8 +856,12 @@ def addNodes( net, bridges, root ):
         Intf( name + '-eth0', node=pc )
         errFail( 'ip link set %s-br master %s up' % ( name, bridge ) )
     exitNet = [ v4 for a, _, v4, _ in LINKS if a == 'uplinknat' ][ 0 ]
-    net.addHost( 'uplinknat', cls=NAT, inNamespace=False, ip=None,
-                 subnet=exitNet )
+    if sealed:
+        # The end of the lab: no route, no NAT, no link to this machine
+        net.addHost( 'uplinknat', ip=None )
+    else:
+        net.addHost( 'uplinknat', cls=NAT, inNamespace=False, ip=None,
+                     subnet=exitNet )
     for switch in sorted( { b for _, b, _, _ in LINKS if isSwitch( b ) } ):
         net.addSwitch( switch, cls=OVSBridge )
     for a, b, _, _ in LINKS:
@@ -856,9 +879,10 @@ def addNodes( net, bridges, root ):
                 p.update( delay=DELAYS.get( ( a, b ) ), bw=speed )
         net.addLink( a, b, cls=TCLink if shaped else None, params1=p1,
                      params2=p2 )
-    # The exit link is the one lab link in the namespace of the host. The
-    # host takes no router advertisement on it.
-    quietRun( 'sysctl -qw net.ipv6.conf.uplinknat-eth0.accept_ra=0' )
+    # Unsealed, the exit link is the one lab link in the namespace of the
+    # host. The host takes no router advertisement on it.
+    net[ 'uplinknat' ].cmd(
+        'sysctl -qw net.ipv6.conf.uplinknat-eth0.accept_ra=0' )
     for bridge, ( _, _, switch ) in zip( bridges, LIBVIRT ):
         net.addExternal( bridge, switch )
 
@@ -914,6 +938,24 @@ def accept( bridges ):
                 quietRun( '%s -t %s -I %s' % ( ipt, table, rule ) )
 
 
+def seal( bridges ):
+    """--sealed: this machine takes no frame from the bridges, so it
+       answers no lab node and forwards no packet of the lab. The rule of
+       nftables drops each frame that a bridge passes up to the machine,
+       also a link-local multicast frame from a port. A bridge passes up
+       the frames to the STP group and to LLDP without the hook: without
+       STP and with this group_fwd_mask, it treats them as other frames."""
+    for bridge in bridges:
+        errFail( 'ip link set dev %s type bridge stp_state 0 group_fwd_mask '
+                 '0x4000' % bridge )
+    subprocess.run( [ 'nft', '-f', '-' ], check=True, universal_newlines=True,
+                    input='table bridge {0}\ndelete table bridge {0}\n'
+                    'table bridge {0} {{\n chain input {{\n  type filter hook '
+                    'input priority 0\n  meta ibrname {{ {1} }} drop\n }}\n'
+                    '}}\n'.format( SEAL, ', '.join( '"%s"' % b
+                                                   for b in bridges ) ) )
+
+
 def unaccept():
     """Remove each rule of accept(), also of a bridge that the lab no
        longer holds: net.stop() forgets the attached bridges"""
@@ -953,8 +995,8 @@ def configure( net ):
     # Linux removes the IPv6 addresses of a link that goes down, unless
     # keep_addr_on_down is set. A node that is not a router forwards
     # nothing and takes no router advertisement: dhcpdns is on two
-    # networks. uplinknat is in the namespace of the host. OpenWrt in
-    # homegw sets its own addresses and routes.
+    # networks. Unsealed, uplinknat is in the namespace of the host.
+    # OpenWrt in homegw sets its own addresses and routes.
     for name in dict.fromkeys( n for link in LINKS for n in link[ :2 ]
                                if not isSwitch( n ) and n != 'homegw' ):
         intfs = [ '%s-eth%d' % ( name, i )
@@ -962,7 +1004,7 @@ def configure( net ):
         if name in ROUTERS:
             net[ name ].netCmd(
                 'sysctl -qw net.ipv6.conf.all.keep_addr_on_down=1' )
-        elif name != 'uplinknat':
+        elif net[ name ].inNamespace:
             net[ name ].netCmd(
                 'sysctl -qw net.ipv6.conf.all.keep_addr_on_down=1 '
                 'net.ipv4.ip_forward=0 ' + ' '.join(
@@ -1286,7 +1328,12 @@ def main():
                          help='make the three networks as libvirt networks, '
                          'so that VMs can attach to them. Without it, they '
                          'are plain Linux bridges.' )
-    libvirt = parser.parse_args().libvirt
+    parser.add_argument( '--sealed', action='store_true',
+                         help='run the lab as a closed network: no node '
+                         'reaches the real internet or this machine. See '
+                         'doc/internetinabox.md.' )
+    args = parser.parse_args()
+    libvirt, sealed = args.libvirt, args.sealed
     setLogLevel( 'info' )
     ensureRoot()
     mirrors()
@@ -1310,6 +1357,9 @@ def main():
         sys.exit( 'internetinabox: the command docker compose is missing. '
                   'The example needs Docker Compose, see '
                   'doc/internetinabox.md' )
+    if sealed and not shutil.which( 'nft' ):
+        sys.exit( 'internetinabox: --sealed needs nft. Install the package '
+                  'nftables, see doc/internetinabox.md' )
     if not shutil.which( 'pivot_root' ):
         sys.exit( 'internetinabox: pivot_root is missing. The routers need '
                   'it. Install the package util-linux-extra, see '
@@ -1349,6 +1399,8 @@ def main():
                       'with: ip link del %s' % ( bridge, bridge ) )
     made = []
     try:
+        if sealed:
+            info( '*** --sealed: the lab has no path to the real internet\n' )
         for name, bridge, _ in LIBVIRT:
             if not libvirt:
                 made.append( bridge )
@@ -1364,10 +1416,16 @@ def main():
                 raise Exception( 'internetinabox: virsh net-start %s failed'
                                  % name )
         # A stopped compose up can leave a container that compose down
-        # does not see: compose up ends before a signal acts
+        # does not see: compose up ends before a signal acts. Sealed, the
+        # services start after the seal of their bridge.
         with deferred():
-            compose( 'up', '-d', start_new_session=True )
-        net = build( [ bridge for _, bridge, _ in LIBVIRT ], APP )
+            compose( 'up', '--no-start' if sealed else '-d',
+                     start_new_session=True )
+            if sealed:
+                seal( [ b for _, b, _ in LIBVIRT ] + [ APPBRIDGE ] )
+                compose( 'start', start_new_session=True )
+        net = build( [ bridge for _, bridge, _ in LIBVIRT ], APP,
+                     sealed=sealed )
         try:
             CLI( net )
         finally:
@@ -1386,6 +1444,8 @@ def main():
                     virsh( 'net-destroy', name, stderr=subprocess.DEVNULL,
                            start_new_session=True )
                     virsh( 'net-undefine', name, start_new_session=True )
+                if sealed:
+                    quietRun( 'nft delete table bridge ' + SEAL )
 
 
 if __name__ == '__main__':
