@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager
 from ipaddress import ip_address, ip_interface, ip_network
 
 import pexpect
@@ -399,6 +400,38 @@ def counted( out, source ):
 def nat64( addr ):
     "The NAT64 address of the IPv4 address addr"
     return str( NAT64[ int( ip_address( addr ) ) ] )
+
+
+@contextmanager
+def listening():
+    """A UDP socket on port 9999 of this machine, with the reverse path
+       filter off: the worst case, this machine takes a packet also on a
+       device without an address. A running firewalld, as on Rocky Linux,
+       opens the port for the time of the block. udev gives a new device
+       the rp_filter of sysctl.d: make the devices before the block."""
+    sh( 'udevadm settle' )
+    rpf = { f: open( f ).read() for f in glob.glob(
+        '/proc/sys/net/ipv4/conf/*/rp_filter' ) }
+    firewalld = not subprocess.call( 'firewall-cmd --state', shell=True,
+                                     stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL )
+    listener = socket.socket( socket.AF_INET, socket.SOCK_DGRAM )
+    try:
+        if firewalld:
+            sh( 'firewall-cmd -q --add-port=9999/udp' )
+        listener.bind( ( '', 9999 ) )
+        for f in rpf:
+            with open( f, 'w' ) as out:
+                out.write( '0' )
+        yield listener
+    finally:
+        for f, value in rpf.items():
+            if os.path.exists( f ):
+                with open( f, 'w' ) as out:
+                    out.write( value )
+        listener.close()
+        if firewalld:
+            sh( 'firewall-cmd -q --remove-port=9999/udp' )
 
 
 def routerState():
@@ -1683,6 +1716,9 @@ class testInternetinabox( unittest.TestCase ):
             sub = server( switch ).network
             vm( name, '%s/24' % sub[ 20 ], str( sub[ 1 ] ) )
             sh( 'ip link set %s master %s' % ( name, br ) )
+        # The bridge without the seal for the control: before listening()
+        sh( 'ip link add %s type bridge' % BRIDGES[ 0 ] )
+        sh( 'ip link set %s up' % BRIDGES[ 0 ] )
         # Each kind of node: an FRR router, the LinuxRouter, the CPU
         # limited host, the end of the exit, Docker hosts, OpenWrt, the
         # Compose services and the VM stand-ins
@@ -1714,11 +1750,6 @@ class testInternetinabox( unittest.TestCase ):
                   for addr in ( outside, '203.0.113.2' ) ]
         for rule in rules:
             sh( 'iptables -t mangle -A ' + rule )
-        listener = socket.socket( socket.AF_INET, socket.SOCK_DGRAM )
-        # The worst case: this machine without a reverse path filter takes
-        # a packet also on a device without an address
-        rpf = { f: open( f ).read() for f in glob.glob(
-            '/proc/sys/net/ipv4/conf/*/rp_filter' ) }
         try:
             inNs( 'uplinknat', 'iptables', '-t', 'raw', '-A', 'PREROUTING',
                   '-d', outside )
@@ -1735,29 +1766,37 @@ class testInternetinabox( unittest.TestCase ):
             # device of this machine, to the device, to all and as
             # link-local multicast, which a bridge can pass up from a port.
             # Neither the outside nor a listener of this machine gets one.
-            listener.bind( ( '', 9999 ) )
-            for f in rpf:
-                with open( f, 'w' ) as out:
-                    out.write( '0' )
-            attackers = [ ( ns, ns + 'p', br )
-                          for ns, ( _, br, _ ) in zip( VMS, LIBVIRT ) ]
-            attackers += [ ( 'mn.homepc', 'homepc-eth0', LIBVIRT[ 0 ][ 1 ] ),
-                           ( 'internetinabox-worker-1', 'eth0',
-                             'cnet-inetbox0' ),
-                           ( 'servergw', 'servergw-eth%d' % list( segments(
-                               'servergw' ) ).index( 's4' ), 's4' ) ]
-            for name, dev, target in attackers:
-                with open( '/sys/class/net/%s/address' % target ) as f:
+            with listening() as listener:
+                attackers = [ ( ns, ns + 'p', br )
+                              for ns, ( _, br, _ ) in zip( VMS, LIBVIRT ) ]
+                attackers += [
+                    ( 'mn.homepc', 'homepc-eth0', LIBVIRT[ 0 ][ 1 ] ),
+                    ( 'internetinabox-worker-1', 'eth0', 'cnet-inetbox0' ),
+                    ( 'servergw', 'servergw-eth%d' % list( segments(
+                        'servergw' ) ).index( 's4' ), 's4' ) ]
+                for name, dev, target in attackers:
+                    with open( '/sys/class/net/%s/address' % target ) as f:
+                        mac = f.read().strip()
+                    for dst in ( mac, 'ff:ff:ff:ff:ff:ff', '01:80:c2:00:00:00',
+                                 '01:80:c2:00:00:02', '01:80:c2:00:00:0e' ):
+                        for addr in host, outside:
+                            out = inNs( name, sys.executable, '-c', FRAME,
+                                        dev, dst, addr )
+                            self.assertEqual( out, '', ( name, dst, addr ) )
+                time.sleep( 2 )
+                listener.settimeout( 0 )
+                self.assertRaises( BlockingIOError, listener.recvfrom, 16 )
+                # The listener works: the same frame from a VM stand-in on
+                # a bridge without the seal reaches it. A firewall of this
+                # machine that drops it fails the test.
+                sh( 'ip link set %s master %s' % ( VMS[ 0 ], BRIDGES[ 0 ] ) )
+                with open( '/sys/class/net/%s/address' % BRIDGES[ 0 ] ) as f:
                     mac = f.read().strip()
-                for dst in ( mac, 'ff:ff:ff:ff:ff:ff', '01:80:c2:00:00:00',
-                             '01:80:c2:00:00:02', '01:80:c2:00:00:0e' ):
-                    for addr in host, outside:
-                        out = inNs( name, sys.executable, '-c', FRAME, dev,
-                                    dst, addr )
-                        self.assertEqual( out, '', ( name, dst, addr ) )
-            time.sleep( 2 )
-            listener.settimeout( 0 )
-            self.assertRaises( BlockingIOError, listener.recvfrom, 16 )
+                inNs( VMS[ 0 ], sys.executable, '-c', FRAME, VMS[ 0 ] + 'p',
+                      mac, host )
+                listener.settimeout( 5 )
+                self.assertEqual( listener.recvfrom( 16 )[ 1 ][ 0 ], str(
+                    server( LIBVIRT[ 0 ][ 2 ] ).network[ 20 ] ) )
             # The DNS server of the lab and the DNS of Docker in a service
             # give no address of an outside name
             name = 'deb.debian.org'
@@ -1768,20 +1807,12 @@ class testInternetinabox( unittest.TestCase ):
             out = quietRun( 'iptables -t mangle -v -x -n -L POSTROUTING' )
             for addr in outside, '203.0.113.2':
                 self.assertFalse( counted( out, addr ), out )
-            # The counter and the listener work: this machine reaches both
+            # The counter works: this machine reaches the outside
             subprocess.call( [ 'ping', '-n', '-c', '1', '-W', '1', outside ],
                              stdout=subprocess.DEVNULL )
-            subprocess.call( [ sys.executable, '-c', SEND, host ] )
-            listener.settimeout( 5 )
-            self.assertEqual( listener.recvfrom( 16 )[ 1 ][ 0 ], host )
             self.assertTrue( counted( quietRun(
                 'iptables -t mangle -v -x -n -L POSTROUTING' ), outside ) )
         finally:
-            for f, value in rpf.items():
-                if os.path.exists( f ):
-                    with open( f, 'w' ) as out:
-                        out.write( value )
-            listener.close()
             for rule in rules:
                 sh( 'iptables -t mangle -D ' + rule )
         p.sendline( 'exit' )

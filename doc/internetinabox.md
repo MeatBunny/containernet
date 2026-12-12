@@ -567,6 +567,8 @@ They reach `uplinknat` and stop there.
 It also sends raw frames from a node on each bridge and switch, to the bridge, to all, and as link-local multicast, to the outside and to the host.
 For this part, it turns the reverse path filter of the host off.
 No packet leaves the host, and the host takes none of them.
+The same frame from a VM stand-in on a bridge without the seal reaches the host, so a firewall of the host that drops the frame fails the test.
+With firewalld, the test opens the UDP port of the frames for this part.
 
 ## The Compose network
 
