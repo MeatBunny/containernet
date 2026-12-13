@@ -147,11 +147,19 @@ class NAT( Node ):
         subnet = ip_network( netParse( self.subnet ), strict=False )
         groups = { link[ 'ifname' ]: str( link.get( 'group', '' ) )
                    for link in json.loads( quietRun( 'ip -j link show' ) ) }
+        bridges = quietRun( 'ovs-vsctl --timeout=1 list-br' ).split()
         for route in json.loads( quietRun( 'ip -4 -j route show' ) ):
             dev, dst = route.get( 'dev', '' ), route.get( 'dst', 'default' )
             group = groups.get( dev, '' )
             group = int( group ) if group.isdigit() else 0
-            if group >> 16 == 0x636e:
+            if dev in bridges:
+                # A bridge of Open vSwitch with the mark of a lab
+                ids = quietRun( 'ovs-vsctl --timeout=1 br-get-external-id '
+                                + dev )
+                lab = re.search( r'^containernet-lab=(\S+)$', ids, re.M )
+                other = ( re.search( '^containernet=', ids, re.M ) and
+                          ( lab.group( 1 ) if lab else '' ) != self.lab )
+            elif group >> 16 == 0x636e:
                 # A device in the group of a lab with an id
                 other = group != labGroup( self.lab )
             else:

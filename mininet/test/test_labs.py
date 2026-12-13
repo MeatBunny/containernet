@@ -299,6 +299,20 @@ class testLabs( unittest.TestCase ):
                        nets[ 0 ][ 'h1' ].cmd( 'ping -c1 -W2', gw ) )
 
 
+    def testNatRangeBridges( self ):
+        """A NAT refuses the range of an address on a bridge of Open
+           vSwitch of another lab: ab.s1 of the lab ab and s1 of the lab
+           without an id"""
+        for lab, ip in ( 'ab', '198.18.30.1/24' ), ( '', '198.18.31.1/24' ):
+            br = self.lab( lab )[ 's1' ].deployed_name
+            quietRun( 'ip address add %s dev %s' % ( ip, br ) )
+            quietRun( 'ip link set %s up' % br )
+        for lab, ipBase, br in ( ( 'cd', '198.18.30.0/24', 'ab.s1' ),
+                                 ( 'ef', '198.18.31.0/24', 's1' ) ):
+            with self.assertRaisesRegex( Exception,
+                                         r'device %s ' % re.escape( br ) ):
+                self.natLab( lab, ipBase )
+
     def fullLab( self, lab ):
         """A started lab with the controller c0, the switches s1 and s2 of
            Open vSwitch with a link, the Linux bridge s3, h1 on s1 and the
