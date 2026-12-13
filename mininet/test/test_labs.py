@@ -274,7 +274,6 @@ class testLabs( unittest.TestCase ):
         with self.assertRaisesRegex( Exception, 'prefix' ):
             other.addSwitch( 's1', cls=OVSBridge, prefix='x' )
 
-
     def testContainers( self ):
         """mn.ab.d1 with the label of the lab ab runs beside mn.d1, and
            rm=True in the lab ab keeps mn.d1"""
@@ -306,7 +305,6 @@ class testLabs( unittest.TestCase ):
         for net in nets:
             net.stop()
 
-
     def testControllers( self ):
         """The default controllers of the lab ab and of a lab without an
            id run at once on 17024 and 6653, and both labs ping. The log
@@ -331,7 +329,6 @@ class testLabs( unittest.TestCase ):
         self.addCleanup( other.stop )
         c0 = other.addController( 'c0', controller=Controller, port=6699 )
         self.assertEqual( c0.port, 6699 )
-
 
     def natLab( self, lab, ipBase ):
         "A started lab with h1 and the NAT nat0 on the bridge s1"
@@ -361,7 +358,6 @@ class testLabs( unittest.TestCase ):
             self.natLab( 'ef', '198.18.12.0/24' )
         self.assertIn( ' 0% packet loss',
                        nets[ 0 ][ 'h1' ].cmd( 'ping -c1 -W2', gw ) )
-
 
     def testNatRangeBridges( self ):
         """A NAT refuses the range of an address on a bridge of Open

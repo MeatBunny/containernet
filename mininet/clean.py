@@ -58,6 +58,7 @@ def logLab( name ):
     m = re.fullmatch( r'([a-z0-9]{2})\..+\.log', name )
     return m.group( 1 ) if m else ''
 
+
 # The node shells, also the mnexec that waits for a shell with privatePids
 SHELL = r'^(mnexec .* )?bash --norc (--noediting )?-is mininet:'
 
