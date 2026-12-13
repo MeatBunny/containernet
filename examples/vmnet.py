@@ -20,9 +20,10 @@ router. It also answers DNS queries for the names h<n>.lab.
 The lab containers use network_mode='none', so the lab is their only
 network.
 
-In a VM with the lab NICs enp2s0 and enp3s0 and no address on them:
+In a VM with the lab NICs enp2s0 and enp3s0 and no address on them, in the
+containernet directory:
 
-    sudo env PATH="$PATH" python3 vmnet.py --dhcp s1,s2 enp2s0=s1 enp3s0=s2
+    sudo venv/bin/python3 examples/vmnet.py --dhcp s1,s2 enp2s0=s1 enp3s0=s2
 """
 
 import argparse

@@ -63,9 +63,9 @@ release line frr-10.7 of the Debian repository of the FRR project, and
 the image of the server containernet_example:systemd at its first start.
 It pulls the image of OpenWrt for x86-64 at its first start.
 
-    sudo env PATH="$PATH" python3 examples/internetinabox.py
-    sudo env PATH="$PATH" python3 examples/internetinabox.py --libvirt
-    sudo env PATH="$PATH" python3 examples/internetinabox.py --sealed
+    sudo venv/bin/python3 examples/internetinabox.py
+    sudo venv/bin/python3 examples/internetinabox.py --libvirt
+    sudo venv/bin/python3 examples/internetinabox.py --sealed
     containernet> t1aedge vtysh -c 'show bgp ipv4 unicast 203.0.113.0/24'
     containernet> link t1apeer t1bpeer down
     containernet> exit

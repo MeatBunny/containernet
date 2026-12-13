@@ -75,7 +75,7 @@ The default form needs no libvirt:
 Tested.
 
 ```
-sudo env PATH="$PATH" python3 examples/internetinabox.py
+sudo venv/bin/python3 examples/internetinabox.py
 ```
 
 With libvirt, the option `--libvirt` makes libvirt networks, so that VMs can join the lab.
@@ -84,7 +84,7 @@ The rest of this guide uses this form:
 Tested.
 
 ```
-sudo env PATH="$PATH" python3 examples/internetinabox.py --libvirt
+sudo venv/bin/python3 examples/internetinabox.py --libvirt
 ```
 
 The example does these steps:
@@ -130,7 +130,7 @@ If the FRR project signs with another key, the build stops at `apt-get update`.
 `FRR_KEY` is the key that signs the file `InRelease` of the repository. `keys.gpg` of the repository holds it, but the page https://deb.frrouting.org/ does not list it: the page lists three other keys.
 So the page cannot confirm a new key either. `gpg --list-packets` on the signature of `InRelease` shows the fingerprint of the new key. Have the FRR project confirm it, then change `FRR_KEY`.
 The build also stops if `frr` does not come from the repository of the FRR project.
-To build the image from a mirror of the repository, set the environment variable `FRR_MIRROR` of the example to the URL of the mirror, for example `sudo env PATH="$PATH" FRR_MIRROR=http://mirror.example/frr python3 examples/internetinabox.py`.
+To build the image from a mirror of the repository, set the environment variable `FRR_MIRROR` of the example to the URL of the mirror, for example `sudo env FRR_MIRROR=http://mirror.example/frr venv/bin/python3 examples/internetinabox.py`.
 The key `keys.gpg` still comes from https://deb.frrouting.org/, and apt checks the signature as before.
 In the same way, `DEBIAN_MIRROR` gives both images the Debian packages from a mirror of the Debian archive with the directories `debian` and `debian-security`, for example `DEBIAN_MIRROR=http://mirror.example`. The default is `http://deb.debian.org`.
 Each value must be a plain `http` or `https` URL of the letters, the digits and the characters `-._~:/@%[]!$'()*+,;=`, else the example stops before it makes anything: a newline, a space, `#`, `&` or a backslash could add a field such as `Trusted` to the apt sources. A slash at the end does not count.
@@ -529,7 +529,7 @@ This holds for the routers, the Docker hosts, OpenWrt, the home PCs, the Compose
 Tested.
 
 ```
-sudo env PATH="$PATH" python3 examples/internetinabox.py --sealed
+sudo venv/bin/python3 examples/internetinabox.py --sealed
 ```
 
 The option also works with `--libvirt` and with Podman.
@@ -843,7 +843,7 @@ sudo virsh net-destroy cnet-home; sudo virsh net-undefine cnet-home
 sudo virsh net-destroy cnet-cgn; sudo virsh net-undefine cnet-cgn
 sudo virsh net-destroy cnet-cloud; sudo virsh net-undefine cnet-cloud
 (cd examples/compose_network && sudo docker compose -p internetinabox -f compose.yaml -f internetinabox.yaml down)
-sudo env PATH="$PATH" mn -c
+sudo venv/bin/mn -c
 ```
 
 `podman-compose` needs the two files for `down`, Docker Compose finds the project by its name.
