@@ -13,6 +13,7 @@ nothing irreplaceable!
 from subprocess import ( Popen, PIPE, DEVNULL, check_output as co,
                          CalledProcessError )
 from subprocess import call
+import json
 import time
 import os
 import re
@@ -258,6 +259,12 @@ class Cleanup:
             cmd = ';'.join( 'ip link del %s' % link
                              for link in links[ i : i + n ] )
             sh( '( %s ) 2> /dev/null' % cmd )
+
+        info( "*** Removing the Linux bridges with the mark of LinuxBridge\n" )
+        for link in json.loads( sh( 'ip -j link show group default type '
+                                    'bridge' ) or '[]' ):
+            if link.get( 'ifalias' ) == 'containernet':
+                sh( 'ip link del ' + link[ 'ifname' ] )
 
         info( "*** Removing the veth pairs of addExternal() and makeIntfPair()\n" )
         # One delete removes both ends cnxv<n>a/b or cnxvl<n>a/b

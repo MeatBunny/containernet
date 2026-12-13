@@ -429,10 +429,8 @@ class testLabs( unittest.TestCase ):
                         % re.escape( pre ) )
         bridges = [ b for b in ( 's1', 's2' ) if not subprocess.call(
             [ 'ovs-vsctl', 'br-exists', pre + b ] ) ]
-        # The cleanup of the lab without an id goes by the names of
-        # before, which do not take a Linux bridge
         devs = [ d for d in ( 's3', 's1-eth1', 's3-eth2' )
-                 if exists( pre + d ) and ( lab or d != 's3' ) ]
+                 if exists( pre + d ) ]
         names = [ c for c in containers() if c == 'mn.%sd1' % pre ]
         logs = os.path.exists( '/var/log/mininet/%sc0.log' % pre )
         return ( len( shells ), bridges, devs, names, logs )
@@ -451,8 +449,6 @@ class testLabs( unittest.TestCase ):
             "The lab in labs is full, each other one is gone"
             for lab in 'ab', 'cd', '':
                 want = list( full if lab in labs else none )
-                if not lab and want[ 2 ]:
-                    want[ 2 ] = want[ 2 ][ 1: ]
                 if want[ 3 ]:
                     want[ 3 ] = [ want[ 3 ][ 0 ] % ( lab + '.' if lab
                                                     else '' ) ]
