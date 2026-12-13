@@ -4,10 +4,14 @@ Node Library for Mininet
 This contains additional Node types which you may find to be useful.
 """
 
+import json
+import re
+from ipaddress import ip_network
+
 from mininet.node import Node, Switch
 from mininet.log import warn
 from mininet.moduledeps import pathCheck
-from mininet.util import quietRun, labGroup
+from mininet.util import quietRun, labGroup, netParse
 
 
 class LinuxBridge( Switch ):
@@ -118,7 +122,7 @@ class NAT( Node ):
            reset of an unknown connection: the second rule drops it, else
            it would leave with its address from the subnet."""
         intf, subnet = self.localIntf, self.subnet
-        tag = '-m comment --comment mininet-nat:%s' % self.name
+        tag = '-m comment --comment mininet-nat:%s' % self.labName
         return [ ( 'filter', '-I', 'FORWARD -i %s -d %s %s -j DROP' %
                    ( intf, subnet, tag ) ),
                  ( 'filter', '-I', 'FORWARD -i %s -s %s -m conntrack '
@@ -137,12 +141,37 @@ class NAT( Node ):
         return self.cmd( 'systemctl is-active firewalld 2>/dev/null'
                          ).strip() == 'active'
 
+    def checkRange( self ):
+        """Refuse the subnet when a device of another lab has a route for
+           a range that overlaps it: the machine would have two routes"""
+        subnet = ip_network( netParse( self.subnet ), strict=False )
+        groups = { link[ 'ifname' ]: str( link.get( 'group', '' ) )
+                   for link in json.loads( quietRun( 'ip -j link show' ) ) }
+        for route in json.loads( quietRun( 'ip -4 -j route show' ) ):
+            dev, dst = route.get( 'dev', '' ), route.get( 'dst', 'default' )
+            group = groups.get( dev, '' )
+            group = int( group ) if group.isdigit() else 0
+            if group >> 16 == 0x636e:
+                # A device in the group of a lab with an id
+                other = group != labGroup( self.lab )
+            else:
+                # In a lab with an id, a device of a lab without one
+                other = self.lab and re.search( r'.-eth\d+$', dev )
+            if ( other and dst != 'default' and
+                 ip_network( dst, strict=False ).overlaps( subnet ) ):
+                raise Exception(
+                    '%s: the device %s of another lab has a route for %s, '
+                    'which overlaps the range %s of this lab. Give this lab '
+                    'another ipBase' % ( self.name, dev, dst, self.subnet ) )
+
     # pylint: disable=arguments-differ
     def config( self, **params ):
         """Configure the NAT and iptables"""
 
         if not self.localIntf:
             self.localIntf = self.defaultIntf()
+        if not self.inNamespace:
+            self.checkRange()
 
         super( NAT, self).config( **params )
 

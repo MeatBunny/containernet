@@ -252,5 +252,35 @@ class testLabs( unittest.TestCase ):
         self.assertEqual( c0.port, 6699 )
 
 
+    def natLab( self, lab, ipBase ):
+        "A started lab with h1 and the NAT nat0 on the bridge s1"
+        net = Containernet( controller=None, lab=lab, ipBase=ipBase )
+        self.addCleanup( net.stop )
+        net.addLink( net.addHost( 'h1' ),
+                     net.addSwitch( 's1', cls=OVSBridge ) )
+        net.addNAT()
+        net.start()
+        return net
+
+    def testNats( self ):
+        """The NATs of two labs with two ranges both reach the outside. A
+           NAT with a range that another lab routes already refuses to
+           start, and the first lab still reaches the outside"""
+        gw = re.search( r'via (\S+)',
+                        quietRun( 'ip -4 route show default' ) ).group( 1 )
+        nets = [ self.natLab( 'ab', '198.18.12.0/24' ),
+                 self.natLab( 'cd', '198.18.13.0/24' ) ]
+        rules = quietRun( 'iptables -t nat -S POSTROUTING' )
+        for net in nets:
+            self.assertRegex( rules, r'mininet-nat:%s\.nat0\b' % net.lab )
+            self.assertIn( ' 0% packet loss',
+                           net[ 'h1' ].cmd( 'ping -c1 -W2', gw ) )
+        with self.assertRaisesRegex( Exception,
+                                     r'ab\.nat0-eth0.*198\.18\.12\.0/24' ):
+            self.natLab( 'ef', '198.18.12.0/24' )
+        self.assertIn( ' 0% packet loss',
+                       nets[ 0 ][ 'h1' ].cmd( 'ping -c1 -W2', gw ) )
+
+
 if __name__ == '__main__':
     unittest.main()
