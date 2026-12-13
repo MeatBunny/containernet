@@ -23,7 +23,7 @@ def cleanFirst():
     "Clean up before the first example test"
     if os.getuid() != 0:
         pytest.exit( 'the example tests must run as root', returncode=1 )
-    cleanup()
+    cleanup( None )
 
 
 @pytest.hookimpl( hookwrapper=True )
@@ -33,4 +33,4 @@ def pytest_runtest_makereport( item, call ):
     report = ( yield ).get_result()
     item.mnFailed = getattr( item, 'mnFailed', False ) or report.failed
     if call.when == 'teardown' and item.mnFailed:
-        cleanup()
+        cleanup( None )

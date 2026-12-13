@@ -89,7 +89,7 @@ class testLabs( unittest.TestCase ):
         signal.signal( signal.SIGALRM, timeout )
         signal.alarm( 120 )
         # The cleanups run in reverse order: this one after each stop
-        self.addCleanup( cleanup )
+        self.addCleanup( cleanup, None )
 
     @staticmethod
     def tearDown():
@@ -126,6 +126,23 @@ class testLabs( unittest.TestCase ):
         self.assertEqual( net.pingAll(), 0 )
         net.stop()
         Containernet( controller=None, lab='ab' ).stop()
+
+    def testFailedMn( self ):
+        """A mn that fails before it builds its lab leaves the running
+           labs alone: an unknown topo with the id of the running lab ab,
+           and an error in the options before the id is known"""
+        nets = [ self.lab( lab ) for lab in ( 'ab', '' ) ]
+        for args in ( [ '--lab', 'ab', '--topo', 'nosuchtopo' ],
+                      [ '--custom', '/nonexistent.py' ] ):
+            p = subprocess.run( [ 'mn' ] + args, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=60,
+                                universal_newlines=True )
+            self.assertEqual( p.returncode, 1, p.stdout )
+            for dev in 'ab.s1-eth1', 's1-eth1':
+                self.assertTrue( exists( dev ), '%s after mn %s:\n%s' % (
+                    dev, ' '.join( args ), p.stdout ) )
+        for net in nets:
+            self.assertEqual( net.pingAll(), 0 )
 
     def testBuildFails( self ):
         "A lab whose build raises frees its id"
@@ -259,7 +276,6 @@ class testLabs( unittest.TestCase ):
         with self.assertRaisesRegex( Exception, 'prefix' ):
             other.addSwitch( 's1', cls=OVSBridge, prefix='x' )
 
-
     def testContainers( self ):
         """mn.ab.d1 with the label of the lab ab runs beside mn.d1, and
            rm=True in the lab ab keeps mn.d1"""
@@ -291,7 +307,6 @@ class testLabs( unittest.TestCase ):
         for net in nets:
             net.stop()
 
-
     def testControllers( self ):
         """The default controllers of the lab ab and of a lab without an
            id run at once on 17024 and 6653, and both labs ping. The log
@@ -316,7 +331,6 @@ class testLabs( unittest.TestCase ):
         self.addCleanup( other.stop )
         c0 = other.addController( 'c0', controller=Controller, port=6699 )
         self.assertEqual( c0.port, 6699 )
-
 
     def natLab( self, lab, ipBase ):
         "A started lab with h1 and the NAT nat0 on the bridge s1"
@@ -376,6 +390,66 @@ class testLabs( unittest.TestCase ):
             p.communicate( '' )
         self.assertEqual( sorted( r.split( ':' )[ 0 ] for r in results ),
                           [ 'refused', 'started' ], results )
+
+
+    def fullLab( self, lab ):
+        """A started lab with the controller c0, the switches s1 and s2 of
+           Open vSwitch with a link, the Linux bridge s3, h1 on s1 and the
+           Docker host d1 on s2"""
+        net = Containernet( controller=Controller, lab=lab )
+        self.addCleanup( net.stop )
+        net.addController( 'c0' )
+        s1, s2 = [ net.addSwitch( s, cls=OVSSwitch ) for s in ( 's1', 's2' ) ]
+        net.addLink( s1, s2 )
+        net.addLink( net.addHost( 'h1' ), s1 )
+        net.addLink( net.addSwitch( 's3', cls=LinuxBridge ),
+                     net.addDocker( 'd1', dimage=IMAGE,
+                                    network_mode='none' ) )
+        net.addLink( net[ 's3' ], s2 )
+        net.start()
+        return net
+
+    def leftOf( self, lab ):
+        """Return the parts of a lab that are left: shells, bridges,
+           devices, container, log file"""
+        pre = lab + '.' if lab else ''
+        shells = pgrep( r'^bash --norc --noediting -is mininet:%s(h1|s1)$'
+                        % re.escape( pre ) )
+        bridges = [ b for b in ( 's1', 's2' ) if not subprocess.call(
+            [ 'ovs-vsctl', 'br-exists', pre + b ] ) ]
+        devs = [ d for d in ( 's3', 's1-eth1', 's3-eth2' )
+                 if exists( pre + d ) ]
+        names = [ c for c in containers() if c == 'mn.%sd1' % pre ]
+        logs = os.path.exists( '/var/log/mininet/%sc0.log' % pre )
+        return ( len( shells ), bridges, devs, names, logs )
+
+    def testCleanup( self ):
+        """With the labs ab, cd and one without an id, cleanup( 'ab' )
+           removes only ab, cleanup() removes the lab without an id and
+           keeps cd, and cleanup( None ) removes cd"""
+        for lab in 'ab', 'cd', '':
+            self.fullLab( lab )
+        full = ( 2, [ 's1', 's2' ], [ 's3', 's1-eth1', 's3-eth2' ],
+                 [ 'mn.%sd1' ], True )
+        none = ( 0, [], [], [], False )
+
+        def expect( *labs ):
+            "The lab in labs is full, each other one is gone"
+            for lab in 'ab', 'cd', '':
+                want = list( full if lab in labs else none )
+                if want[ 3 ]:
+                    want[ 3 ] = [ want[ 3 ][ 0 ] % ( lab + '.' if lab
+                                                     else '' ) ]
+                self.assertEqual( self.leftOf( lab ), tuple( want ),
+                                  'the lab %r' % lab )
+
+        expect( 'ab', 'cd', '' )
+        self.assertEqual( cleanup( 'ab' ), [ 'cd' ] )
+        expect( 'cd', '' )
+        self.assertEqual( cleanup(), [ 'cd' ] )
+        expect( 'cd' )
+        cleanup( None )
+        expect()
 
 
 if __name__ == '__main__':

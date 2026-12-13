@@ -86,15 +86,17 @@ The file adds these rules to `unmanaged-devices`:
 - `interface-name:cnxv*`: the veth pairs `cnxv<n>a` and `cnxv<n>b` of `addExternal()`.
 - `driver:openvswitch`: all Open vSwitch bridges and internal ports, regardless of name (including `ovs-system`, `s1`, `s100`, `sw-lab0`, etc.).
 - `interface-name:ovs-system`, `interface-name:s?` and `interface-name:s??`: fallback patterns for `ovs-system` and `LinuxBridge` switches `s1` to `s99`.
+- `interface-name:??.*`: each device of a lab with an id, for example the switch `ab.s1` of the lab `ab`.
 
 The file does not cover a device that you give to `addExternal()`, for example a lab NIC.
 The playbook cannot know its name, so step 3 stays necessary for each lab NIC.
 
 The patterns have these limits:
 
-- A `LinuxBridge` switch with a name outside `s1` to `s99` does not match. Add its name to the file of your own, as for a lab NIC.
+- In a lab without an id, a `LinuxBridge` switch with a name outside `s1` to `s99` does not match. Add its name to the file of your own, as for a lab NIC.
 - `driver:openvswitch` makes all Open vSwitch bridges unmanaged by NetworkManager, including bridges outside of a lab.
 - Each device with `-eth` in its name is unmanaged, also a device outside of a lab.
+- Each device with a dot as the third character of its name is unmanaged, also a device outside of a lab, for example the VLAN device `br.100`.
 - The playbook replaces its file at each run. Put your own names into another file with `unmanaged-devices+=`, as in the table above.
 - If you install NetworkManager after the playbook, run the playbook again.
 
@@ -206,14 +208,16 @@ sudo iptables -I DOCKER-USER -i virbr5 -o virbr5 -j ACCEPT
 
 ## What mn -c removes
 
-`mn -c` removes these objects:
+`mn -c` removes the lab without an id, `mn -c --lab <id>` the lab with that id, and `mn -c --all` each lab. [Clean up a stopped lab](../README-beta.md#clean-up-a-stopped-lab) has the details. For the lab without an id, the cleanup removes these objects:
 
 - The Open vSwitch bridges with the mark of Containernet.
 - The interfaces with names of the form `<text>-eth<number>`.
 - The veth pairs `cnxv<n>a` and `cnxv<n>b`.
 - The containers with the label `com.containernet`, with their anonymous volumes.
 
-`mn -c` keeps tap devices, other Open vSwitch bridges, libvirt networks and the devices `vmnet<n>` and `vboxnet<n>`.
+For a lab with an id, it removes the Open vSwitch bridges and containers with the mark of that lab, and each interface in the device group of the lab, also the veth pairs `<id>.cnxv<n>a` and `<id>.cnxv<n>b`.
+
+`mn -c` keeps tap devices, other Open vSwitch bridges, libvirt networks and the devices `vmnet<n>` and `vboxnet<n>`. The device that `addExternal()` attaches never gets the device group of a lab, so it stays too.
 
 ## Limits
 

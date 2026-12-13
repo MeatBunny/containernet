@@ -48,6 +48,8 @@ class LinuxBridge( Switch ):
         self.cmd( 'ip link del', br )
         group = 'group %d' % labGroup( self.lab ) if self.lab else ''
         self.cmd( 'ip link add', br, group, 'type bridge' )
+        # The mark for the cleanup of the lab without an id
+        self.cmd( 'ip link set', br, 'alias containernet' )
         if self.stp:
             self.cmd( 'ip link set', br, 'type bridge priority', self.prio,
                       'stp_state 1' )

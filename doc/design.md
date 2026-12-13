@@ -50,6 +50,21 @@ Best effort means this: Containernet repairs each Podman difference that it can,
 A difference that stays gets a test skip that names the Podman cause, and [podman.md](podman.md) lists it.
 A fault in the code of Containernet gets a repair, not a skip.
 
+## Several labs on one machine
+
+**Decision.** A lab can have an id of two characters: `mn --lab ab` or `Containernet( lab='ab' )`.
+The id goes into each name of the lab that the machine sees: its containers, node shells, cgroups and bridges, its interfaces in the root network namespace, and the log file and the default port of its controller.
+Names inside a node stay, so a script and an image see the same names in each lab.
+Each object also carries the id as a mark: a label on a container, a key on an Open vSwitch bridge, a device group on an interface.
+`mn -c --lab ab` removes the objects with the mark of that lab and no others. A lab without an id works as before.
+
+**Why.** The labs of a machine share one namespace for device names, one container engine, one Open vSwitch, one cgroup tree and one set of TCP ports.
+Two labs with the usual names, such as `s1` and `h1`, could not run together, and the cleanup of one removed the other.
+A network namespace for each lab would keep the device names apart, but the kernel datapath of Open vSwitch takes only ports in its own namespace, and containers, cgroups and ports would still collide.
+A name does not say who owns an object, so the cleanup goes by the marks.
+The id is short because Linux limits a device name to 15 characters.
+[Several labs on one machine](../README-beta.md#several-labs-on-one-machine) describes the use.
+
 ## One install path
 
 **Decision.** The playbook `ansible/install.yml` installs the packages, the container engine, Open vSwitch, `mnexec` and the example image.
