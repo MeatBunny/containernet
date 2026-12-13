@@ -104,6 +104,25 @@ class testNet( unittest.TestCase ):
         self.assertIn( ' 0% packet loss', ping )
         self.assertIn( '[0:0] -A PREROUTING -s 10.0.0.0/8', counts )
 
+    def testNatKeepsForwarding( self ):
+        """The stop of a NAT keeps the forwarding while the NAT of another
+           lab needs it"""
+        before = quietRun( 'sysctl -n net.ipv4.ip_forward' ).strip()
+        self.addCleanup( quietRun, 'sysctl net.ipv4.ip_forward=' + before )
+        quietRun( 'sysctl net.ipv4.ip_forward=0' )
+        nets = []
+        for n in ( 1, 2 ):
+            net = Mininet( switch=OVSBridge, controller=None,
+                           ipBase='198.18.%d.0/24' % ( 6 + n ) )
+            net.addSwitch( 's%d' % n )
+            net.addNAT( 'nat%d' % n )
+            net.start()
+            nets.append( net )
+        nets[ 0 ].stop()
+        forward = quietRun( 'sysctl -n net.ipv4.ip_forward' ).strip()
+        nets[ 1 ].stop()
+        self.assertEqual( forward, '1' )
+
     def testLinkNotFast( self ):
         "addLink() with fast=False makes a link that works"
         net = Mininet( controller=None )

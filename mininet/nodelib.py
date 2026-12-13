@@ -175,6 +175,7 @@ class NAT( Node ):
             self.cmd( 'firewall-cmd -q --zone=trusted --remove-interface=%s'
                       ' 2>/dev/null' % self.localIntf )
         self.trusted = False
-        # Put the forwarding state back to what it was
-        self.cmd( 'sysctl net.ipv4.ip_forward=%s' % self.forwardState )
+        # Put the forwarding state back, unless another NAT still needs it
+        self.cmd( 'iptables -t nat -S POSTROUTING | grep -q mininet-nat: ||'
+                  ' sysctl net.ipv4.ip_forward=%s' % self.forwardState )
         super( NAT, self ).terminate()
