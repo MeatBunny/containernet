@@ -7,6 +7,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import unittest
 
 from mininet.clean import cleanup
@@ -19,6 +20,33 @@ IMAGE = 'containernet_example:debian13'
 # util/m of this tree
 M = os.path.join( os.path.dirname( os.path.abspath( __file__ ) ),
                   '..', '..', 'util', 'm' )
+
+# A lab <argv[1]> with a NAT whose range check takes 5 s. It prints started
+# or refused, then waits for the end of its input.
+SLOWNAT = r'''
+import sys, time
+from mininet.log import setLogLevel
+from mininet.net import Containernet
+from mininet.node import OVSBridge
+from mininet.nodelib import NAT
+setLogLevel( 'error' )
+check = NAT.checkRange
+def slow( self ):
+    check( self )
+    time.sleep( 5 )
+NAT.checkRange = slow
+net = Containernet( controller=None, lab=sys.argv[ 1 ],
+                    ipBase='198.18.50.0/24' )
+net.addLink( net.addHost( 'h1' ), net.addSwitch( 's1', cls=OVSBridge ) )
+net.addNAT()
+try:
+    net.start()
+    print( 'started', flush=True )
+except Exception as e:
+    print( 'refused: %s' % e, flush=True )
+sys.stdin.read()
+net.stop()
+'''
 
 
 def timeout( _signum, _frame ):
@@ -312,6 +340,22 @@ class testLabs( unittest.TestCase ):
             with self.assertRaisesRegex( Exception,
                                          r'device %s ' % re.escape( br ) ):
                 self.natLab( lab, ipBase )
+
+    def testNatsAtOnce( self ):
+        """Of two NATs with one range that start at the same moment, one
+           refuses the range. The range check takes 5 s"""
+        procs = [ subprocess.Popen( [ sys.executable, '-c', SLOWNAT, lab ],
+                                    stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE,
+                                    universal_newlines=True )
+                  for lab in ( 'ab', 'cd' ) ]
+        results = [ next( ( line.strip() for line in p.stdout if
+                            line.startswith( ( 'started', 'refused' ) ) ),
+                          'no result' ) for p in procs ]
+        for p in procs:
+            p.communicate( '' )
+        self.assertEqual( sorted( r.split( ':' )[ 0 ] for r in results ),
+                          [ 'refused', 'started' ], results )
 
     def testCleanupNatRules( self ):
         """The cleanup of a lab removes the NAT rules that the lab left,

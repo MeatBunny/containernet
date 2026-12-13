@@ -6,7 +6,10 @@ This contains additional Node types which you may find to be useful.
 
 import json
 import re
+import socket
+from contextlib import contextmanager
 from ipaddress import ip_network
+from time import sleep
 
 from mininet.node import Node, Switch
 from mininet.log import warn
@@ -104,6 +107,20 @@ class LinuxRouter( Node ):
 FORWARD = '/run/mininet-nat-forward'
 
 
+@contextmanager
+def natLock():
+    """Hold the lock of the NATs of the machine, a socket with an abstract
+       name that the kernel frees when the process ends. Wait for it."""
+    with socket.socket( socket.AF_UNIX, socket.SOCK_DGRAM ) as lock:
+        while True:
+            try:
+                lock.bind( '\0containernet-nat' )
+                break
+            except OSError:
+                sleep( .1 )
+        yield
+
+
 class NAT( Node ):
     "NAT: Provides connectivity to external network"
 
@@ -182,22 +199,25 @@ class NAT( Node ):
 
         if not self.localIntf:
             self.localIntf = self.defaultIntf()
-        if not self.inNamespace:
-            self.checkRange()
-            # The first NAT of the machine keeps the forwarding state of
-            # before for the last one to stop
-            self.forwardState = self.cmd(
-                'iptables -t nat -S POSTROUTING | grep -q mininet-nat: || '
-                'sysctl -n net.ipv4.ip_forward > {0}; cat {0} 2>/dev/null || '
-                'sysctl -n net.ipv4.ip_forward'.format( FORWARD ) ).strip()
+        # Else two NATs that start at once both pass the range check
+        with natLock():
+            if not self.inNamespace:
+                self.checkRange()
+                # The first NAT of the machine keeps the forwarding state
+                # of before for the last one to stop
+                self.forwardState = self.cmd(
+                    'iptables -t nat -S POSTROUTING | grep -q mininet-nat: '
+                    '|| sysctl -n net.ipv4.ip_forward > {0}; cat {0} '
+                    '2>/dev/null || sysctl -n net.ipv4.ip_forward'
+                    .format( FORWARD ) ).strip()
 
-        super( NAT, self).config( **params )
+            super( NAT, self).config( **params )
 
-        # Install NAT rules. config() runs again when build() configures
-        # the hosts after configDefault(), so add only the missing rules.
-        for table, add, rule in self.rules():
-            self.cmd( 'iptables -t', table, '-C', rule,
-                      '|| iptables -t', table, add, rule )
+            # Install NAT rules. config() runs again when build() configures
+            # the hosts after configDefault(), so add only the missing rules.
+            for table, add, rule in self.rules():
+                self.cmd( 'iptables -t', table, '-C', rule,
+                          '|| iptables -t', table, add, rule )
 
         # firewalld filters in a table of its own: it forwards a packet
         # from an interface outside of its zones only to the interfaces of
@@ -218,14 +238,15 @@ class NAT( Node ):
 
     def terminate( self ):
         "Stop NAT/forwarding between Mininet and external network"
-        # Remove NAT rules
-        for table, _add, rule in self.rules():
-            self.cmd( 'iptables -t', table, '-D', rule )
         if self.trusted and self.firewalldRuns():
             self.cmd( 'firewall-cmd -q --zone=trusted --remove-interface=%s'
                       ' 2>/dev/null' % self.localIntf )
         self.trusted = False
-        # Put the forwarding state back, unless another NAT still needs it
-        self.cmd( 'iptables -t nat -S POSTROUTING | grep -q mininet-nat: ||'
-                  ' sysctl net.ipv4.ip_forward=%s' % self.forwardState )
+        with natLock():
+            # Remove NAT rules
+            for table, _add, rule in self.rules():
+                self.cmd( 'iptables -t', table, '-D', rule )
+            # Put the forwarding state back, unless another NAT needs it
+            self.cmd( 'iptables -t nat -S POSTROUTING | grep -q mininet-nat:'
+                      ' || sysctl net.ipv4.ip_forward=%s' % self.forwardState )
         super( NAT, self ).terminate()
