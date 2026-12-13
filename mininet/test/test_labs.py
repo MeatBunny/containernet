@@ -98,6 +98,23 @@ class testLabs( unittest.TestCase ):
         net.stop()
         Containernet( controller=None, lab='ab' ).stop()
 
+    def testFailedMn( self ):
+        """A mn that fails before it builds its lab leaves the running
+           labs alone: an unknown topo with the id of the running lab ab,
+           and an error in the options before the id is known"""
+        nets = [ self.lab( lab ) for lab in ( 'ab', '' ) ]
+        for args in ( [ '--lab', 'ab', '--topo', 'nosuchtopo' ],
+                      [ '--custom', '/nonexistent.py' ] ):
+            p = subprocess.run( [ 'mn' ] + args, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=60,
+                                universal_newlines=True )
+            self.assertEqual( p.returncode, 1, p.stdout )
+            for dev in 'ab.s1-eth1', 's1-eth1':
+                self.assertTrue( exists( dev ), '%s after mn %s:\n%s' % (
+                    dev, ' '.join( args ), p.stdout ) )
+        for net in nets:
+            self.assertEqual( net.pingAll(), 0 )
+
     def testIds( self ):
         """Two characters of a-z and 0-9 are an id, except io. Each other
            value raises"""

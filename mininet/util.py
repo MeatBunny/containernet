@@ -199,9 +199,17 @@ class LabInUse( Exception ):
     "Another process runs a lab with this id"
 
 
-def lockLab( lab ):
+_heldLabs = {}  # lab -> the lock that the next lockLab( lab ) takes over
+
+
+def lockLab( lab, hold=False ):
     """Return the lock of a lab: a socket with an abstract name, which
-       the kernel frees when the process ends"""
+       the kernel frees when the process ends
+       hold: the next call for lab in this process takes the lock over, as
+       mn locks its lab before Mininet builds it"""
+    lock = _heldLabs.pop( lab, None )
+    if lock:
+        return lock
     lock = socket.socket( socket.AF_UNIX, socket.SOCK_DGRAM )
     try:
         lock.bind( '\0containernet-lab-' + checkLab( lab ) )
@@ -209,6 +217,8 @@ def lockLab( lab ):
         lock.close()
         raise LabInUse( 'a lab %s runs already' % (
             'with the id ' + lab if lab else 'without an id' ) ) from None
+    if hold:
+        _heldLabs[ lab ] = lock
     return lock
 
 
