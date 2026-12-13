@@ -98,7 +98,7 @@ from mininet.util import ( quietRun, errRun, errFail, fixLimits, numCores,
 from mininet.term import cleanUpScreens, makeTerms
 
 # The only version: mn --version, mnexec -v and the version of the package
-VERSION = "4.0.0b1"
+VERSION = "4.0.0b2"
 CONTAINERNET_VERSION = VERSION
 
 class Mininet:
