@@ -26,7 +26,7 @@ Link: basic link class for creating veth pairs
 
 import re
 
-from mininet.log import info, error, debug
+from mininet.log import info, error, debug, warn
 from mininet.util import canonicalIntfName, makeIntfPair, removedAttr
 
 # Make pylint happy:
@@ -459,6 +459,7 @@ class Link:
            intfName2: node2  interface name (optional)
            params1: parameters for interface 1 (optional)
            params2: parameters for interface 2 (optional)
+           fast: deprecated, False creates both ends in the root namespace
            **params: additional parameters for both interfaces"""
 
         # This is a bit awkward; it seems that having everything in
@@ -490,6 +491,9 @@ class Link:
             self.makeIntfPair( intfName1, intfName2, addr1, addr2,
                                node1, node2, deleteIntfs=False )
         else:
+            warn( 'Link( fast=False ) is deprecated in Containernet 4.0. '
+                  'It creates both ends in the root namespace and fails at '
+                  'a device of the same name. Leave it out.\n' )
             self.makeIntfPair( intfName1, intfName2, addr1, addr2 )
 
         if not cls1:
@@ -520,7 +524,7 @@ class Link:
 
     @classmethod
     def makeIntfPair( cls, intfname1, intfname2, addr1=None, addr2=None,
-                      node1=None, node2=None, deleteIntfs=True ):
+                      node1=None, node2=None, deleteIntfs=False ):
         """Create pair of interfaces
            intfname1: name for interface 1
            intfname2: name for interface 2
@@ -528,6 +532,7 @@ class Link:
            addr2: MAC address for interface 2 (optional)
            node1: home node for interface 1 (optional)
            node2: home node for interface 2 (optional)
+           deleteIntfs: first delete the devices with these names (False)
            (override this method [and possibly delete()]
            to change link type)"""
         # Leave this as a class method for now
