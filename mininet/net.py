@@ -604,16 +604,15 @@ class Mininet:
             error( "Error starting terms: Cannot connect to display\n" )
             return
         info( "*** Running terms on %s\n" % os.environ[ 'DISPLAY' ] )
-        cleanUpScreens()
         self.terms += makeTerms( self.controllers, 'controller' )
         self.terms += makeTerms( self.switches, 'switch' )
         self.terms += makeTerms( self.hosts, 'host' )
 
     def stopXterms( self ):
-        "Kill each xterm."
+        "Kill each xterm, then the X11 tunnels and cookie files of the lab"
         for term in self.terms:
             os.kill( term.pid, signal.SIGKILL )
-        cleanUpScreens()
+        cleanUpScreens( self.lab )
 
     def staticArp( self ):
         "Add all-pairs ARP entries to remove the need to handle broadcast."

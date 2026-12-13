@@ -43,7 +43,10 @@ def tunnelX11( node, display=None):
         # Create a tunnel for the TCP connection
         port = 6000 + int( float( screen ) )
         connection = r'TCP\:%s\:%s' % ( host, port )
-        cmd = [ "socat", "TCP-LISTEN:%d,fork,reuseaddr" % port,
+        # The mark of a lab with an id, for cleanUpScreens()
+        lab = getattr( node, 'lab', '' )
+        cmd = [ "socat" ] + ( [ '-lp%s.mnx11' % lab ] if lab else [] ) + [
+                "TCP-LISTEN:%d,fork,reuseaddr" % port,
                 "EXEC:'mnexec -a 1 socat STDIO %s'" % connection ]
     # The tunnel connects from the PID 1 of the machine. A node with
     # privatePids has its own PID 1, so the tunnel runs only in the
@@ -96,7 +99,9 @@ def x11Env( node, display=None ):
                        for line in out.splitlines() )
     if not cookies:
         return None
-    fd, path = mkstemp( prefix='mn-xauth-', dir='/tmp' )
+    lab = getattr( node, 'lab', '' )
+    fd, path = mkstemp( prefix=( lab + '.' if lab else '' ) + 'mn-xauth-',
+                        dir='/tmp' )
     close( fd )
     Popen( [ 'xauth', '-f', path, 'nmerge', '-' ], stdin=PIPE,
            stdout=DEVNULL, stderr=DEVNULL,
@@ -167,11 +172,23 @@ def runX11( node, cmd ):
     popen = node.popen( cmd, env=x11Env( node ) )
     return [ tunnel, popen ]
 
-def cleanUpScreens():
-    "Remove moldy socat X11 tunnels and the cookie files of x11Env()."
-    errRun( "pkill -9 -f mnexec.*socat" )
-    for path in glob( '/tmp/mn-xauth-*' ):
-        remove( path )
+def cleanUpScreens( lab=None ):
+    """Remove moldy socat X11 tunnels and the cookie files of x11Env().
+       lab: the id of one lab, empty for the lab without an id, None for
+       all labs"""
+    if lab is None:
+        mark = r'(-lp[a-z0-9]{2}\.mnx11 )?'
+        pres = [ '', '[a-z0-9][a-z0-9].' ]
+    else:
+        mark = r'-lp%s\.mnx11 ' % lab if lab else ''
+        pres = [ lab + '.' if lab else '' ]
+    # Anchored on the program: a shell with the text in its command line
+    # does not match
+    errRun( [ 'pkill', '-9', '-f', "^socat %sTCP-LISTEN:[0-9]+,fork,"
+              "reuseaddr EXEC:'mnexec -a 1 socat " % mark ] )
+    for pre in pres:
+        for path in glob( '/tmp/%smn-xauth-*' % pre ):
+            remove( path )
 
 def makeTerms( nodes, title='Node', term='xterm' ):
     """Create terminals.
