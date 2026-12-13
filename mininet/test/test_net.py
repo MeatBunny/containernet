@@ -14,7 +14,7 @@ from mininet.link import Link
 from mininet.net import Mininet
 from mininet.node import OVSBridge
 from mininet.topo import SingleSwitchTopo
-from mininet.util import quietRun
+from mininet.util import errFail, quietRun
 
 # A TCP reset from argv[1] to port 80 of argv[2], for a connection that
 # nobody knows. conntrack marks it INVALID.
@@ -104,6 +104,31 @@ class testNet( unittest.TestCase ):
         self.assertEqual( code, 0, err )
         self.assertIn( ' 0% packet loss', ping )
         self.assertIn( '[0:0] -A PREROUTING -s 10.0.0.0/8', counts )
+
+    def testNatRangeOfMachine( self ):
+        """A NAT starts without a warning when the range of the lab holds a
+           network or the default gateway of the machine"""
+        self.addCleanup( quietRun, 'ip link del cnrange' )
+        for address, gateway in ( ( '10.213.7.1/24', None ),
+                                  ( '192.0.2.1/24', '10.213.7.9' ) ):
+            with self.subTest( address=address, gateway=gateway ):
+                quietRun( 'ip link del cnrange' )
+                errFail( 'ip link add cnrange type dummy' )
+                errFail( 'ip address add %s dev cnrange' % address )
+                errFail( 'ip link set cnrange up' )
+                if gateway:
+                    errFail( 'ip route add default via %s dev cnrange onlink '
+                             'metric 9999' % gateway )
+                net = Mininet( topo=SingleSwitchTopo( 1 ), switch=OVSBridge,
+                               controller=None, ipBase='10.213.0.0/16' )
+                try:
+                    with self.assertNoLogs( 'mininet', 'WARNING' ):
+                        # As mn --nat: configDefault() and start() both
+                        # configure the NAT
+                        net.addNAT().configDefault()
+                        net.start()
+                finally:
+                    net.stop()
 
     def testLinkNotFast( self ):
         "addLink() with fast=False makes a link that works"

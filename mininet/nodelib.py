@@ -4,10 +4,17 @@ Node Library for Mininet
 This contains additional Node types which you may find to be useful.
 """
 
+import json
+import re
+import socket
+from contextlib import contextmanager
+from ipaddress import ip_network
+from time import sleep
+
 from mininet.node import Node, Switch
 from mininet.log import warn
 from mininet.moduledeps import pathCheck
-from mininet.util import quietRun, labGroup
+from mininet.util import quietRun, labGroup, netParse
 
 
 class LinuxBridge( Switch ):
@@ -96,6 +103,20 @@ class LinuxRouter( Node ):
         super( LinuxRouter, self ).terminate()
 
 
+@contextmanager
+def natLock():
+    """Hold the lock of the NATs of the machine, a socket with an abstract
+       name that the kernel frees when the process ends. Wait for it."""
+    with socket.socket( socket.AF_UNIX, socket.SOCK_DGRAM ) as lock:
+        while True:
+            try:
+                lock.bind( '\0containernet-nat' )
+                break
+            except OSError:
+                sleep( .1 )
+        yield
+
+
 class NAT( Node ):
     "NAT: Provides connectivity to external network"
 
@@ -118,7 +139,7 @@ class NAT( Node ):
            reset of an unknown connection: the second rule drops it, else
            it would leave with its address from the subnet."""
         intf, subnet = self.localIntf, self.subnet
-        tag = '-m comment --comment mininet-nat:%s' % self.name
+        tag = '-m comment --comment mininet-nat:%s' % self.labName
         return [ ( 'filter', '-I', 'FORWARD -i %s -d %s %s -j DROP' %
                    ( intf, subnet, tag ) ),
                  ( 'filter', '-I', 'FORWARD -i %s -s %s -m conntrack '
@@ -137,20 +158,56 @@ class NAT( Node ):
         return self.cmd( 'systemctl is-active firewalld 2>/dev/null'
                          ).strip() == 'active'
 
+    def checkRange( self ):
+        """Refuse the subnet when a device of another lab has a route for
+           a range that overlaps it: the machine would have two routes"""
+        subnet = ip_network( netParse( self.subnet ), strict=False )
+        groups = { link[ 'ifname' ]: str( link.get( 'group', '' ) )
+                   for link in json.loads( quietRun( 'ip -j link show' ) ) }
+        bridges = quietRun( 'ovs-vsctl --timeout=1 list-br' ).split()
+        for route in json.loads( quietRun( 'ip -4 -j route show' ) ):
+            dev, dst = route.get( 'dev', '' ), route.get( 'dst', 'default' )
+            if dst == 'default' or not ip_network( dst, strict=False ).overlaps( subnet ):
+                continue
+            group = groups.get( dev, '' )
+            group = int( group ) if group.isdigit() else 0
+            if dev in bridges:
+                # A bridge of Open vSwitch with the mark of a lab
+                ids = quietRun( 'ovs-vsctl --timeout=1 br-get-external-id '
+                                + dev )
+                lab = re.search( r'^containernet-lab=(\S+)$', ids, re.M )
+                other = ( re.search( '^containernet=', ids, re.M ) and
+                          ( lab.group( 1 ) if lab else '' ) != self.lab )
+            elif group >> 16 == 0x636e:
+                # A device in the group of a lab with an id
+                other = group != labGroup( self.lab )
+            else:
+                # In a lab with an id, a device of a lab without one
+                other = self.lab and re.search( r'.-eth\d+$', dev )
+            if other:
+                raise Exception(
+                    '%s: the device %s of another lab has a route for %s, '
+                    'which overlaps the range %s of this lab. Give this lab '
+                    'another ipBase' % ( self.name, dev, dst, self.subnet ) )
+
     # pylint: disable=arguments-differ
     def config( self, **params ):
         """Configure the NAT and iptables"""
 
         if not self.localIntf:
             self.localIntf = self.defaultIntf()
+        # Else two NATs that start at once both pass the range check
+        with natLock():
+            if not self.inNamespace:
+                self.checkRange()
 
-        super( NAT, self).config( **params )
+            super( NAT, self).config( **params )
 
-        # Install NAT rules. config() runs again when build() configures
-        # the hosts after configDefault(), so add only the missing rules.
-        for table, add, rule in self.rules():
-            self.cmd( 'iptables -t', table, '-C', rule,
-                      '|| iptables -t', table, add, rule )
+            # Install NAT rules. config() runs again when build() configures
+            # the hosts after configDefault(), so add only the missing rules.
+            for table, add, rule in self.rules():
+                self.cmd( 'iptables -t', table, '-C', rule,
+                          '|| iptables -t', table, add, rule )
 
         # firewalld filters in a table of its own: it forwards a packet
         # from an interface outside of its zones only to the interfaces of
@@ -171,13 +228,14 @@ class NAT( Node ):
 
     def terminate( self ):
         "Stop NAT/forwarding between Mininet and external network"
-        # Remove NAT rules
-        for table, _add, rule in self.rules():
-            self.cmd( 'iptables -t', table, '-D', rule )
         if self.trusted and self.firewalldRuns():
             self.cmd( 'firewall-cmd -q --zone=trusted --remove-interface=%s'
                       ' 2>/dev/null' % self.localIntf )
         self.trusted = False
-        # Put the forwarding state back to what it was
-        self.cmd( 'sysctl net.ipv4.ip_forward=%s' % self.forwardState )
+        with natLock():
+            # Remove NAT rules
+            for table, _add, rule in self.rules():
+                self.cmd( 'iptables -t', table, '-D', rule )
+            # Put the forwarding state back to what it was
+            self.cmd( 'sysctl net.ipv4.ip_forward=%s' % self.forwardState )
         super( NAT, self ).terminate()

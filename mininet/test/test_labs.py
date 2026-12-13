@@ -7,6 +7,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import unittest
 
 from mininet.clean import cleanup
@@ -20,6 +21,33 @@ IMAGE = 'containernet_example:debian13'
 # util/m of this tree
 M = os.path.join( os.path.dirname( os.path.abspath( __file__ ) ),
                   '..', '..', 'util', 'm' )
+
+# A lab <argv[1]> with a NAT whose range check takes 5 s. It prints started
+# or refused, then waits for the end of its input.
+SLOWNAT = r'''
+import sys, time
+from mininet.log import setLogLevel
+from mininet.net import Containernet
+from mininet.node import OVSBridge
+from mininet.nodelib import NAT
+setLogLevel( 'error' )
+check = NAT.checkRange
+def slow( self ):
+    check( self )
+    time.sleep( 5 )
+NAT.checkRange = slow
+net = Containernet( controller=None, lab=sys.argv[ 1 ],
+                    ipBase='198.18.50.0/24' )
+net.addLink( net.addHost( 'h1' ), net.addSwitch( 's1', cls=OVSBridge ) )
+net.addNAT()
+try:
+    net.start()
+    print( 'started', flush=True )
+except Exception as e:
+    print( 'refused: %s' % e, flush=True )
+sys.stdin.read()
+net.stop()
+'''
 
 
 def timeout( _signum, _frame ):
@@ -288,6 +316,66 @@ class testLabs( unittest.TestCase ):
         self.addCleanup( other.stop )
         c0 = other.addController( 'c0', controller=Controller, port=6699 )
         self.assertEqual( c0.port, 6699 )
+
+
+    def natLab( self, lab, ipBase ):
+        "A started lab with h1 and the NAT nat0 on the bridge s1"
+        net = Containernet( controller=None, lab=lab, ipBase=ipBase )
+        self.addCleanup( net.stop )
+        net.addLink( net.addHost( 'h1' ),
+                     net.addSwitch( 's1', cls=OVSBridge ) )
+        net.addNAT()
+        net.start()
+        return net
+
+    def testNats( self ):
+        """The NATs of two labs with two ranges both reach the outside. A
+           NAT with a range that another lab routes already refuses to
+           start, and the first lab still reaches the outside"""
+        gw = re.search( r'via (\S+)',
+                        quietRun( 'ip -4 route show default' ) ).group( 1 )
+        nets = [ self.natLab( 'ab', '198.18.12.0/24' ),
+                 self.natLab( 'cd', '198.18.13.0/24' ) ]
+        rules = quietRun( 'iptables -t nat -S POSTROUTING' )
+        for net in nets:
+            self.assertRegex( rules, r'mininet-nat:%s\.nat0\b' % net.lab )
+            self.assertIn( ' 0% packet loss',
+                           net[ 'h1' ].cmd( 'ping -c1 -W2', gw ) )
+        with self.assertRaisesRegex( Exception,
+                                     r'ab\.nat0-eth0.*198\.18\.12\.0/24' ):
+            self.natLab( 'ef', '198.18.12.0/24' )
+        self.assertIn( ' 0% packet loss',
+                       nets[ 0 ][ 'h1' ].cmd( 'ping -c1 -W2', gw ) )
+
+    def testNatRangeBridges( self ):
+        """A NAT refuses the range of an address on a bridge of Open
+           vSwitch of another lab: ab.s1 of the lab ab and s1 of the lab
+           without an id"""
+        for lab, ip in ( 'ab', '198.18.30.1/24' ), ( '', '198.18.31.1/24' ):
+            br = self.lab( lab )[ 's1' ].deployed_name
+            quietRun( 'ip address add %s dev %s' % ( ip, br ) )
+            quietRun( 'ip link set %s up' % br )
+        for lab, ipBase, br in ( ( 'cd', '198.18.30.0/24', 'ab.s1' ),
+                                 ( 'ef', '198.18.31.0/24', 's1' ) ):
+            with self.assertRaisesRegex( Exception,
+                                         r'device %s ' % re.escape( br ) ):
+                self.natLab( lab, ipBase )
+
+    def testNatsAtOnce( self ):
+        """Of two NATs with one range that start at the same moment, one
+           refuses the range. The range check takes 5 s"""
+        procs = [ subprocess.Popen( [ sys.executable, '-c', SLOWNAT, lab ],
+                                    stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE,
+                                    universal_newlines=True )
+                  for lab in ( 'ab', 'cd' ) ]
+        results = [ next( ( line.strip() for line in p.stdout if
+                            line.startswith( ( 'started', 'refused' ) ) ),
+                          'no result' ) for p in procs ]
+        for p in procs:
+            p.communicate( '' )
+        self.assertEqual( sorted( r.split( ':' )[ 0 ] for r in results ),
+                          [ 'refused', 'started' ], results )
 
 
 if __name__ == '__main__':
