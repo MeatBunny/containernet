@@ -313,6 +313,35 @@ class testLabs( unittest.TestCase ):
                                          r'device %s ' % re.escape( br ) ):
                 self.natLab( lab, ipBase )
 
+    def testCleanupNatRules( self ):
+        """The cleanup of a lab removes the NAT rules that the lab left,
+           and no rule of another lab. After it, the stop of a NAT puts
+           the forwarding back"""
+        before = quietRun( 'sysctl -n net.ipv4.ip_forward' ).strip()
+        self.addCleanup( quietRun, 'sysctl net.ipv4.ip_forward=' + before )
+        rule = ( 'iptables -t %s -A %s -s 198.18.40.0/24 -m comment '
+                 '--comment mininet-nat:%s -j %s' )
+        for name in 'ab.nat0', 'cd.nat0', 'nat0':
+            quietRun( rule % ( 'nat', 'POSTROUTING', name, 'MASQUERADE' ) )
+            quietRun( rule % ( 'filter', 'FORWARD', name, 'ACCEPT' ) )
+
+        def left():
+            "The NAT nodes with rules, by table"
+            out = [ quietRun( 'iptables -t %s -S' % t )
+                    for t in ( 'nat', 'filter' ) ]
+            return [ sorted( set( re.findall( r'mininet-nat:([^\s"]+)', o ) ) )
+                     for o in out ]
+        cleanup( 'ab' )
+        self.assertEqual( left(), [ [ 'cd.nat0', 'nat0' ] ] * 2 )
+        cleanup()
+        self.assertEqual( left(), [ [ 'cd.nat0' ] ] * 2 )
+        cleanup( None )
+        self.assertEqual( left(), [ [], [] ] )
+        quietRun( 'sysctl net.ipv4.ip_forward=0' )
+        self.natLab( 'ab', '198.18.41.0/24' ).stop()
+        self.assertEqual(
+            quietRun( 'sysctl -n net.ipv4.ip_forward' ).strip(), '0' )
+
     def fullLab( self, lab ):
         """A started lab with the controller c0, the switches s1 and s2 of
            Open vSwitch with a link, the Linux bridge s3, h1 on s1 and the

@@ -100,6 +100,10 @@ class LinuxRouter( Node ):
         super( LinuxRouter, self ).terminate()
 
 
+# The forwarding state of the machine before its first NAT
+FORWARD = '/run/mininet-nat-forward'
+
+
 class NAT( Node ):
     "NAT: Provides connectivity to external network"
 
@@ -180,6 +184,12 @@ class NAT( Node ):
             self.localIntf = self.defaultIntf()
         if not self.inNamespace:
             self.checkRange()
+            # The first NAT of the machine keeps the forwarding state of
+            # before for the last one to stop
+            self.forwardState = self.cmd(
+                'iptables -t nat -S POSTROUTING | grep -q mininet-nat: || '
+                'sysctl -n net.ipv4.ip_forward > {0}; cat {0} 2>/dev/null || '
+                'sysctl -n net.ipv4.ip_forward'.format( FORWARD ) ).strip()
 
         super( NAT, self).config( **params )
 
