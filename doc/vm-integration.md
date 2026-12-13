@@ -206,14 +206,16 @@ sudo iptables -I DOCKER-USER -i virbr5 -o virbr5 -j ACCEPT
 
 ## What mn -c removes
 
-`mn -c` removes these objects:
+`mn -c` removes the lab without an id, `mn -c --lab <id>` the lab with that id, and `mn -c --all` each lab. [Clean up a stopped lab](../README-beta.md#clean-up-a-stopped-lab) has the details. For the lab without an id, the cleanup removes these objects:
 
 - The Open vSwitch bridges with the mark of Containernet.
 - The interfaces with names of the form `<text>-eth<number>`.
 - The veth pairs `cnxv<n>a` and `cnxv<n>b`.
 - The containers with the label `com.containernet`, with their anonymous volumes.
 
-`mn -c` keeps tap devices, other Open vSwitch bridges, libvirt networks and the devices `vmnet<n>` and `vboxnet<n>`.
+For a lab with an id, it removes the Open vSwitch bridges and containers with the mark of that lab, and each interface in the device group of the lab, also the veth pairs `<id>.cnxv<n>a` and `<id>.cnxv<n>b`.
+
+`mn -c` keeps tap devices, other Open vSwitch bridges, libvirt networks and the devices `vmnet<n>` and `vboxnet<n>`. The device that `addExternal()` attaches never gets the device group of a lab, so it stays too.
 
 ## Limits
 

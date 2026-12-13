@@ -13,6 +13,7 @@ This file describes the 4.x beta line of an unofficial fork of Containernet. Ver
 - Podman can replace Docker as the engine, as a best effort. See [Podman as a second engine](#podman-as-a-second-engine).
 - `LinuxRouter` forwards IPv4 and IPv6 between its links. See [LinuxRouter for IPv4 and IPv6](#linuxrouter-for-ipv4-and-ipv6).
 - `mn -c` removes only the Open vSwitch bridges and the containers of Containernet. Other bridges and containers of the machine stay. See [A cleanup that keeps other bridges and containers](#a-cleanup-that-keeps-other-bridges-and-containers).
+- Several labs can run on one machine at the same time, also with the same node names. Each lab gets an id of two characters, `mn --lab ab` or `Containernet( lab='ab' )`, and `mn -c --lab ab` removes one lab. See [Several labs on one machine](#several-labs-on-one-machine).
 - Version 4 runs on current systems only: Python 3, cgroup v2, `iproute2` and the test controller of Open vSwitch, with one install path through the playbook. Parts that did not work on current systems are gone. See [Supported systems](#supported-systems), [Current system tools](#current-system-tools) and [Breaking changes](#breaking-changes).
 - `make testall` runs the whole test suite in a throwaway machine. See [Tests in throwaway machines](#tests-in-throwaway-machines).
 - `examples/internetinabox.py` emulates a small internet with 36 routers, three libvirt networks for VMs with a home PC next to the VMs of each home, and a Compose project. The router of the first home is OpenWrt in a Docker host, with its own DHCP, DNS, firewall and web interface. It shows most of these changes in one lab. Without the option `--libvirt`, it runs on plain Linux bridges and needs no libvirt. With `--sealed`, it is a closed network with no path to the real internet. See [A fake internet in a box](#a-fake-internet-in-a-box).
@@ -21,6 +22,7 @@ This file describes the 4.x beta line of an unofficial fork of Containernet. Ver
 ## Terms in this file
 
 - **Lab**: the virtual network that Containernet starts, with its hosts, switches and links. A Mininet text calls it a "network" or a "topology".
+- **Lab id**: two characters of `a-z` and `0-9`, for example `ab`, that name a lab. With ids, several labs run on one machine at the same time. A lab without an id works as in Mininet. See [Several labs on one machine](#several-labs-on-one-machine).
 - **Node**: one element of a lab, for example a host, a switch, a router or a controller.
 - **Docker host**: a node of the lab that is a Docker container. Each `addDocker()` call adds one.
 - **The machine**: the computer or VM on which Containernet runs. Its operating system is the "host system".
@@ -327,21 +329,88 @@ If a topology script stops before its end, for example after an error, parts of 
 sudo venv/bin/mn -c
 ```
 
-`mn -c` removes these parts:
+`mn -c` cleans up one lab at a time. A lab with an id (see [Several labs on one machine](#several-labs-on-one-machine)) stays, unless you name it:
 
-- The shells of the nodes with their processes, the directory `/var/log/mininet` and the X11 tunnels (the tunnels that let a node open a graphical window, for example an `xterm`).
-- The Open vSwitch bridges that Containernet created. Containernet marks each of its bridges with the key `external-ids:containernet`.
-- The network interfaces of the links, named `<node>-eth<n>`, and the interface pairs `cnxv<n>a` that `addExternal()` creates.
-- The containers with the label `com.containernet`, together with their anonymous volumes.
+| Command | Removes |
+|---|---|
+| `sudo venv/bin/mn -c` | The lab without an id. On a machine where no lab has an id, this is everything that `mn -c` can remove. |
+| `sudo venv/bin/mn -c --lab ab` | The lab with the id `ab`. |
+| `sudo venv/bin/mn -c --all` | Each lab: the lab without an id, then each lab with an id, then the directory `/var/log/mininet`. |
 
-Two of these steps find their targets by name only, so they can also remove things that Containernet did not create:
+`mn -c` and `mn -c --lab` end with a line that names the ids of the labs that are left, for example `The labs with these ids are left: ab cd`. In a Python script, `cleanup()` of `mininet.clean` does the same work: `cleanup()` for the lab without an id, `cleanup( 'ab' )` for one lab and `cleanup( None )` for each lab.
 
-- `mn -c` deletes each interface of the machine (in the root network namespace) whose name has the form `<text>-eth<n>`, no matter which program created it.
-- `mn -c` kills each shell of the form `bash --norc -is mininet:<name>`. This includes the shells of a plain Mininet on the same machine.
+For its lab, the cleanup removes these parts:
 
-`mn -c` does not remove the iptables firewall rules of a `NAT` node, the Linux bridges of a `LinuxBridge` switch (`--switch lxbr`) or the cgroups of a `CPULimitedHost`. It also does not restore the settings `net.ipv4.ip_forward` and `net.ipv6.conf.all.forwarding`, which `NAT` and `LinuxRouter` change. Only a normal stop with `net.stop()` removes these parts and restores these settings.
+- The shells of the nodes with their processes, and the `util/m` sessions in these shells.
+- The log files of the lab in `/var/log/mininet`, and the directory when it is empty.
+- The X11 tunnels of the lab and their cookie files in `/tmp`. The tunnels let a node open a graphical window, for example an `xterm`.
+- The Open vSwitch bridges that Containernet created for the lab. Containernet marks each of its bridges with the key `external-ids:containernet`, and a bridge of a lab with an id also with `external-ids:containernet-lab=<id>`.
+- The network interfaces of the lab. In the lab without an id, these are the interfaces of the links, named `<node>-eth<n>`, and the interface pairs `cnxv<n>a` that `addExternal()` creates. In a lab with an id, these are all interfaces in the device group of the lab, Linux bridges included. The device group is a number that Containernet gives each interface that a lab with an id creates.
+- The containers with the label `com.containernet`, together with their anonymous volumes. A container of a lab with an id also has the label `com.containernet.lab=<id>`.
+
+In the lab without an id, two of these steps find their targets by name only, so they can also remove things that Containernet did not create:
+
+- `mn -c` deletes each interface of the machine (in the root network namespace) in the default device group whose name has the form `<text>-eth<n>`, no matter which program created it.
+- `mn -c` kills each shell of the form `bash --norc -is mininet:<name>` whose name does not start with a lab id and a dot. This includes the shells of a plain Mininet on the same machine.
+
+`mn -c` does not remove the iptables firewall rules of a `NAT` node, the Linux bridges of a `LinuxBridge` switch (`--switch lxbr`) in the lab without an id, or the cgroups of a `CPULimitedHost`. It also does not restore the settings `net.ipv4.ip_forward` and `net.ipv6.conf.all.forwarding`, which `NAT` and `LinuxRouter` change. Only a normal stop with `net.stop()` removes these parts and restores these settings.
 
 Versions before 4 did not mark their Open vSwitch bridges, so `mn -c` keeps them. To remove a bridge that such a version left, run `sudo ovs-vsctl del-br <bridge>`.
+
+### Several labs on one machine
+
+Several labs can run on one machine at the same time, also with the same node names such as `h1`, `s1` and `c0`. Give each lab an id: two characters of `a-z` and `0-9`, for example `ab`, `x9` or `01`. Containernet refuses the id `io`, because the cgroup `io.<node>` of a node could get the name of a file of the cgroup root.
+
+Start two labs with the same topology, each in its own shell:
+
+```bash
+sudo venv/bin/mn --lab ab --topo single,2
+sudo venv/bin/mn --lab cd --topo single,2
+```
+
+Both labs ping, and the stop of one lab leaves the other alone. If the lab `ab` does not stop cleanly, this command removes what is left of it and keeps the lab `cd`:
+
+```bash
+sudo venv/bin/mn -c --lab ab
+```
+
+In a script, give the id to `Containernet` or `Mininet`:
+
+```python
+net = Containernet( controller=Controller, lab='ab' )
+```
+
+`addHost()`, `addDocker()`, `addSwitch()` and `addController()` give the id to each node. A node that a script creates itself, without these methods, takes `lab='ab'` too.
+
+Inside the lab, nothing changes: the CLI and the script use the names `h1` and `s1`, and a node has its own name as host name and `h1-eth0` as the name of its interface. Outside the lab, on the machine, the node `h1` of the lab `ab` is `ab.h1`:
+
+| Object | Without an id | Lab `ab` |
+|---|---|---|
+| Node name in the script and in the CLI | `h1`, `s1` | the same |
+| Host name and interfaces inside a node | `h1`, `h1-eth0` | the same |
+| Container of a Docker host | `mn.d1` | `mn.ab.d1` |
+| Shell of a node in `ps` | `mininet:h1` | `mininet:ab.h1` |
+| cgroup of a `CPULimitedHost` | `/sys/fs/cgroup/h1` | `/sys/fs/cgroup/ab.h1` |
+| Bridge of a switch, Open vSwitch and `LinuxBridge` | `s1` | `ab.s1` |
+| Interface in the root network namespace: switch port, `NAT`, other node without a namespace | `s1-eth1`, `nat0-eth0` | `ab.s1-eth1`, `ab.nat0-eth0` |
+| Temporary interface pair of a link | `cnxvl<n>a` | `ab.cnxvl<n>a` |
+| Interface pair of `addExternal()` | `cnxv<n>a` | `ab.cnxv<n>a` |
+| Log of a controller | `/var/log/mininet/c0.log` | `/var/log/mininet/ab.c0.log` |
+| Port of the default controller | 6653 | 17024, see below |
+| Comment of the firewall rules of a `NAT` | `mininet-nat:nat0` | `mininet-nat:ab.nat0` |
+| Cookie file of an `xterm` | `/tmp/mn-xauth-<random>` | `/tmp/ab.mn-xauth-<random>` |
+
+So in another shell, `util/m ab.h1 ping -c1 10.0.0.2` runs `ping` in the host `h1` of the lab `ab`, and `sudo docker exec -it mn.ab.d1 bash` opens a shell in the Docker host `d1` of the lab `ab`. `util/m h1` finds the host `h1` of the lab without an id.
+
+A script that names an interface in the root network namespace uses the name with the id in a lab with an id: `s1.intf( 'ab.s1-eth1' )`, not `s1.intf( 's1-eth1' )`, and `ab.nat0-eth0` for the outside of a `NAT`. Names inside a node, such as `h1-eth0`, stay. An interface name that a script gives with `intfName1=` is used as written. [Interface names](#interface-names) has the limits of the length.
+
+The default controller of a lab with an id listens on its own port: 16653 plus the id read as a number in base 36, so 16653 to 17948. The lab `ab` uses 17024. A `port=` of the controller wins. `RemoteController` keeps its usual ports 6653 and 6633, because its controller runs outside the lab. `mn` asks each switch to listen for `ovs-ofctl` on a port from 6654 on only in the lab without an id. In a lab with an id, it does so only with `--listenport`.
+
+A lab with an id holds its id while its process runs. A second start of the same id, by `mn` or by a script, stops before it creates anything, with the message `a lab with the id ab runs already`. The id is free again when the process of the first lab ends, also after a crash or a kill. `mn -c --lab ab` does not free it while that process still runs. A second `mn` without `--lab` also stops while the first runs, with the message `a lab without an id runs already. Give this lab an id with --lab`. After an error or Ctrl-C, `mn` removes only its own lab. `mn -c` removes only the lab without an id, see [Clean up a stopped lab](#clean-up-a-stopped-lab).
+
+Each object of a lab with an id carries the id as a mark: a label on a container, a key on an Open vSwitch bridge, a device group on an interface. The cleanup goes by these marks, not by the names. The playbook tells NetworkManager to leave each interface whose name has a dot in the third place, `interface-name:??.*`, alone. That covers each interface of a lab with an id. On a machine that ran an older playbook, run the playbook again.
+
+[Known limits](#known-limits) lists the rules for several labs on one machine.
 
 ## What is new in version 4
 
@@ -548,15 +617,26 @@ A Docker host is the better choice when a node needs its own distribution, its o
 
 ### A cleanup that keeps other bridges and containers
 
-`mn -c` removes only the Open vSwitch bridges and the containers that carry the mark of Containernet. Other Open vSwitch bridges, the bridges of a hypervisor such as libvirt, and the containers of other programs stay. Interfaces and node shells are still found by their names, see [Clean up a stopped lab](#clean-up-a-stopped-lab). The `NAT` node adds and removes only its own firewall rules, so the rules of Docker and libvirt stay. [Changed behavior](#changed-behavior) lists the details.
+`mn -c` removes only the Open vSwitch bridges and the containers that carry the mark of Containernet. Other Open vSwitch bridges, the bridges of a hypervisor such as libvirt, and the containers of other programs stay. In the lab without an id, interfaces and node shells are still found by their names, see [Clean up a stopped lab](#clean-up-a-stopped-lab). The `NAT` node adds and removes only its own firewall rules, so the rules of Docker and libvirt stay. [Changed behavior](#changed-behavior) lists the details.
+
+### Labs side by side
+
+A lab with an id, `mn --lab ab` or `Containernet( lab='ab' )`, puts the id into each name that the machine sees, and it marks each of its objects with the id. So several labs run on one machine at the same time, also with the same node names, and `mn -c --lab ab` removes one lab and keeps the others. [Several labs on one machine](#several-labs-on-one-machine) has the details.
 
 ### Interface names
 
 `addLink()` names the interfaces of a link `<node>-eth<n>`, for example `h1-eth0`. `<n>` is the port number. Linux allows at most 15 characters in an interface name. If `<node>-eth<n>` is longer, Containernet shortens the node part to the first 4 characters of the node name plus a tag of 4 hex digits: `<first 4 characters><tag>-eth<n>`. For example, the node `mail-server` gets `mailab9f-eth0`. Containernet computes the tag from the CRC-32 checksum of the node name. Each node in the program gets a different tag, and a node gets the same tag on each run. From port 1000 on, the name keeps only 3 characters of the node name. A name that fits stays as it is.
 
-In a script, `link.intf1.name` and `link.intf2.name` give the interface names of a link. `host.intf().name` gives the name of the first interface of a host. With the default `fast=True`, custom names such as `intfName1='eth0'` are staged under temporary `cnxvl*` names and atomically moved and renamed inside each node's network namespace without colliding with host interfaces.
+In a script, `link.intf1.name` and `link.intf2.name` give the interface names of a link. `host.intf().name` gives the name of the first interface of a host. A link creates the end for a node with its own network namespace under a temporary name `cnxvl<n>a` or `cnxvl<n>b` in the root namespace, moves it into the node and renames it there. So a link never deletes or collides with an interface of the machine, also with a custom name such as `intfName1='eth0'`. `Link( fast=False )` is deprecated: it prints a warning and makes the same link as the default. Leave `fast` out.
 
 A switch name can have at most 15 characters, because Linux creates a network device with the name of the switch. `addSwitch()` raises an exception for a longer name.
+
+In a lab with an id, each interface in the root network namespace has the id and a dot in front: `ab.s1` for the bridge of a switch, `ab.s1-eth1` for a switch port, `ab.nat0-eth0` for the outside of a `NAT` and `ab.cnxvl0a` for a temporary name. Interfaces inside a node keep their names. The id and the dot take 3 of the 15 characters, so these limits hold in a lab with an id:
+
+- A switch name has at most 12 characters. `addSwitch()` raises an exception for a longer name.
+- A node in the root namespace, such as a switch or a `NAT`, keeps the form `ab.<node>-eth<n>` with a name of up to 7 characters for the ports 0 to 9, up to 6 for the ports 10 to 99 and up to 5 for the ports 100 to 999. A longer name gets the short form above, made from `ab.<node>`: `ab.` and the first character of the node name, then the tag, for example `ab.sab9f-eth1`. From port 1000 on, the name keeps only `ab.`. So each name still starts with the id.
+
+A lab without an id keeps the limits above.
 
 ### Datapath ids
 
@@ -651,6 +731,15 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - The `NAT` node drops a packet from the lab that the connection tracking of Linux marks as invalid, for example a TCP reset for an unknown connection. Version 3 forwarded such a packet without address translation, so it left the machine with its lab address.
 - `Docker.popen()` and `Docker.pexec()` run `docker exec` without a pty by default (`tty=False`), keeping `stdout` and `stderr` separate and avoiding `SIGHUP` on backgrounded commands. Pass `tty=True` for the old behavior.
 - `popen( ..., shell=True )` of a Docker host runs the command in the shell of the node, `bash` by default. Version 3 ran the shell of `$SHELL` of the machine in the container.
+- `OVSSwitch( prefix=... )` is deprecated. It prints a warning and still puts the text in front of the bridge name. Together with a lab id, it raises an exception. Give the lab an id instead: `Containernet( lab='ab' )`.
+- `Link( fast=False )` is deprecated. It prints a warning and makes the same link as the default. Leave `fast` out. Version 3 created both ends of such a link in the root namespace and first deleted each interface of the machine with the same name.
+- `mn -c` and `cleanup()` remove only the lab without an id, `mn -c --lab ab` and `cleanup( 'ab' )` one lab with an id, and `mn -c --all` and `cleanup( None )` each lab. Version 3 had no lab ids, and its `mn -c` removed each lab of the machine.
+- After an error or Ctrl-C, `mn` removes only its own lab. Version 3 ran the cleanup of the whole machine.
+- A second `mn` without `--lab` stops before it changes anything while the first one runs. Version 3 failed at the port of the controller and then removed the first lab.
+- `Mininet.iperf()` kills only the `iperf` processes in the network namespace of the server host. A Docker host and a host with `privatePids=True` see only their own processes, and there it kills each `iperf` as before. Version 3 killed each `iperf` of the machine.
+- A start of xterms keeps the X11 tunnels and the cookie files of other labs. Version 3 removed them all.
+- A `NAT` refuses to start when an interface of another lab already has a route for an address range that overlaps its own. The message names the interface. Give the lab another range with `--ipbase` or `ipBase=`.
+- The stop of a `NAT` leaves `net.ipv4.ip_forward` on while another `NAT` still has its rules. Version 3 restored the setting at each stop, also under a `NAT` of another lab that still ran.
 
 ### Known limits
 
@@ -661,6 +750,16 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - A `CPULimitedHost` needs cgroup v2. On a system that boots with cgroup v1, `CPULimitedHost` raises an error.
 - The nested Docker deployment does not support resource limits for containers.
 - With `shell='sh'` and BusyBox ash, as in Alpine and OpenWrt images, `cmd()` can hang when a background command of the host ends at the moment ash prints its prompt: ash then prints no prompt. After a `kill` of such a command, this happened up to about once in 100 times. End a background command with `kill <pid>; wait <pid> 2>/dev/null` in one command, or use an image with bash or dash.
+- Several labs on one machine, see [Several labs on one machine](#several-labs-on-one-machine):
+  - Only one lab without an id runs at a time. Give each other lab an id.
+  - Labs with a node in the root namespace, such as a `NAT`, need different address ranges: `--ipbase` or `ipBase=`.
+  - A port that a Docker host publishes is a port of the machine, so two labs cannot publish the same port.
+  - The Docker hosts of all labs share the default network of the engine, so they can reach each other through it. `Containernet( dockerNetMode='none' )` keeps them off it.
+  - A remote controller that two labs share sees equal datapath ids, because the id comes from the switch name. Give the switches of one lab other ids with `dpid=`.
+  - `examples/internetinabox.py` runs once on a machine. A second start stops before it changes anything.
+  - In a lab without an id, do not start a node name with a lab id and a dot, such as `ab.h1`. The cleanup takes such a node for a node of the lab `ab`.
+  - After two labs with a `NAT` that ran at overlapping times, `net.ipv4.ip_forward` can stay on, although it was off before the first lab.
+  - NetworkManager leaves alone each interface of the machine with a dot in the third place of its name, for example a bridge `br.lan`, after the install.
 - Podman needs Podman 5.7.0 or later and no Docker on the same machine. Debian 13 has Podman 5.4.2, so Containernet on Debian 13 needs Docker. Podman uses `podman-compose` from PyPI, see [doc/podman.md](doc/podman.md#install). [doc/podman.md](doc/podman.md) lists the supported systems and the differences from Docker.
 
 ## Tests

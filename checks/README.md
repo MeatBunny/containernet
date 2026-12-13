@@ -41,7 +41,7 @@ The exit code of the check gives the result:
 | 75 | Fail with the text `INFRA`. A download failed after its tries. This is not a fault of the product. |
 | Other | Fail. The message shows the last 5 lines of the output. A time-out also fails. |
 
-After a failure, `test_checks.py` runs `mn -c`, so that the next check starts on a clean system.
+After a failure, `test_checks.py` runs `mn -c --all`, which removes each lab, also a lab with an id, so that the next check starts on a clean system.
 
 The mark:
 
@@ -58,7 +58,7 @@ The mark:
    - `root <command>`: the command as root with the venv first on `PATH`.
    - `pass`, `fail`, `skip` and `infra`: print the text and exit with the code of the result.
    - `need <text> <command...>`: run the command. When it fails, the check fails with the text.
-   - `clean_mn`: run `mn -c`. Use it in a trap.
+   - `clean_mn`: run `mn -c --all`, which removes each lab, also a lab with an id. Use it in a trap.
    - `download <log> <command...>`: run a command that downloads, with its output in `<log>`. See "Download errors".
    - `show_cause <log>`: after a failed build, print the lines of the log that name the cause: the first 20 error lines of apt, Ansible, Docker and pip, then the last 10 lines. `CHECK_DIR` is removed after the check, so only the output keeps them.
    - `apt_helper <package...>`: install helper packages and say so.

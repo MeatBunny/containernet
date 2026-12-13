@@ -204,7 +204,11 @@ This gives three limits:
   sudo semanage port -a -t openflow_port_t -p tcp 6699
   ```
 
-- `mn` and `Mininet( listenPort=... )` ask each switch to listen on a port from 6654 on, for `ovs-ofctl` over TCP.
+  The default controller of a lab with an id listens on a port of its own, 16653 plus the id read as a number in base 36, for example 17024 for the lab `ab` ([Several labs on one machine](../README-beta.md#several-labs-on-one-machine)).
+  Such a port needs the same rule, for example `sudo semanage port -a -t openflow_port_t -p tcp 17024`, or the controller gets `port=6653`.
+  Only one lab at a time can use 6653.
+
+- `mn` and `Mininet( listenPort=... )` ask each switch to listen on a port from 6654 on, for `ovs-ofctl` over TCP. `mn` does so only in a lab without an id, or with `--listenport`.
   These ports have the type `unreserved_port_t` (6667 and 6697: `ircd_port_t`), so SELinux does not let `ovs-vswitchd` listen there.
   The lab works: Containernet and the command `dpctl` of its CLI reach a switch through its local socket, not through this port.
   `/var/log/openvswitch/ovs-vswitchd.log` shows `socket_util|ERR|6654: bind: Permission denied` for each switch, and `ovs-ofctl show tcp:127.0.0.1:6654` gets no answer.

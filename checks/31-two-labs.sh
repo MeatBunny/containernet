@@ -1,12 +1,12 @@
 #!/bin/bash
-# Labs with the same node names run at the same time with mn --lab: each pings, NetworkManager leaves the devices of the labs with an id alone, a failed or refused mn leaves the other labs alone, mn -c keeps the labs with an id, mn -c --lab removes one lab, and mn -c --all removes all
+# Labs with the same node names run at the same time with mn --lab: each pings, NetworkManager leaves the devices of the labs with an id alone, a failed or refused mn leaves the other labs alone, mn -c keeps the labs with an id, mn -c --lab removes one lab, mn -c --all removes all, and the commands of README-beta.md run as written
 . "$CHECKS/lib.sh"
 declare -A LP
 # ended <pid>: wait at most 60 s for the end of the process
 ended() { local _; for _ in $(seq 120); do [ -e /proc/$1 ] || return 0; sleep 0.5; done; return 1; }
 finish() {
     local l
-    for l in 99 98 ab ac cd - mn; do touch "$CHECK_DIR/stop-$l"; done
+    for l in 99 98 ab ac cd - mn rab rcd; do touch "$CHECK_DIR/stop-$l"; done
     for l in "${!LP[@]}"; do ended "${LP[$l]}" || sudo kill -9 "${LP[$l]}"; done
     clean_mn
     for l in "${DUMMIES[@]}"; do sudo ip link del "$l"; done
@@ -190,6 +190,38 @@ echo "== 8: mn -c --all"
 root mn -c --all > "$CHECK_DIR/clean.log" 2>&1 || bad+=( "phase 8: mn -c --all failed" )
 for l in ab cd -; do gone $l "phase 8" logs; done
 
+echo "== 9: the commands of README-beta.md, as written"
+# The processes of the labs ab and cd hold their ids until they end
+touch "$CHECK_DIR/stop-ab" "$CHECK_DIR/stop-cd"
+ended "${LP[ab]}" && ended "${LP[cd]}" || bad+=( "phase 9: the labs ab and cd of lab.py did not stop" )
+doc=$D/README-beta.md
+# readme <command>: the README has the command as written
+readme() { grep -Fq "$1" "$doc" || bad+=( "phase 9: README-beta.md has no line: $1" ); }
+for id in ab cd; do
+    c="sudo venv/bin/mn --lab $id --topo single,2"
+    echo "  $c"; readme "$c"
+    printf 'sh while [ ! -e %s/stop-r%s ]; do sleep 0.2; done\nexit\n' "$CHECK_DIR" $id |
+        bash -c "$c" > "$CHECK_DIR/readme-$id.log" 2>&1 &
+    LP[r$id]=$!
+done
+for id in ab cd; do
+    c="util/m $id.h1 ping -c1 10.0.0.2"
+    [ $id = cd ] || { echo "  $c"; readme "$c"; }
+    # Up when h1 pings: the switch waits for the controller
+    for _ in $(seq 60); do bash -c "$c" > /dev/null 2>&1 && break; sleep 0.5; done
+    bash -c "$c" > /dev/null 2>&1 && echo "  the lab $id pings" || { tail -n 5 "$CHECK_DIR/readme-$id.log"; bad+=( "phase 9: the lab $id of mn --lab $id does not ping" ); }
+done
+c="sudo venv/bin/mn -c --lab ab"
+echo "  $c"; readme "$c"
+bash -c "$c" > "$CHECK_DIR/clean.log" 2>&1 || bad+=( "phase 9: $c failed" )
+tail -n 2 "$CHECK_DIR/clean.log" | sed 's/^/  /'
+gone ab "phase 9" logs
+pings cd 10.0.0.2 && echo "  the lab cd pings" || bad+=( "phase 9: the lab cd does not ping after $c" )
+grep -q 'left: cd\.' "$CHECK_DIR/clean.log" || bad+=( "phase 9: $c did not name the lab cd" )
+touch "$CHECK_DIR/stop-rab" "$CHECK_DIR/stop-rcd"
+ended "${LP[rab]}" && ended "${LP[rcd]}" || bad+=( "phase 9: the mn of the labs ab and cd did not end" )
+gone cd "phase 9"
+
 for b in "${bad[@]}"; do echo "BAD: $b"; done
 [ ${#bad[@]} = 0 ] || fail "${#bad[@]} faults (BAD lines above)"
-pass "the labs ran at once and pinged, a failed or refused mn left the other labs alone, mn -c kept the labs with an id, mn -c --lab ab removed only ab, and mn -c --all removed all"
+pass "the labs ran at once and pinged, a failed or refused mn left the other labs alone, mn -c kept the labs with an id, mn -c --lab ab removed only ab, mn -c --all removed all, and the commands of README-beta.md ran as written"
