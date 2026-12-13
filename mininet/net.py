@@ -1047,7 +1047,8 @@ class Mininet:
 
         def cpuUsage( host ):
             "Return the CPU time of host's cgroup in ns"
-            with open( '/sys/fs/cgroup/%s/cpu.stat' % host, 'r' ) as f:
+            with open( '/sys/fs/cgroup/%s/cpu.stat' % host.labName,
+                       'r' ) as f:
                 stat = dict( line.split() for line in f )
             # usage_usec is in us
             return float( stat[ 'usage_usec' ] ) * 1000

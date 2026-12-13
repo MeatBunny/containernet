@@ -834,7 +834,9 @@ class Docker ( Host ):
         * updateMemoryLimit(...)
         """
         self.dimage = dimage
-        self.dnameprefix = "mn"
+        # The container is mn.<name>, in a lab with an id mn.<id>.<name>
+        lab = checkLab( kwargs.get( 'lab', '' ) )
+        self.dnameprefix = "mn." + lab if lab else "mn"
         self.dshell = shell
         # bash by any path: the other shells take the path of a POSIX shell
         self.dbash = os.path.basename( shell ) == 'bash'
@@ -1002,7 +1004,8 @@ class Docker ( Host ):
             # network_disabled=True,  # docker stats breaks if we disable the default network
             host_config=hc,
             ports=defaults['ports'],
-            labels=['com.containernet'],
+            labels=({'com.containernet': '', 'com.containernet.lab': lab}
+                    if lab else ['com.containernet']),
             volumes=[self._get_volume_mount_name(v) for v in self.volumes if self._get_volume_mount_name(v) is not None],
             hostname=name,
             stop_signal=defaults['stop_signal'],
@@ -1554,11 +1557,11 @@ class CPULimitedHost( Host ):
                              " sched='cfs'\n" % sched )
         Host.__init__( self, name, **kwargs )
         # Create a cgroup and move shell into it
-        self.cgroup = 'cpu,cpuset:/' + self.name
+        self.cgroup = 'cpu,cpuset:/' + self.labName
         errFail( 'cgcreate -g ' + self.cgroup )
         # We don't add ourselves to a cpuset because you must
         # specify the cpu and memory placement first
-        errFail( 'cgclassify -g cpu:/%s %s' % ( self.name, self.pid ) )
+        errFail( 'cgclassify -g cpu:/%s %s' % ( self.labName, self.pid ) )
         # BL: Setting the correct period/quota is tricky.
         # CFS has a mininimum quota of 1 ms, but
         # still does better with larger period values.
@@ -1579,7 +1582,7 @@ class CPULimitedHost( Host ):
            kwargs: Popen() keyword args"""
         # Execute the command in our cgroup. cgexec takes each host
         # name, mnexec -g only names of letters and digits
-        mncmd = [ 'cgexec', '-g', 'cpu:/' + self.name,
+        mncmd = [ 'cgexec', '-g', 'cpu:/' + self.labName,
                   'mnexec', '-da', str( self.pid ) ]
         mncmd = kwargs.pop( 'mncmd', mncmd )
         return Host.popen( self, *args, mncmd=mncmd, **kwargs )
@@ -1626,8 +1629,8 @@ class CPULimitedHost( Host ):
         # Set cgroup's period and quota: cgroup v2 has both in cpu.max:
         # '<quota> <period>', where quota 'max' means unlimited
         value = '%s %s' % ( 'max' if quota < 0 else quota, period )
-        quietRun( [ 'cgset', '-r', 'cpu.max=' + value, '/' + self.name ] )
-        nvalue = quietRun( 'cgget -n -v -r cpu.max /' + self.name ).strip()
+        quietRun( [ 'cgset', '-r', 'cpu.max=' + value, '/' + self.labName ] )
+        nvalue = quietRun( 'cgget -n -v -r cpu.max /' + self.labName ).strip()
         if nvalue != value:
             error( '*** error: setCPUFrac: cpu.max set to %s'
                    ' instead of %s\n' % ( nvalue, value ) )
@@ -1646,14 +1649,14 @@ class CPULimitedHost( Host ):
         # '0,1' as '0-1', so check the exit code, not the value.
         for param, value in ( ( 'cpus', cores ), ( 'mems', mems ) ):
             _out, err, exitcode = errRun( 'cgset -r cpuset.%s=%s /%s' % (
-                param, value, self.name ) )
+                param, value, self.labName ) )
             if exitcode:
                 error( '*** error: setCPUs: cpuset.%s=%s: %s\n' % (
                     param, value, err.strip() ) )
         # We have to do this here after we've specified
         # cpus and mems
         errFail( 'cgclassify -g cpuset:/%s %s' % (
-                 self.name, self.pid ) )
+                 self.labName, self.pid ) )
 
     # pylint: disable=arguments-differ
     def config( self, cpu=-1, cores=None, **params ):

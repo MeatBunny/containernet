@@ -11,9 +11,14 @@ import unittest
 
 from mininet.clean import cleanup
 from mininet.net import Containernet
-from mininet.node import OVSBridge
+from mininet.node import OVSBridge, CPULimitedHost
 from mininet.nodelib import LinuxBridge
 from mininet.util import LabInUse, labGroup, quietRun
+
+IMAGE = 'containernet_example:debian13'
+# util/m of this tree
+M = os.path.join( os.path.dirname( os.path.abspath( __file__ ) ),
+                  '..', '..', 'util', 'm' )
 
 
 def timeout( _signum, _frame ):
@@ -38,6 +43,14 @@ def devices( group, node=None ):
     cmd = 'ip -o link show group %d' % group
     out = node.cmd( cmd ) if node else quietRun( cmd )
     return sorted( re.findall( r'^\d+: ([^:@]+)', out, re.M ) )
+
+
+def containers():
+    "Return the containers of Containernet: name -> label of the lab"
+    out = quietRun( [ 'docker', 'ps', '--filter', 'label=com.containernet',
+                      '--format',
+                      '{{.Names}} {{.Label "com.containernet.lab"}}' ] )
+    return dict( line.partition( ' ' )[ ::2 ] for line in out.splitlines() )
 
 
 class testLabs( unittest.TestCase ):
@@ -179,6 +192,38 @@ class testLabs( unittest.TestCase ):
         self.addCleanup( other.stop )
         with self.assertRaisesRegex( Exception, 'prefix' ):
             other.addSwitch( 's1', cls=OVSBridge, prefix='x' )
+
+
+    def testContainers( self ):
+        """mn.ab.d1 with the label of the lab ab runs beside mn.d1, and
+           rm=True in the lab ab keeps mn.d1"""
+        plain = Containernet( controller=None )
+        self.addCleanup( plain.stop )
+        plain.addDocker( 'd1', dimage=IMAGE, network_mode='none' )
+        net = Containernet( controller=None, lab='ab' )
+        self.addCleanup( net.stop )
+        d1 = net.addDocker( 'd1', dimage=IMAGE, network_mode='none',
+                            rm=True )
+        found = containers()
+        self.assertEqual( found.get( 'mn.d1' ), '' )
+        self.assertEqual( found.get( 'mn.ab.d1' ), 'ab' )
+        self.assertEqual( d1.cmd( 'hostname' ).strip(), 'd1' )
+
+    def testCgroups( self ):
+        """Two labs with the CPULimitedHost h1 have the cgroups ab.h1 and
+           cd.h1, and both stop without an exception. util/m ab.h2 runs
+           its command in the cgroup ab.h2"""
+        nets = [ self.lab( lab, host=CPULimitedHost )
+                 for lab in ( 'ab', 'cd' ) ]
+        for name in 'ab.h1', 'ab.h2', 'cd.h1', 'cd.h2':
+            self.assertTrue( os.path.isdir( '/sys/fs/cgroup/' + name ),
+                             name )
+        out = subprocess.check_output( [ M, 'ab.h2', 'cat',
+                                         '/proc/self/cgroup' ],
+                                       universal_newlines=True )
+        self.assertEqual( out.strip(), '0::/ab.h2' )
+        for net in nets:
+            net.stop()
 
 
 if __name__ == '__main__':
