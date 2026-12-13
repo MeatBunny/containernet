@@ -57,7 +57,7 @@ from mininet.log import info, error, warn, debug
 from mininet.util import ( quietRun, errRun, errFail, moveIntf, isShellBuiltin,
                            numCores, retry, mountCgroups,
                            getincrementaldecoder, which, removedAttr,
-                           canonicalIntfName, IFNAMELEN )
+                           canonicalIntfName, IFNAMELEN, checkLab )
 from mininet.moduledeps import pathCheck
 from mininet.link import Link, Intf, TCIntf, OVSIntf
 
@@ -79,6 +79,7 @@ class Node:
              sees only its own processes and IPC objects, has its name
              as host name, and its stop ends all its processes. A
              Docker host has them anyway and ignores it.
+           lab: the id of the lab of the node, or empty
            params: Node parameters (see config() for details)"""
 
         # Make sure class actually works
@@ -88,6 +89,11 @@ class Node:
         self.privateDirs = params.get( 'privateDirs', [] )
         self.inNamespace = params.get( 'inNamespace', inNamespace )
         self.privatePids = params.get( 'privatePids', False )
+        # The name of the node outside the lab: lab.name, or the name
+        self.lab = checkLab( params.get( 'lab', '' ) )
+        self.labName = self.lab + '.' + self.name if self.lab else self.name
+        # The name of the devices and the bridge of the node in the machine
+        self.deployed_name = self.labName
 
         # Python 3 complains if we don't wait for shell exit
         self.waitExited = params.get( 'waitExited', True )
@@ -158,7 +164,7 @@ class Node:
         # NO_COLOR: ip and tc print no color codes on the pty
         cmd += [ 'env', 'PS1=' + chr( 127 ), 'NO_COLOR=1',
                  'bash', '--norc', '--noediting',
-                 '-is', 'mininet:' + self.name ]
+                 '-is', 'mininet:' + self.labName ]
 
         # Spawn a shell subprocess in a pseudo-tty, to disable buffering
         # in the subprocess and insulate it from signals (e.g. SIGINT)
@@ -1108,7 +1114,7 @@ class Docker ( Host ):
         # NO_COLOR: ip and tc print no color codes on the pty
         if self.dbash:
             cmd = [ 'env', 'PS1=' + chr( 127 ), 'NO_COLOR=1', self.dshell,
-                    '--norc', '--noediting', '-is', 'mininet:' + self.name ]
+                    '--norc', '--noediting', '-is', 'mininet:' + self.labName ]
         else:
             # A POSIX shell has no --norc and no --noediting. Without ENV
             # it reads no rc file. PS2 is empty: no prompt for a continued
@@ -1116,7 +1122,7 @@ class Docker ( Host ):
             # _echoOff() can switch the echo off first.
             cmd = [ self.dshell, '-c', 'echo $$; read _; unset ENV; '
                     'export PS1="$1" PS2= NO_COLOR=1; exec "$0" -is "$2"',
-                    self.dshell, chr( 127 ), 'mininet:' + self.name ]
+                    self.dshell, chr( 127 ), 'mininet:' + self.labName ]
         self.shell, early = self._startExec( cmd )
         self.stdin = self.stdout = self.shell
         self.pid = self._get_pid()

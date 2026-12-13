@@ -93,7 +93,7 @@ from mininet.nodelib import NAT
 from mininet.link import Link, Intf
 from mininet.util import ( quietRun, errRun, errFail, fixLimits, numCores,
                            ensureRoot, macColonHex, netParse,
-                           ipAdd, waitListening )
+                           ipAdd, waitListening, checkLab, lockLab )
 from mininet.term import cleanUpScreens, makeTerms
 
 # The only version: mn --version, mnexec -v and the version of the package
@@ -108,7 +108,7 @@ class Mininet:
                  controller=DefaultController, link=Link, intf=Intf,
                  build=True, xterms=False, cleanup=False, ipBase='10.0.0.0/8',
                  autoSetMacs=False, autoStaticArp=False, autoPinCpus=False,
-                 listenPort=None, waitConnected=False ):
+                 listenPort=None, waitConnected=False, lab='' ):
         """Create Mininet object.
            topo: Topo (topology) object or None
            switch: default Switch class
@@ -126,7 +126,13 @@ class Mininet:
            listenPort: base listening port to open; will be incremented for
                each additional switch in the net
            waitConnected: wait for switches to Connect?
-               (False; True/None=wait indefinitely; time(s)=timed wait)"""
+               (False; True/None=wait indefinitely; time(s)=timed wait)
+           lab: the id of the lab, two characters of a-z and 0-9, or
+               empty. It goes into each name of the lab that the machine
+               sees, so that several labs run on one machine"""
+        self.lab = checkLab( lab )
+        # A second lab with this id raises LabInUse before it creates anything
+        self.labLock = lockLab( lab ) if lab else None
         self.topo = topo
         self.switch = switch
         self.host = host
@@ -219,6 +225,8 @@ class Mininet:
             defaults[ 'cores' ] = self.nextCore
             self.nextCore = ( self.nextCore + 1 ) % self.numCores
         self.nextIP += 1
+        if self.lab:
+            defaults[ 'lab' ] = self.lab
         defaults.update( params )
         if not cls:
             cls = self.host
@@ -278,6 +286,8 @@ class Mininet:
            A derived dpid that another switch has becomes a hash of the
            name, an explicit one raises an exception."""
         defaults = { 'listenPort': self.listenPort, 'inNamespace': False }
+        if self.lab:
+            defaults[ 'lab' ] = self.lab
         defaults.update( params )
         if not cls:
             cls = self.switch
@@ -318,6 +328,8 @@ class Mininet:
             name = controller_new.name
             # pylint: enable=maybe-no-member
         else:
+            if self.lab:
+                params.setdefault( 'lab', self.lab )
             controller_new = controller( name, **params )
         # Add new controller to net
         if controller_new:  # allow controller-less setups
@@ -674,6 +686,8 @@ class Mininet:
         for host in reversed( self.hosts ):
             info( host.name + ' ' )
             host.terminate()
+        if self.labLock:
+            self.labLock.close()
         info( '\n*** Done\n' )
 
     def run( self, test, *args, **kwargs ):

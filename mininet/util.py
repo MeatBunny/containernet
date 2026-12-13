@@ -3,6 +3,7 @@
 import codecs
 import os
 import re
+import socket
 
 from fcntl import fcntl, F_GETFL, F_SETFL
 from functools import partial
@@ -176,6 +177,39 @@ def canonicalIntfName( name, n ):
     # From port 1000 on, the name keeps only 3 characters
     keep = min( 4, IFNAMELEN - 4 - len( suffix ) )
     return name[ :keep ] + intfTags[ name ] + suffix
+
+
+def checkLab( lab ):
+    "Return lab, the id of a lab: empty, or two characters of a-z and 0-9"
+    # io.<name> can be the name of an interface file of the cgroup root
+    if ( not isinstance( lab, str ) or
+         not re.fullmatch( '([a-z0-9]{2})?', lab ) or lab == 'io' ):
+        raise Exception( 'lab id %r: give two characters of a-z and 0-9, '
+                         'other than io' % ( lab, ) )
+    return lab
+
+
+def labGroup( lab ):
+    "Return the device group of a lab: the bytes cn and the id, or 0"
+    return ( int.from_bytes( b'cn' + lab.encode(), 'big' )
+             if checkLab( lab ) else 0 )
+
+
+class LabInUse( Exception ):
+    "Another process runs a lab with this id"
+
+
+def lockLab( lab ):
+    """Return the lock of a lab: a socket with an abstract name, which
+       the kernel frees when the process ends"""
+    lock = socket.socket( socket.AF_UNIX, socket.SOCK_DGRAM )
+    try:
+        lock.bind( '\0containernet-lab-' + checkLab( lab ) )
+    except OSError:
+        lock.close()
+        raise LabInUse( 'a lab %s runs already' % (
+            'with the id ' + lab if lab else 'without an id' ) ) from None
+    return lock
 
 
 _vethSeq = 0
