@@ -57,7 +57,7 @@ from mininet.log import info, error, warn, debug
 from mininet.util import ( quietRun, errRun, errFail, moveIntf, isShellBuiltin,
                            numCores, retry, mountCgroups,
                            getincrementaldecoder, which, removedAttr,
-                           canonicalIntfName, IFNAMELEN )
+                           canonicalIntfName, IFNAMELEN, checkLab )
 from mininet.moduledeps import pathCheck
 from mininet.link import Link, Intf, TCIntf, OVSIntf
 
@@ -79,6 +79,7 @@ class Node:
              sees only its own processes and IPC objects, has its name
              as host name, and its stop ends all its processes. A
              Docker host has them anyway and ignores it.
+           lab: the id of the lab of the node, or empty
            params: Node parameters (see config() for details)"""
 
         # Make sure class actually works
@@ -88,6 +89,17 @@ class Node:
         self.privateDirs = params.get( 'privateDirs', [] )
         self.inNamespace = params.get( 'inNamespace', inNamespace )
         self.privatePids = params.get( 'privatePids', False )
+        # The name of the node outside the lab: lab.name, or the name
+        self.lab = checkLab( params.get( 'lab', '' ) )
+        if not self.lab and re.match( r'[a-z0-9]{2}\.', self.name ):
+            raise Exception(
+                'node name %s: in a lab without an id, a node name must not '
+                'start with two characters of a-z and 0-9 and a dot, the '
+                'form of a node of a lab with an id. Rename the node or give '
+                'the lab an id' % self.name )
+        self.labName = self.lab + '.' + self.name if self.lab else self.name
+        # The name of the devices and the bridge of the node in the machine
+        self.deployed_name = self.labName
 
         # Python 3 complains if we don't wait for shell exit
         self.waitExited = params.get( 'waitExited', True )
@@ -158,7 +170,7 @@ class Node:
         # NO_COLOR: ip and tc print no color codes on the pty
         cmd += [ 'env', 'PS1=' + chr( 127 ), 'NO_COLOR=1',
                  'bash', '--norc', '--noediting',
-                 '-is', 'mininet:' + self.name ]
+                 '-is', 'mininet:' + self.labName ]
 
         # Spawn a shell subprocess in a pseudo-tty, to disable buffering
         # in the subprocess and insulate it from signals (e.g. SIGINT)
@@ -739,10 +751,16 @@ class Node:
         "The names of our interfaces sorted by port number"
         return [ str( i ) for i in self.intfList() ]
 
+    def intfBase( self ):
+        """The base of the default interface names: the name in our
+           namespace, else the name with the id of the lab"""
+        return self.name if self.inNamespace else self.labName
+
     def ownsIntfName( self, intf ):
         "Does the name of intf hold our name, or is it our default name?"
         return ( self.name in intf.name or
-                 intf.name == canonicalIntfName( self.name, self.ports[ intf ] ) )
+                 intf.name == canonicalIntfName( self.intfBase(),
+                                                 self.ports[ intf ] ) )
 
     def __repr__( self ):
         "More informative string representation"
@@ -822,7 +840,9 @@ class Docker ( Host ):
         * updateMemoryLimit(...)
         """
         self.dimage = dimage
-        self.dnameprefix = "mn"
+        # The container is mn.<name>, in a lab with an id mn.<id>.<name>
+        lab = checkLab( kwargs.get( 'lab', '' ) )
+        self.dnameprefix = "mn." + lab if lab else "mn"
         self.dshell = shell
         # bash by any path: the other shells take the path of a POSIX shell
         self.dbash = os.path.basename( shell ) == 'bash'
@@ -988,7 +1008,8 @@ class Docker ( Host ):
             # network_disabled=True,  # docker stats breaks if we disable the default network
             host_config=hc,
             ports=defaults['ports'],
-            labels=['com.containernet'],
+            labels=({'com.containernet': '', 'com.containernet.lab': lab}
+                    if lab else ['com.containernet']),
             volumes=[self._get_volume_mount_name(v) for v in self.volumes if self._get_volume_mount_name(v) is not None],
             hostname=name,
             stop_signal=defaults['stop_signal'],
@@ -1106,7 +1127,7 @@ class Docker ( Host ):
         # NO_COLOR: ip and tc print no color codes on the pty
         if self.dbash:
             cmd = [ 'env', 'PS1=' + chr( 127 ), 'NO_COLOR=1', self.dshell,
-                    '--norc', '--noediting', '-is', 'mininet:' + self.name ]
+                    '--norc', '--noediting', '-is', 'mininet:' + self.labName ]
         else:
             # A POSIX shell has no --norc and no --noediting. Without ENV
             # it reads no rc file. PS2 is empty: no prompt for a continued
@@ -1114,7 +1135,7 @@ class Docker ( Host ):
             # _echoOff() can switch the echo off first.
             cmd = [ self.dshell, '-c', 'echo $$; read _; unset ENV; '
                     'export PS1="$1" PS2= NO_COLOR=1; exec "$0" -is "$2"',
-                    self.dshell, chr( 127 ), 'mininet:' + self.name ]
+                    self.dshell, chr( 127 ), 'mininet:' + self.labName ]
         self.shell, early = self._startExec( cmd )
         self.stdin = self.stdout = self.shell
         self.pid = self._get_pid()
@@ -1540,11 +1561,11 @@ class CPULimitedHost( Host ):
                              " sched='cfs'\n" % sched )
         Host.__init__( self, name, **kwargs )
         # Create a cgroup and move shell into it
-        self.cgroup = 'cpu,cpuset:/' + self.name
+        self.cgroup = 'cpu,cpuset:/' + self.labName
         errFail( 'cgcreate -g ' + self.cgroup )
         # We don't add ourselves to a cpuset because you must
         # specify the cpu and memory placement first
-        errFail( 'cgclassify -g cpu:/%s %s' % ( self.name, self.pid ) )
+        errFail( 'cgclassify -g cpu:/%s %s' % ( self.labName, self.pid ) )
         # BL: Setting the correct period/quota is tricky.
         # CFS has a mininimum quota of 1 ms, but
         # still does better with larger period values.
@@ -1565,7 +1586,7 @@ class CPULimitedHost( Host ):
            kwargs: Popen() keyword args"""
         # Execute the command in our cgroup. cgexec takes each host
         # name, mnexec -g only names of letters and digits
-        mncmd = [ 'cgexec', '-g', 'cpu:/' + self.name,
+        mncmd = [ 'cgexec', '-g', 'cpu:/' + self.labName,
                   'mnexec', '-da', str( self.pid ) ]
         mncmd = kwargs.pop( 'mncmd', mncmd )
         return Host.popen( self, *args, mncmd=mncmd, **kwargs )
@@ -1612,8 +1633,8 @@ class CPULimitedHost( Host ):
         # Set cgroup's period and quota: cgroup v2 has both in cpu.max:
         # '<quota> <period>', where quota 'max' means unlimited
         value = '%s %s' % ( 'max' if quota < 0 else quota, period )
-        quietRun( [ 'cgset', '-r', 'cpu.max=' + value, '/' + self.name ] )
-        nvalue = quietRun( 'cgget -n -v -r cpu.max /' + self.name ).strip()
+        quietRun( [ 'cgset', '-r', 'cpu.max=' + value, '/' + self.labName ] )
+        nvalue = quietRun( 'cgget -n -v -r cpu.max /' + self.labName ).strip()
         if nvalue != value:
             error( '*** error: setCPUFrac: cpu.max set to %s'
                    ' instead of %s\n' % ( nvalue, value ) )
@@ -1632,14 +1653,14 @@ class CPULimitedHost( Host ):
         # '0,1' as '0-1', so check the exit code, not the value.
         for param, value in ( ( 'cpus', cores ), ( 'mems', mems ) ):
             _out, err, exitcode = errRun( 'cgset -r cpuset.%s=%s /%s' % (
-                param, value, self.name ) )
+                param, value, self.labName ) )
             if exitcode:
                 error( '*** error: setCPUs: cpuset.%s=%s: %s\n' % (
                     param, value, err.strip() ) )
         # We have to do this here after we've specified
         # cpus and mems
         errFail( 'cgclassify -g cpuset:/%s %s' % (
-                 self.name, self.pid ) )
+                 self.labName, self.pid ) )
 
     # pylint: disable=arguments-differ
     def config( self, cpu=-1, cores=None, **params ):
@@ -1694,11 +1715,13 @@ class Switch( Node ):
                  a name without a number gives hashDpid())
            opts: additional switch options
            listenPort: port to listen on for dpctl connections"""
-        if len( name ) > IFNAMELEN:
+        lab = checkLab( params.get( 'lab', '' ) )
+        full = lab + '.' + name if lab else name
+        if len( full ) > IFNAMELEN:
             # The device of the switch has its name
             raise Exception( 'switch name %s has more than %d characters, '
                              'the limit of Linux for a device name'
-                             % ( name, IFNAMELEN ) )
+                             % ( full, IFNAMELEN ) )
         Node.__init__( self, name, **params )
         self.dpid = self.defaultDpid( dpid )
         self.opts = opts
@@ -1787,7 +1810,13 @@ class OVSSwitch( Switch ):
                       Unspecified (or old OVS version) uses OVS default
            reconnectms: max reconnect timeout in ms (0/None for default)
            stp: enable STP (False, requires failMode=standalone)
-           batch: enable batch startup (False)"""
+           batch: enable batch startup (False)
+           prefix: deprecated, a text in front of the bridge name"""
+        prefix = params.get( 'prefix' )
+        if prefix and params.get( 'lab' ):
+            # The bridge name would not start with the id of the lab
+            raise Exception( 'OVSSwitch %s: prefix does not go with the '
+                             'lab id %s' % ( name, params[ 'lab' ] ) )
         Switch.__init__( self, name, **params )
         self.failMode = failMode
         self.datapath = datapath
@@ -1800,9 +1829,10 @@ class OVSSwitch( Switch ):
         self.commands = []  # saved commands for batch startup
         self.started = False  # True from start() to stop()
 
-        # add a prefix to the name of the deployed switch, to find it back easier later
-        prefix = params.get('prefix', '')
-        self.deployed_name = prefix + name
+        if prefix:
+            warn( 'OVSSwitch( prefix=... ) is deprecated in Containernet '
+                  '4.0. Give the lab an id: Containernet( lab=... ).\n' )
+            self.deployed_name = prefix + name
 
     def __init_subclass__( cls, **kwargs ):
         """Set the started flag also after the start() of a subclass
@@ -1940,6 +1970,8 @@ class OVSSwitch( Switch ):
         opts += ' other-config:dp-desc=%s' % self.name
         # The mark of a bridge of Containernet: mn -c removes only these
         opts += ' external-ids:containernet=%s' % self.name
+        if self.lab:
+            opts += ' external-ids:containernet-lab=%s' % self.lab
         return opts
 
     def start( self, controllers ):
@@ -2086,7 +2118,8 @@ class Controller( Node ):
 
     def __init__( self, name, inNamespace=False, command='ovs-testcontroller',
                   cargs='ptcp:%d', cdir=None, ip="127.0.0.1",
-                  port=6653, protocol='tcp', verbose=False, **params ):
+                  port=None, protocol='tcp', verbose=False, **params ):
+        """port: the listen port, by default defaultPort()"""
         self.command = command
         self.cargs = cargs
         if verbose:
@@ -2097,11 +2130,16 @@ class Controller( Node ):
             ip, port = ip.split( ':' )
             port = int( port )
         self.ip = ip
-        self.port = port
         self.protocol = protocol
         Node.__init__( self, name, inNamespace=inNamespace,
                        ip=ip, **params  )
+        self.port = port if port is not None else self.defaultPort()
         self.checkListening()
+
+    def defaultPort( self ):
+        """The default port: 6653, in a lab with an id a port of its own,
+           16653 + the id as a number in base 36"""
+        return 16653 + int( self.lab, 36 ) if self.lab else 6653
 
     def checkListening( self ):
         "Make sure no controllers are running on our port"
@@ -2120,9 +2158,10 @@ class Controller( Node ):
 
     def start( self ):
         """Start <controller> <args> on controller.
-           Log to /var/log/mininet/cN.log"""
+           Log to /var/log/mininet/cN.log, in a lab with an id
+           /var/log/mininet/<id>.cN.log"""
         pathCheck( self.command )
-        cout = LOGDIR + '/' + self.name + '.log'
+        cout = LOGDIR + '/' + self.labName + '.log'
         self.cmd( 'mkdir -p ' + LOGDIR )
         if self.cdir is not None:
             self.cmd( 'cd ' + self.cdir )
@@ -2185,6 +2224,10 @@ class RemoteController( Controller ):
     def start( self ):
         "Overridden to do nothing."
         return
+
+    def defaultPort( self ):
+        "None: checkListening() probes the usual ports"
+        return None
 
     # pylint: disable=arguments-differ
     def stop( self ):

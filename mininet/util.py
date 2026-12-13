@@ -3,6 +3,7 @@
 import codecs
 import os
 import re
+import socket
 
 from fcntl import fcntl, F_GETFL, F_SETFL
 from functools import partial
@@ -178,15 +179,49 @@ def canonicalIntfName( name, n ):
     return name[ :keep ] + intfTags[ name ] + suffix
 
 
+def checkLab( lab ):
+    "Return lab, the id of a lab: empty, or two characters of a-z and 0-9"
+    # io.<name> can be the name of an interface file of the cgroup root
+    if ( not isinstance( lab, str ) or
+         not re.fullmatch( '([a-z0-9]{2})?', lab ) or lab == 'io' ):
+        raise Exception( 'lab id %r: give two characters of a-z and 0-9, '
+                         'other than io' % ( lab, ) )
+    return lab
+
+
+def labGroup( lab ):
+    "Return the device group of a lab: the bytes cn and the id, or 0"
+    return ( int.from_bytes( b'cn' + lab.encode(), 'big' )
+             if checkLab( lab ) else 0 )
+
+
+class LabInUse( Exception ):
+    "Another process runs a lab with this id"
+
+
+def lockLab( lab ):
+    """Return the lock of a lab: a socket with an abstract name, which
+       the kernel frees when the process ends"""
+    lock = socket.socket( socket.AF_UNIX, socket.SOCK_DGRAM )
+    try:
+        lock.bind( '\0containernet-lab-' + checkLab( lab ) )
+    except OSError:
+        lock.close()
+        raise LabInUse( 'a lab %s runs already' % (
+            'with the id ' + lab if lab else 'without an id' ) ) from None
+    return lock
+
+
 _vethSeq = 0
 
 
-def _tempVethName( side ):
+def _tempVethName( side, lab='' ):
     """Return a unique temporary veth name matching cnxv* for NetworkManager
-       without colliding with addExternal()'s cnxv<n>[ab] names"""
+       without colliding with addExternal()'s cnxv<n>[ab] names. A lab
+       with an id has it in front: lab.cnxvl<n>a"""
     global _vethSeq
     while True:
-        name = 'cnxvl%d%s' % ( _vethSeq, side )
+        name = '%scnxvl%d%s' % ( lab + '.' if lab else '', _vethSeq, side )
         _vethSeq += 1
         if not os.path.exists( '/sys/class/net/' + name ):
             return name
@@ -235,8 +270,10 @@ def makeIntfPair( intf1, intf2, addr1=None, addr2=None, node1=None, node2=None,
         else:
             node2.netCmd( 'ip link del ' + intf2 )
 
-    tmp1 = _tempVethName( 'a' ) if ns1 else intf1
-    tmp2 = _tempVethName( 'b' ) if ns2 else intf2
+    # Both ends carry the device group of the lab of node1
+    lab = getattr( node1, 'lab', '' )
+    tmp1 = _tempVethName( 'a', lab ) if ns1 else intf1
+    tmp2 = _tempVethName( 'b', lab ) if ns2 else intf2
 
     spec1 = 'name %s' % tmp1
     if addr1 is not None:
@@ -244,6 +281,9 @@ def makeIntfPair( intf1, intf2, addr1=None, addr2=None, node1=None, node2=None,
     spec2 = 'name %s' % tmp2
     if addr2 is not None:
         spec2 += ' address %s' % addr2
+    if lab:
+        spec1 += ' group %d' % labGroup( lab )
+        spec2 += ' group %d' % labGroup( lab )
 
     cmdOutput = sh( 'ip link add %s type veth peer %s' % ( spec1, spec2 ) )
     if cmdOutput:

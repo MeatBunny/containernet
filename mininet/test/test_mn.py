@@ -134,6 +134,15 @@ class testMn( unittest.TestCase ):
         self.assertNotIn( 'Caught exception', out )
         self.assertIn( '*** Done', out )
 
+    def testForeignCookie( self ):
+        "mn -c leaves a name of another user that looks like a cookie file"
+        path = '/tmp/mn-xauth-test'
+        os.mkdir( path )
+        self.addCleanup( os.rmdir, path )
+        os.chown( path, 65534, 65534 )
+        self.assertIn( 'Cleanup complete', mn( '-c' ) )
+        self.assertTrue( os.path.isdir( path ) )
+
     def testCliDocPrompt( self ):
         "The examples of the module text of the CLI show its prompt"
         self.assertIn( 'containernet> h2 ping h3', mininet.cli.__doc__ )

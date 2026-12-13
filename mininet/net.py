@@ -93,7 +93,8 @@ from mininet.nodelib import NAT
 from mininet.link import Link, Intf
 from mininet.util import ( quietRun, errRun, errFail, fixLimits, numCores,
                            ensureRoot, macColonHex, netParse,
-                           ipAdd, waitListening )
+                           ipAdd, waitListening, checkLab, lockLab,
+                           labGroup )
 from mininet.term import cleanUpScreens, makeTerms
 
 # The only version: mn --version, mnexec -v and the version of the package
@@ -108,7 +109,7 @@ class Mininet:
                  controller=DefaultController, link=Link, intf=Intf,
                  build=True, xterms=False, cleanup=False, ipBase='10.0.0.0/8',
                  autoSetMacs=False, autoStaticArp=False, autoPinCpus=False,
-                 listenPort=None, waitConnected=False ):
+                 listenPort=None, waitConnected=False, lab='' ):
         """Create Mininet object.
            topo: Topo (topology) object or None
            switch: default Switch class
@@ -126,7 +127,13 @@ class Mininet:
            listenPort: base listening port to open; will be incremented for
                each additional switch in the net
            waitConnected: wait for switches to Connect?
-               (False; True/None=wait indefinitely; time(s)=timed wait)"""
+               (False; True/None=wait indefinitely; time(s)=timed wait)
+           lab: the id of the lab, two characters of a-z and 0-9, or
+               empty. It goes into each name of the lab that the machine
+               sees, so that several labs run on one machine"""
+        self.lab = checkLab( lab )
+        # A second lab with this id raises LabInUse before it creates anything
+        self.labLock = lockLab( lab ) if lab else None
         self.topo = topo
         self.switch = switch
         self.host = host
@@ -162,7 +169,18 @@ class Mininet:
 
         self.built = False
         if topo and build:
-            self.build()
+            try:
+                self.build()
+            except BaseException:
+                # The caller gets no object to stop.
+                try:
+                    self.stop()
+                except Exception as exc:
+                    error( 'Cleanup after failed build: %s\n' % exc )
+                finally:
+                    if self.labLock:
+                        self.labLock.close()
+                raise
 
     def waitConnected( self, timeout=None, delay=.1 ):
         """wait for each switch to connect to a controller
@@ -219,6 +237,8 @@ class Mininet:
             defaults[ 'cores' ] = self.nextCore
             self.nextCore = ( self.nextCore + 1 ) % self.numCores
         self.nextIP += 1
+        if self.lab:
+            defaults[ 'lab' ] = self.lab
         defaults.update( params )
         if not cls:
             cls = self.host
@@ -278,6 +298,8 @@ class Mininet:
            A derived dpid that another switch has becomes a hash of the
            name, an explicit one raises an exception."""
         defaults = { 'listenPort': self.listenPort, 'inNamespace': False }
+        if self.lab:
+            defaults[ 'lab' ] = self.lab
         defaults.update( params )
         if not cls:
             cls = self.switch
@@ -318,6 +340,8 @@ class Mininet:
             name = controller_new.name
             # pylint: enable=maybe-no-member
         else:
+            if self.lab:
+                params.setdefault( 'lab', self.lab )
             controller_new = controller( name, **params )
         # Add new controller to net
         if controller_new:  # allow controller-less setups
@@ -591,16 +615,15 @@ class Mininet:
             error( "Error starting terms: Cannot connect to display\n" )
             return
         info( "*** Running terms on %s\n" % os.environ[ 'DISPLAY' ] )
-        cleanUpScreens()
         self.terms += makeTerms( self.controllers, 'controller' )
         self.terms += makeTerms( self.switches, 'switch' )
         self.terms += makeTerms( self.hosts, 'host' )
 
     def stopXterms( self ):
-        "Kill each xterm."
+        "Kill each xterm, then the X11 tunnels and cookie files of the lab"
         for term in self.terms:
             os.kill( term.pid, signal.SIGKILL )
-        cleanUpScreens()
+        cleanUpScreens( self.lab )
 
     def staticArp( self ):
         "Add all-pairs ARP entries to remove the need to handle broadcast."
@@ -674,6 +697,8 @@ class Mininet:
         for host in reversed( self.hosts ):
             info( host.name + ' ' )
             host.terminate()
+        if self.labLock:
+            self.labLock.close()
         info( '\n*** Done\n' )
 
     def run( self, test, *args, **kwargs ):
@@ -1025,7 +1050,8 @@ class Mininet:
 
         def cpuUsage( host ):
             "Return the CPU time of host's cgroup in ns"
-            with open( '/sys/fs/cgroup/%s/cpu.stat' % host, 'r' ) as f:
+            with open( '/sys/fs/cgroup/%s/cpu.stat' % host.labName,
+                       'r' ) as f:
                 stat = dict( line.split() for line in f )
             # usage_usec is in us
             return float( stat[ 'usage_usec' ] ) * 1000
@@ -1106,13 +1132,11 @@ class Containernet( Mininet ):
         """dockerNetMode: network_mode of each addDocker() that gives
            none, for example 'none' (None: the default of the engine)"""
         self.dockerNetMode = dockerNetMode
-        # call original Mininet.__init__ with build=False
-        # still provide any topo objects and init node lists
-        Mininet.__init__(self, *args, **params)
         # addExternal(): attached device -> ( its ifindex, switch port )
         self.externals = {}
         # addExternal(): caller name (e.g. Docker network) -> key in externals
         self._externalNames = {}
+        Mininet.__init__(self, *args, **params)
 
     def addDocker( self, name, cls=Docker, **params ):
         """
@@ -1133,7 +1157,8 @@ class Containernet( Mininet ):
         """Attach a host device that exists before the lab to a switch.
            name: a plain interface, a Linux bridge or a Docker network
            with the bridge driver. A bridge gets a veth pair cnxv<n>a
-           (in the bridge) and cnxv<n>b (the switch port). stop() removes
+           (in the bridge) and cnxv<n>b (the switch port), with the id of
+           the lab in front: lab.cnxv<n>a. stop() removes
            the pair, the device and the bridge stay. A device that went
            away and came back can be attached again.
            switch: OVSSwitch or its name
@@ -1208,11 +1233,13 @@ class Containernet( Mininet ):
             with open( '/sys/class/net/%s/mtu' % bridge ) as f:
                 mtu = f.read().strip()
             n = 0
+            pre = self.lab + '.' if self.lab else ''
+            group = ' group %d' % labGroup( self.lab ) if self.lab else ''
             while True:
-                end, dev = 'cnxv%da' % n, 'cnxv%db' % n
+                end, dev = pre + 'cnxv%da' % n, pre + 'cnxv%db' % n
                 _out, err, ret = errRun(
-                    'ip link add %s mtu %s type veth peer name %s mtu %s'
-                    % ( end, mtu, dev, mtu ) )
+                    'ip link add %s mtu %s%s type veth peer name %s mtu %s%s'
+                    % ( end, mtu, group, dev, mtu, group ) )
                 if not ret:
                     break
                 if 'File exists' not in err:
