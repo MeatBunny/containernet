@@ -10,6 +10,7 @@ import time
 import unittest
 
 from mininet.clean import cleanup
+from mininet.link import Link
 from mininet.net import Mininet
 from mininet.node import OVSBridge
 from mininet.topo import SingleSwitchTopo
@@ -133,21 +134,36 @@ class testNet( unittest.TestCase ):
         net.stop()
         self.assertEqual( loss, 0 )
 
-    def testLinkNotFastKeepsDevice( self ):
-        """addLink() with fast=False leaves a device of the machine with
-           the name of an end alone, and warns that fast is deprecated"""
-        quietRun( 'ip link add h1-eth0 type dummy' )
+    def testLinkNotFastSubclass( self ):
+        """fast=False calls makeIntfPair() of a subclass with the four
+           arguments of before, and the link works"""
+        class OldLink( Link ):
+            "A link class that overrides makeIntfPair() as before"
+            @classmethod
+            def makeIntfPair( cls, intfname1, intfname2, addr1=None,
+                              addr2=None ):
+                return Link.makeIntfPair( intfname1, intfname2, addr1, addr2 )
         net = Mininet( controller=None )
         h1, h2 = net.addHost( 'h1' ), net.addHost( 'h2' )
-        with self.assertLogs( 'mininet', level='WARNING' ) as logs:
-            net.addLink( h1, h2, fast=False )
-            # In the block, so that a deleted device fails here
-            device = quietRun( 'ip -d link show h1-eth0' )
-            self.assertIn( 'dummy', device )
+        net.addLink( h1, h2, cls=OldLink, fast=False )
         net.start()
         loss = net.ping( [ h1, h2 ] )
         net.stop()
         self.assertEqual( loss, 0 )
+
+    def testLinkNotFastKeepsDevice( self ):
+        """addLink() with fast=False leaves a device of the machine with
+           the name of an end alone: it fails with an error. It warns that
+           fast is deprecated"""
+        quietRun( 'ip link add h1-eth0 type dummy' )
+        net = Mininet( controller=None )
+        h1, h2 = net.addHost( 'h1' ), net.addHost( 'h2' )
+        with self.assertLogs( 'mininet', level='WARNING' ) as logs:
+            with self.assertRaisesRegex( Exception, 'h1-eth0' ):
+                net.addLink( h1, h2, fast=False )
+        device = quietRun( 'ip -d link show h1-eth0' )
+        net.stop()
+        self.assertIn( 'dummy', device )
         self.assertIn( 'fast=False', logs.output[ 0 ] )
 
     def testIperfKeepsOtherIperf( self ):

@@ -459,7 +459,7 @@ class Link:
            intfName2: node2  interface name (optional)
            params1: parameters for interface 1 (optional)
            params2: parameters for interface 2 (optional)
-           fast: deprecated, each link takes the same path
+           fast: deprecated, False creates both ends in the root namespace
            **params: additional parameters for both interfaces"""
 
         # This is a bit awkward; it seems that having everything in
@@ -484,13 +484,17 @@ class Link:
         params1.update( params )
         params2.update( params )
 
-        if not fast:
+        self.fast = fast
+        if fast:
+            params1.setdefault( 'moveIntfFn', self._ignore )
+            params2.setdefault( 'moveIntfFn', self._ignore )
+            self.makeIntfPair( intfName1, intfName2, addr1, addr2,
+                               node1, node2, deleteIntfs=False )
+        else:
             warn( 'Link( fast=False ) is deprecated in Containernet 4.0. '
-                  'It makes the same link as the default. Leave it out.\n' )
-        params1.setdefault( 'moveIntfFn', self._ignore )
-        params2.setdefault( 'moveIntfFn', self._ignore )
-        self.makeIntfPair( intfName1, intfName2, addr1, addr2,
-                           node1, node2, deleteIntfs=False )
+                  'It creates both ends in the root namespace and fails at '
+                  'a device of the same name. Leave it out.\n' )
+            self.makeIntfPair( intfName1, intfName2, addr1, addr2 )
 
         if not cls1:
             cls1 = intf
@@ -522,7 +526,7 @@ class Link:
 
     @classmethod
     def makeIntfPair( cls, intfname1, intfname2, addr1=None, addr2=None,
-                      node1=None, node2=None, deleteIntfs=True ):
+                      node1=None, node2=None, deleteIntfs=False ):
         """Create pair of interfaces
            intfname1: name for interface 1
            intfname2: name for interface 2
@@ -530,6 +534,7 @@ class Link:
            addr2: MAC address for interface 2 (optional)
            node1: home node for interface 1 (optional)
            node2: home node for interface 2 (optional)
+           deleteIntfs: first delete the devices with these names (False)
            (override this method [and possibly delete()]
            to change link type)"""
         # Leave this as a class method for now
