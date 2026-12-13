@@ -105,6 +105,29 @@ class testNet( unittest.TestCase ):
         self.assertIn( ' 0% packet loss', ping )
         self.assertIn( '[0:0] -A PREROUTING -s 10.0.0.0/8', counts )
 
+    def testNatKeepsForwarding( self ):
+        """The stop of a NAT keeps the forwarding while the NAT of another
+           lab needs it. The last stop, in either order, puts back the
+           state of before the first NAT"""
+        before = quietRun( 'sysctl -n net.ipv4.ip_forward' ).strip()
+        self.addCleanup( quietRun, 'sysctl net.ipv4.ip_forward=' + before )
+        for order in ( 0, 1 ), ( 1, 0 ):
+            quietRun( 'sysctl net.ipv4.ip_forward=0' )
+            nets = []
+            for n in ( 1, 2 ):
+                net = Mininet( switch=OVSBridge, controller=None,
+                               ipBase='198.18.%d.0/24' % ( 6 + n ) )
+                net.addSwitch( 's%d' % n )
+                net.addNAT( 'nat%d' % n )
+                net.start()
+                nets.append( net )
+            forward = []
+            for n in order:
+                nets[ n ].stop()
+                forward.append(
+                    quietRun( 'sysctl -n net.ipv4.ip_forward' ).strip() )
+            self.assertEqual( forward, [ '1', '0' ], order )
+
     def testNatRangeOfMachine( self ):
         """A NAT starts without a warning when the range of the lab holds a
            network or the default gateway of the machine"""

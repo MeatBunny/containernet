@@ -105,6 +105,10 @@ class LinuxRouter( Node ):
         super( LinuxRouter, self ).terminate()
 
 
+# The forwarding state of the machine before its first NAT
+FORWARD = '/run/mininet-nat-forward'
+
+
 @contextmanager
 def natLock():
     """Hold the lock of the NATs of the machine, a socket with an abstract
@@ -202,6 +206,13 @@ class NAT( Node ):
         with natLock():
             if not self.inNamespace:
                 self.checkRange()
+                # The first NAT of the machine keeps the forwarding state
+                # of before for the last one to stop
+                self.forwardState = self.cmd(
+                    'iptables -t nat -S POSTROUTING | grep -q mininet-nat: '
+                    '|| sysctl -n net.ipv4.ip_forward > {0}; cat {0} '
+                    '2>/dev/null || sysctl -n net.ipv4.ip_forward'
+                    .format( FORWARD ) ).strip()
 
             super( NAT, self).config( **params )
 
@@ -238,6 +249,7 @@ class NAT( Node ):
             # Remove NAT rules
             for table, _add, rule in self.rules():
                 self.cmd( 'iptables -t', table, '-D', rule )
-            # Put the forwarding state back to what it was
-            self.cmd( 'sysctl net.ipv4.ip_forward=%s' % self.forwardState )
+            # Put the forwarding state back, unless another NAT needs it
+            self.cmd( 'iptables -t nat -S POSTROUTING | grep -q mininet-nat:'
+                      ' || sysctl net.ipv4.ip_forward=%s' % self.forwardState )
         super( NAT, self ).terminate()

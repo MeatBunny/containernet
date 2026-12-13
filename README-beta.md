@@ -346,6 +346,7 @@ For its lab, the cleanup removes these parts:
 - The X11 tunnels of the lab and their cookie files in `/tmp`. The tunnels let a node open a graphical window, for example an `xterm`.
 - The Open vSwitch bridges that Containernet created for the lab. Containernet marks each of its bridges with the key `external-ids:containernet`, and a bridge of a lab with an id also with `external-ids:containernet-lab=<id>`.
 - The network interfaces of the lab. In the lab without an id, these are the interfaces of the links, named `<node>-eth<n>`, the interface pairs `cnxv<n>a` that `addExternal()` creates, and the Linux bridges of `LinuxBridge`, which carry the alias `containernet`. In a lab with an id, these are all interfaces in the device group of the lab, Linux bridges included. The device group is a number that Containernet gives each interface that a lab with an id creates.
+- The iptables firewall rules of the `NAT` nodes of the lab, by their comment `mininet-nat:<node>`, see the table in [Several labs on one machine](#several-labs-on-one-machine).
 - The containers with the label `com.containernet`, together with their anonymous volumes. A container of a lab with an id also has the label `com.containernet.lab=<id>`.
 
 In the lab without an id, two of these steps find their targets by name only, so they can also remove things that Containernet did not create:
@@ -353,7 +354,7 @@ In the lab without an id, two of these steps find their targets by name only, so
 - `mn -c` deletes each interface of the machine (in the root network namespace) in the default device group whose name has the form `<text>-eth<n>`, no matter which program created it.
 - `mn -c` kills each shell of the form `bash --norc -is mininet:<name>` whose name does not start with a lab id and a dot. This includes the shells of a plain Mininet on the same machine.
 
-`mn -c` does not remove the iptables firewall rules of a `NAT` node or the cgroups of a `CPULimitedHost`. It also does not restore the settings `net.ipv4.ip_forward` and `net.ipv6.conf.all.forwarding`, which `NAT` and `LinuxRouter` change. Only a normal stop with `net.stop()` removes these parts and restores these settings.
+`mn -c` does not remove the cgroups of a `CPULimitedHost`. It also does not restore the settings `net.ipv4.ip_forward` and `net.ipv6.conf.all.forwarding`, which `NAT` and `LinuxRouter` change. Only a normal stop with `net.stop()` removes them and restores these settings. After `mn -c` has removed the rules of a `NAT` that did not stop, the stop of the next `NAT` restores `net.ipv4.ip_forward` to its value at the start of that `NAT`.
 
 Versions before 4 did not mark their Open vSwitch bridges, so `mn -c` keeps them. To remove a bridge that such a version left, run `sudo ovs-vsctl del-br <bridge>`.
 
@@ -740,6 +741,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - `Mininet.iperf()` stops only the server it starts. Other servers keep running, even in the same network namespace. Select a free port for each measurement.
 - A start of xterms keeps the X11 tunnels and the cookie files of other labs. Version 3 removed them all.
 - A `NAT` refuses to start when an interface of another lab already has a route for an address range that overlaps its own. The message names the interface. Give the lab another range with `--ipbase` or `ipBase=`.
+- The stop of a `NAT` leaves `net.ipv4.ip_forward` on while another `NAT` still has its rules. The last `NAT` to stop puts back the value of before the first one, in `/run/mininet-nat-forward`. Version 3 restored the setting at each stop, also under a `NAT` of another lab that still ran.
 
 ### Known limits
 
