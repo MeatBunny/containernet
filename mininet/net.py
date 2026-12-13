@@ -941,7 +941,11 @@ class Mininet:
         client, server = hosts
         output( '*** Iperf: testing', l4Type, 'bandwidth between',
                 client, 'and', server, '\n' )
-        server.cmd( 'killall -9 iperf' )
+        # A plain host sees all processes: kill only the iperf of its netns
+        if server.privatePids or isinstance( server, Docker ):
+            server.cmd( 'killall -9 iperf' )
+        else:
+            server.cmd( 'pkill -9 --ns $$ --nslist net -x iperf' )
         iperfArgs = 'iperf -p %d ' % port
         bwArgs = ''
         if l4Type == 'UDP':

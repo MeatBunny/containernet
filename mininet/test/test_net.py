@@ -114,6 +114,19 @@ class testNet( unittest.TestCase ):
         net.stop()
         self.assertEqual( loss, 0 )
 
+    def testIperfKeepsOtherIperf( self ):
+        """iperf() of plain hosts leaves an iperf of the machine alone:
+           it kills only the iperf of the network namespace of the server"""
+        other = subprocess.Popen( [ 'iperf', '-s', '-p', '5002' ],
+                                  stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL )
+        self.addCleanup( other.wait )
+        self.addCleanup( other.kill )
+        net = self.lab()
+        net.iperf( seconds=1 )
+        net.stop()
+        self.assertIsNone( other.poll() )
+
     def testIntfIfconfig( self ):
         "The old Mininet name Intf.ifconfig() sets a link down and up"
         net = Mininet( controller=None )
