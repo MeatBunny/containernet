@@ -12,7 +12,6 @@ from ipaddress import ip_network
 from time import sleep
 
 from mininet.node import Node, Switch
-from mininet.log import warn
 from mininet.moduledeps import pathCheck
 from mininet.util import quietRun, labGroup, netParse
 
@@ -56,6 +55,8 @@ class LinuxBridge( Switch ):
         for i in self.intfList():
             if self.ownsIntfName( i ):
                 self.cmd( 'ip link set', i, 'master', br )
+        for ipt in self.calls():
+            self.cmd( ipt, '-C', self.rule(), '||', ipt, '-I', self.rule() )
         self.cmd( 'ip link set', br, 'up' )
 
     def stop( self, deleteIntfs=True ):
@@ -63,7 +64,31 @@ class LinuxBridge( Switch ):
            deleteIntfs: delete interfaces? (True)"""
         self.cmd( 'ip link set', self.deployed_name, 'down' )
         self.cmd( 'ip link del', self.deployed_name )
+        for ipt in 'iptables', 'ip6tables':
+            self.cmd( ipt, '-D', self.rule(), '2>/dev/null' )
         super( LinuxBridge, self ).stop( deleteIntfs )
+
+    def rule( self ):
+        """The rule that accepts the frames inside the bridge, with a
+           comment with the node name for iptables -C and -D"""
+        return ( 'FORWARD -i {0} -o {0} -m comment --comment '
+                 'mininet-lxbr:{1} -j ACCEPT'.format( self.deployed_name,
+                                                      self.labName ) )
+
+    @staticmethod
+    def calls():
+        """With br_netfilter, the frames inside a bridge pass iptables
+           and ip6tables, where the FORWARD policy of Docker drops them.
+           Return the commands of the tables that they pass."""
+        found = []
+        for ipt in 'iptables', 'ip6tables':
+            try:
+                with open( '/proc/sys/net/bridge/bridge-nf-call-' + ipt ) as f:
+                    if f.read().strip() == '1':
+                        found.append( ipt )
+            except OSError:
+                pass  # no br_netfilter
+        return found
 
     def dpctl( self, *args ):
         "Run bridge command"
@@ -71,14 +96,8 @@ class LinuxBridge( Switch ):
 
     @classmethod
     def setup( cls ):
-        "Check dependencies and warn about firewalling"
+        "Check dependencies"
         pathCheck( 'bridge', moduleName='iproute2' )
-        # Disable Linux bridge firewalling so that traffic can flow!
-        for table in 'arp', 'ip', 'ip6':
-            cmd = 'sysctl net.bridge.bridge-nf-call-%stables' % table
-            out = quietRun( cmd ).strip()
-            if out.endswith( '1' ):
-                warn( 'Warning: Linux bridge may not work with', out, '\n' )
 
 
 class LinuxRouter( Node ):

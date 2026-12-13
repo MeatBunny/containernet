@@ -346,7 +346,7 @@ For its lab, the cleanup removes these parts:
 - The X11 tunnels of the lab and their cookie files in `/tmp`. The tunnels let a node open a graphical window, for example an `xterm`.
 - The Open vSwitch bridges that Containernet created for the lab. Containernet marks each of its bridges with the key `external-ids:containernet`, and a bridge of a lab with an id also with `external-ids:containernet-lab=<id>`.
 - The network interfaces of the lab. In the lab without an id, these are the interfaces of the links, named `<node>-eth<n>`, the interface pairs `cnxv<n>a` that `addExternal()` creates, and the Linux bridges of `LinuxBridge`, which carry the alias `containernet`. In a lab with an id, these are all interfaces in the device group of the lab, Linux bridges included. The device group is a number that Containernet gives each interface that a lab with an id creates.
-- The iptables firewall rules of the `NAT` nodes of the lab, by their comment `mininet-nat:<node>`, see the table in [Several labs on one machine](#several-labs-on-one-machine).
+- The iptables firewall rules of the `NAT` nodes of the lab, by their comment `mininet-nat:<node>`, and the iptables and ip6tables rules of its `LinuxBridge` switches, by their comment `mininet-lxbr:<node>`, see the table in [Several labs on one machine](#several-labs-on-one-machine).
 - The containers with the label `com.containernet`, together with their anonymous volumes. A container of a lab with an id also has the label `com.containernet.lab=<id>`.
 
 In the lab without an id, two of these steps find their targets by name only, so they can also remove things that Containernet did not create:
@@ -399,6 +399,7 @@ Inside the lab, nothing changes: the CLI and the script use the names `h1` and `
 | Log of a controller | `/var/log/mininet/c0.log` | `/var/log/mininet/ab.c0.log` |
 | Port of the default controller | 6653 | 17024, see below |
 | Comment of the firewall rules of a `NAT` | `mininet-nat:nat0` | `mininet-nat:ab.nat0` |
+| Comment of the firewall rules of a `LinuxBridge` | `mininet-lxbr:s1` | `mininet-lxbr:ab.s1` |
 | Cookie file of an `xterm` | `/tmp/mn-xauth-<random>` | `/tmp/ab.mn-xauth-<random>` |
 
 So in another shell, `util/m ab.h1 ping -c1 10.0.0.2` runs `ping` in the host `h1` of the lab `ab`, and `sudo docker exec -it mn.ab.d1 bash` opens a shell in the Docker host `d1` of the lab `ab`. `util/m h1` finds the host `h1` of the lab without an id.
@@ -742,6 +743,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - A start of xterms keeps the X11 tunnels and the cookie files of other labs. Version 3 removed them all.
 - A `NAT` refuses to start when an interface of another lab already has a route for an address range that overlaps its own. The message names the interface. Give the lab another range with `--ipbase` or `ipBase=`.
 - The stop of a `NAT` leaves `net.ipv4.ip_forward` on while another `NAT` still has its rules. The last `NAT` to stop puts back the value of before the first one, in `/run/mininet-nat-forward`. Version 3 restored the setting at each stop, also under a `NAT` of another lab that still ran.
+- A `LinuxBridge` (`--switch lxbr`) forwards also when the kernel module `br_netfilter` is loaded, as Docker often does. With the module and `net.bridge.bridge-nf-call-iptables` or `-ip6tables` at 1, the frames inside a bridge pass the chain `FORWARD`, where the policy `DROP` of Docker drops them. The start adds a rule `FORWARD -i <bridge> -o <bridge> -j ACCEPT` with the comment `mininet-lxbr:<node>` to iptables or ip6tables, and the stop and the cleanup of the lab remove it. Version 3 printed the warning `Linux bridge may not work` and lost the frames.
 
 ### Known limits
 

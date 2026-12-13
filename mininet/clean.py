@@ -97,21 +97,25 @@ def bridges():
                                     % br ).strip() ) )
     return found
 
-def natRules():
-    "Return ( table, rule, NAT node ) of each iptables rule of a NAT node"
-    return [ ( table, ) + rule for table in ( 'nat', 'filter' )
-             for rule in re.findall( r'^-A (.*mininet-nat:([^\s"]+).*)$',
-                                     sh( 'iptables -t %s -S' % table ),
-                                     re.M ) ]
+def fwRules():
+    """Return ( command, table, rule, node ) of each firewall rule of a NAT
+       node or a LinuxBridge"""
+    return [ ( ipt, table ) + rule
+             for ipt, table in ( ( 'iptables', 'nat' ),
+                                 ( 'iptables', 'filter' ),
+                                 ( 'ip6tables', 'filter' ) )
+             for rule in re.findall(
+                 r'^-A (.*mininet-(?:nat|lxbr):([^\s"]+).*)$',
+                 sh( '%s -t %s -S 2>/dev/null' % ( ipt, table ) ), re.M ) ]
 
 def labs():
     """Return the ids of the labs that a mark shows: a node shell, an Open
-       vSwitch bridge, a device group, a NAT rule, a container, an X11
+       vSwitch bridge, a device group, a firewall rule, a container, an X11
        tunnel or a cookie file"""
     found = { nameLab( args.rsplit( 'mininet:', 1 )[ 1 ] )
               for _pid, args in procs( SHELL ) }
     found |= { lab for _br, lab in bridges() }
-    found |= { nameLab( node ) for _table, _rule, node in natRules() }
+    found |= { nameLab( node ) for _ipt, _table, _rule, node in fwRules() }
     for group in re.findall( r' group (\d+) ', co(
             [ 'ip', '-o', 'link', 'show' ], universal_newlines=True ) ):
         if int( group ) >> 16 == 0x636e:
@@ -225,10 +229,10 @@ class Cleanup:
                 sh( 'firewall-cmd -q --zone=trusted --remove-interface=%s'
                     % intf )
 
-        info( "*** Removing the NAT rules of %s\n" % name )
-        for table, rule, node in natRules():
+        info( "*** Removing the firewall rules of %s\n" % name )
+        for ipt, table, rule, node in fwRules():
             if nameLab( node ) == lab:
-                sh( 'iptables -t %s -D %s' % ( table, rule ) )
+                sh( '%s -t %s -D %s' % ( ipt, table, rule ) )
 
         # Containernet should also cleanup pending Docker
         # Podman waits for the stop timeout before a forced removal kills

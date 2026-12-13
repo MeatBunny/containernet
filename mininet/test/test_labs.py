@@ -422,6 +422,28 @@ class testLabs( unittest.TestCase ):
         self.assertEqual(
             quietRun( 'sysctl -n net.ipv4.ip_forward' ).strip(), '0' )
 
+    def testCleanupBridgeRules( self ):
+        """The cleanup of a lab removes the iptables and ip6tables rules of
+           its Linux bridges, and no rule of another lab"""
+        rule = ( '%s -A FORWARD -i %s -o %s -m comment '
+                 '--comment mininet-lxbr:%s -j ACCEPT' )
+        for ipt in 'iptables', 'ip6tables':
+            for name in 'ab.s1', 'cd.s1', 's1':
+                quietRun( rule % ( ipt, name, name, name ) )
+
+        def left():
+            "The bridges with rules, by command"
+            return [ sorted( set( re.findall( r'mininet-lxbr:([^\s"]+)',
+                                              quietRun( ipt + ' -S' ) ) ) )
+                     for ipt in ( 'iptables', 'ip6tables' ) ]
+        self.assertEqual( left(), [ [ 'ab.s1', 'cd.s1', 's1' ] ] * 2 )
+        cleanup( 'ab' )
+        self.assertEqual( left(), [ [ 'cd.s1', 's1' ] ] * 2 )
+        cleanup()
+        self.assertEqual( left(), [ [ 'cd.s1' ] ] * 2 )
+        cleanup( None )
+        self.assertEqual( left(), [ [], [] ] )
+
     def fullLab( self, lab ):
         """A started lab with the controller c0, the switches s1 and s2 of
            Open vSwitch with a link, the Linux bridge s3, h1 on s1 and the
