@@ -232,6 +232,11 @@ class MininetRunner:
         addDictOption( opts, TOPOS, TOPODEF, 'topo' )
         opts.add_option( '--clean', '-c', action='store_true',
                          default=False, help='clean and exit' )
+        opts.add_option( '--lab', type='string', default='',
+                         help='the id of the lab, two characters of a-z '
+                         'and 0-9. With -c: clean up only this lab' )
+        opts.add_option( '--all', action='store_true', default=False,
+                         help='with -c: clean up all labs' )
         opts.add_option( '--custom', action='callback',
                          callback=self.custom,
                          type='string',
@@ -313,7 +318,7 @@ class MininetRunner:
         opts = self.options
 
         if opts.clean:
-            cleanup()
+            cleanup( None if opts.all else opts.lab )
             exit()
 
         start = time.time()

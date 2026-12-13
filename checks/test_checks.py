@@ -158,7 +158,7 @@ def testCheck( script ):
     if rc == 77:
         pytest.skip( lastLine( out, 'SKIP:' ) )
     # A failed check can leave a network behind. The next check needs a clean system.
-    subprocess.run( [ 'sudo', 'env', 'PATH=' + env[ 'PATH' ], 'mn', '-c' ],
+    subprocess.run( [ 'sudo', 'env', 'PATH=' + env[ 'PATH' ], 'mn', '-c', '--all' ],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False )
     if rc == 75:
         pytest.fail( 'INFRA: ' + lastLine( out, 'INFRA:' ), pytrace=False )

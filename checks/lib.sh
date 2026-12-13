@@ -58,8 +58,8 @@ fail() { echo "FAIL: $*"; exit 1; }
 skip() { echo "SKIP: $*"; exit 77; }
 # need <condition text> <command...>: fail with the text if the command fails.
 need() { local t=$1; shift; "$@" || fail "$t"; }
-# clean_mn: remove each network that the check started. Use it in a trap.
-clean_mn() { root mn -c > /dev/null 2>&1 || true; }
+# clean_mn: remove each network that the check started, of each lab. Use it in a trap.
+clean_mn() { root mn -c --all > /dev/null 2>&1 || true; }
 # pkg_installed <package>: print the state and the version of an installed
 # package. Exit code 1 if it is not installed. dpkg on the Debian family, rpm
 # on Rocky Linux.
