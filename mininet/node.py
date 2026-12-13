@@ -91,6 +91,12 @@ class Node:
         self.privatePids = params.get( 'privatePids', False )
         # The name of the node outside the lab: lab.name, or the name
         self.lab = checkLab( params.get( 'lab', '' ) )
+        if not self.lab and re.match( r'[a-z0-9]{2}\.', self.name ):
+            raise Exception(
+                'node name %s: in a lab without an id, a node name must not '
+                'start with two characters of a-z and 0-9 and a dot, the '
+                'form of a node of a lab with an id. Rename the node or give '
+                'the lab an id' % self.name )
         self.labName = self.lab + '.' + self.name if self.lab else self.name
         # The name of the devices and the bridge of the node in the machine
         self.deployed_name = self.labName

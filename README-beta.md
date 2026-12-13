@@ -736,6 +736,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - `Link( fast=False )` is deprecated. It prints a warning and creates both ends of the link in the root namespace, as version 3 did, but fails with an error when an interface of the machine has the name of an end. Version 3 first deleted that interface. `Link.makeIntfPair()` no longer deletes interfaces by name unless it gets `deleteIntfs=True`. Leave `fast` out.
 - `mn -c` and `cleanup()` remove only the lab without an id, `mn -c --lab ab` and `cleanup( 'ab' )` one lab with an id, and `mn -c --all` and `cleanup( None )` each lab. Version 3 had no lab ids, and its `mn -c` removed each lab of the machine.
 - After an error or Ctrl-C, `mn` removes only its own lab, and nothing when it stops before it holds the id of its lab. Version 3 ran the cleanup of the whole machine.
+- A lab without an id refuses a node name that starts with two characters of `a-z` and `0-9` and a dot, such as `gw.lan`, with an error that names the rule. Such a name has the form of a node of a lab with an id, and the cleanup would take it for a node of the lab `gw`. Version 3 took such a name. Rename the node, for example `gw-lan`, or give the lab an id.
 - A second `mn` without `--lab` stops before it changes anything while the first one runs. Version 3 failed at the port of the controller and then removed the first lab.
 - `Mininet.iperf()` kills only the `iperf` processes in the network namespace of the server host. A Docker host and a host with `privatePids=True` see only their own processes, and there it kills each `iperf` as before. Version 3 killed each `iperf` of the machine.
 - A start of xterms keeps the X11 tunnels and the cookie files of other labs. Version 3 removed them all.
@@ -758,7 +759,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
   - The Docker hosts of all labs share the default network of the engine, so they can reach each other through it. `Containernet( dockerNetMode='none' )` keeps them off it.
   - A remote controller that two labs share sees equal datapath ids, because the id comes from the switch name. Give the switches of one lab other ids with `dpid=`.
   - `examples/internetinabox.py` runs once on a machine. A second start stops before it changes anything.
-  - In a lab without an id, do not start a node name with a lab id and a dot, such as `ab.h1`. The cleanup takes such a node for a node of the lab `ab`.
+  - A lab without an id refuses a node name that starts with two characters of `a-z` and `0-9` and a dot, such as `ab.h1` or `gw.lan`: the cleanup would take it for a node of the lab `ab` or `gw`. Rename the node or give the lab an id.
   - NetworkManager leaves alone each interface of the machine with a dot in the third place of its name, for example a bridge `br.lan`, after the install.
 - Podman needs Podman 5.7.0 or later and no Docker on the same machine. Debian 13 has Podman 5.4.2, so Containernet on Debian 13 needs Docker. Podman uses `podman-compose` from PyPI, see [doc/podman.md](doc/podman.md#install). [doc/podman.md](doc/podman.md) lists the supported systems and the differences from Docker.
 

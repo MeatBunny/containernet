@@ -172,6 +172,24 @@ class testLabs( unittest.TestCase ):
         self.assertEqual( labGroup( 'ab' ), 1668178274 )
         self.assertEqual( labGroup( '' ), 0 )
 
+    def testIdLikeNames( self ):
+        """A lab without an id refuses a node name that starts with two
+           characters of a-z and 0-9 and a dot, as gw.lan: the cleanup
+           would take it for a node of the lab gw. Other names with a dot
+           and such a name in a lab with an id work"""
+        net = Containernet( controller=None )
+        self.addCleanup( net.stop )
+        for name in 'gw.lan', '12.h1':
+            with self.assertRaisesRegex(
+                    Exception, '%s.*two characters of a-z and 0-9 and a dot'
+                    % re.escape( name ) ):
+                net.addHost( name )
+        self.assertEqual( pgrep( r'mininet:(gw\.lan|12\.h1)$' ), [] )
+        net.addHost( 'gwy.lan' )
+        other = Containernet( controller=None, lab='ab' )
+        self.addCleanup( other.stop )
+        self.assertEqual( other.addHost( 'gw.lan' ).labName, 'ab.gw.lan' )
+
     def checkLabNames( self, net, switches ):
         """The bridges, the ports and the ends in the nodes of a started
            lab have the names, the device group and the key of the lab"""
