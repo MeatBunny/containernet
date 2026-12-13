@@ -48,7 +48,7 @@ The DHCP server gives addresses from the upper half of each subnet, with `r1` as
 Not tested.
 
 ```
-sudo env PATH="$PATH" python3 examples/vmnet.py --dhcp s1 enp2s0=s1 enp3s0=s1
+sudo venv/bin/python3 examples/vmnet.py --dhcp s1 enp2s0=s1 enp3s0=s1
 ```
 
 ## Situation 1: Containernet inside a VM
@@ -158,7 +158,7 @@ Not tested.
 
 ```
 sudo ip addr flush dev vboxnet0
-sudo env PATH="$PATH" python3 examples/vmnet.py vboxnet0=s1
+sudo venv/bin/python3 examples/vmnet.py vboxnet0=s1
 ```
 
 ### A VM that starts after the lab

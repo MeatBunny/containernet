@@ -8,7 +8,7 @@ compose.yaml. lab.yaml gives that bridge the name cnet-app0. The lab
 container d1 has an address in the upper half of the subnet.
 
     sudo docker compose -f compose.yaml -f lab.yaml up -d
-    sudo env PATH="$PATH" python3 lab.py
+    sudo ../../venv/bin/python3 lab.py
     containernet> d1 curl -s tftp://172.30.0.10/marker
     containernet> exit
     sudo docker compose -f compose.yaml -f lab.yaml down

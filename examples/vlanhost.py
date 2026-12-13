@@ -6,8 +6,8 @@ Dependencies:
     This class depends on the "ip" command from the "iproute2" package
 
 Usage (example uses VLAN ID=1000):
-    From the command line:
-        sudo env PATH="$PATH" mn --custom vlanhost.py --host vlan,vlan=1000
+    From the command line, in the examples directory:
+        sudo ../venv/bin/mn --custom vlanhost.py --host vlan,vlan=1000
 
     From a script (see exampleUsage function below):
         from functools import partial
@@ -18,8 +18,8 @@ Usage (example uses VLAN ID=1000):
         host = partial( VLANHost, vlan=1000 )
         net = Mininet( host=host, ... )
 
-    Directly running this script:
-        sudo env PATH="$PATH" python vlanhost.py 1000
+    Directly running this script, in the examples directory:
+        sudo ../venv/bin/python3 vlanhost.py 1000
 
 """
 

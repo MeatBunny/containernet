@@ -38,13 +38,13 @@ networks:
           ip_range: 172.30.0.0/25
 ```
 
-The commands for step 3 and the example lab:
+The commands for step 3 and the example lab, in the directory `examples/compose_network/`:
 
 Tested.
 
 ```
 sudo docker compose -f compose.yaml -f lab.yaml up -d
-sudo env PATH="$PATH" python3 lab.py
+sudo ../../venv/bin/python3 lab.py
 ```
 
 The lines of the topology script for steps 4 and 5:

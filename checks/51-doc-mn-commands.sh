@@ -1,5 +1,5 @@
 #!/bin/bash
-# The commands of the docstrings of mininet/mn.py and examples/vlanhost.py run as written with sudo env PATH="$PATH" from the directories they name, also with a space in PATH, no file shows the unquoted form, and the example names of examples/README.md exist
+# The commands of the docstrings of mininet/mn.py and examples/vlanhost.py run as written, with sudo and the path of the program in the venv, from the directories they name; sudo env PATH="$PATH" keeps a PATH with a space, no file shows the unquoted form, and the example names of examples/README.md exist
 . "$CHECKS/lib.sh"
 trap clean_mn EXIT
 
@@ -7,24 +7,24 @@ run() {   # <directory> <documented command> <stdin text>: run the command as ro
     local dir=$1 cmd=$2 in=$3
     echo "== in $dir: $cmd"
     grep -Fq "$cmd" "$doc" || fail "the documentation has no line: $cmd"
-    ( cd "$D/$dir" && printf "$in" | root ${cmd#sudo env PATH=\"\$PATH\" } ) > "$CHECK_DIR/out.log" 2>&1; rc=$?
+    ( cd "$D/$dir" && printf "$in" | bash -c "$cmd" ) > "$CHECK_DIR/out.log" 2>&1; rc=$?
     grep -E 'Usage|Results|Error|rror:' "$CHECK_DIR/out.log" | head -n 5; echo "exit code $rc"
     [ "$rc" = 0 ] || { tail -n 5 "$CHECK_DIR/out.log"; fail "exit code $rc: $cmd"; }
 }
 doc=$D/mininet/mn.py
-run . 'sudo env PATH="$PATH" mn -h' ''
+run . 'sudo venv/bin/mn -h' ''
 grep -q '^Usage: mn' "$CHECK_DIR/out.log" || fail "mn -h printed no usage"
 # The CLI of mn starts before the switch connects to its controller (no --wait).
 # The CLI command wait waits for that, as vlanhost.py 1000 does with waitConnected.
-run . 'sudo env PATH="$PATH" mn --custom examples/vlanhost.py --host vlan,vlan=1000' 'h1 ip -o link\nwait\npingall\nexit\n'
+run . 'sudo venv/bin/mn --custom examples/vlanhost.py --host vlan,vlan=1000' 'h1 ip -o link\nwait\npingall\nexit\n'
 grep -q 'h1-eth0.1000' "$CHECK_DIR/out.log" && grep -q 'Results: 0% dropped' "$CHECK_DIR/out.log" || fail "no VLAN interface or pingall lost packets"
 doc=$D/examples/vlanhost.py
-run examples 'sudo env PATH="$PATH" mn --custom vlanhost.py --host vlan,vlan=1000' 'h1 ip -o link\nwait\npingall\nexit\n'
+run examples 'sudo ../venv/bin/mn --custom vlanhost.py --host vlan,vlan=1000' 'h1 ip -o link\nwait\npingall\nexit\n'
 grep -q 'h1-eth0.1000' "$CHECK_DIR/out.log" && grep -q 'Results: 0% dropped' "$CHECK_DIR/out.log" || fail "no VLAN interface or pingall lost packets"
-run examples 'sudo env PATH="$PATH" python vlanhost.py 1000' 'h1 ip -o link\npingall\nexit\n'
+run examples 'sudo ../venv/bin/python3 vlanhost.py 1000' 'h1 ip -o link\npingall\nexit\n'
 grep -q 'h1-eth0.1000' "$CHECK_DIR/out.log" && grep -q 'Results: 0% dropped' "$CHECK_DIR/out.log" || fail "no VLAN interface or pingall lost packets"
 
-echo "== the quoted form keeps a PATH with a space, the unquoted form does not"
+echo "== the quoted form of sudo env PATH keeps a PATH with a space, the unquoted form does not"
 c='sudo env PATH="$PATH" mn -h'
 ( PATH="/nonexistent/a b:$PATH"; eval "$c" ) > "$CHECK_DIR/space.log" 2>&1; rc=$?
 echo "$c: exit code $rc"; [ "$rc" = 0 ] && grep -q '^Usage: mn' "$CHECK_DIR/space.log" || fail "the quoted form failed with a space in PATH: $(tail -n 2 "$CHECK_DIR/space.log")"
@@ -47,4 +47,4 @@ for f in $(sed -n 's/^#### \(.*\):$/\1/p' examples/README.md | tr -d ','); do
 done
 [ "$n" -ge "$h" ] || fail "only $n names checked in $h headers"
 echo "all $h headers name existing files ($n names), among them $(ls examples/multilink.py)"
-pass "mn -h, both vlanhost forms of mn --custom, python vlanhost.py 1000: VLAN 1000, 0% dropped; quoted PATH with a space works, no unquoted form in the tree"
+pass "mn -h, both vlanhost forms of mn --custom, python3 vlanhost.py 1000: VLAN 1000, 0% dropped; quoted PATH with a space works, no unquoted form in the tree"

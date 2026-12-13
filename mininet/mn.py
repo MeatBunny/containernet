@@ -4,12 +4,12 @@
 Mininet runner
 author: Brandon Heller (brandonh@stanford.edu)
 
-To see options:
-  sudo env PATH="$PATH" mn -h
+To see options, in the containernet directory:
+  sudo venv/bin/mn -h
 
 Example to pull custom params (topo, switch, etc.) from a file,
 run in the containernet directory:
-  sudo env PATH="$PATH" mn --custom examples/vlanhost.py --host vlan,vlan=1000
+  sudo venv/bin/mn --custom examples/vlanhost.py --host vlan,vlan=1000
 """
 
 import os
