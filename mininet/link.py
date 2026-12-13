@@ -26,7 +26,7 @@ Link: basic link class for creating veth pairs
 
 import re
 
-from mininet.log import info, error, debug
+from mininet.log import info, error, debug, warn
 from mininet.util import canonicalIntfName, makeIntfPair, removedAttr
 
 # Make pylint happy:
@@ -459,6 +459,7 @@ class Link:
            intfName2: node2  interface name (optional)
            params1: parameters for interface 1 (optional)
            params2: parameters for interface 2 (optional)
+           fast: deprecated, each link takes the same path
            **params: additional parameters for both interfaces"""
 
         # This is a bit awkward; it seems that having everything in
@@ -483,14 +484,13 @@ class Link:
         params1.update( params )
         params2.update( params )
 
-        self.fast = fast
-        if fast:
-            params1.setdefault( 'moveIntfFn', self._ignore )
-            params2.setdefault( 'moveIntfFn', self._ignore )
-            self.makeIntfPair( intfName1, intfName2, addr1, addr2,
-                               node1, node2, deleteIntfs=False )
-        else:
-            self.makeIntfPair( intfName1, intfName2, addr1, addr2 )
+        if not fast:
+            warn( 'Link( fast=False ) is deprecated in Containernet 4.0. '
+                  'It makes the same link as the default. Leave it out.\n' )
+        params1.setdefault( 'moveIntfFn', self._ignore )
+        params2.setdefault( 'moveIntfFn', self._ignore )
+        self.makeIntfPair( intfName1, intfName2, addr1, addr2,
+                           node1, node2, deleteIntfs=False )
 
         if not cls1:
             cls1 = intf

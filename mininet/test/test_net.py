@@ -114,6 +114,23 @@ class testNet( unittest.TestCase ):
         net.stop()
         self.assertEqual( loss, 0 )
 
+    def testLinkNotFastKeepsDevice( self ):
+        """addLink() with fast=False leaves a device of the machine with
+           the name of an end alone, and warns that fast is deprecated"""
+        quietRun( 'ip link add h1-eth0 type dummy' )
+        net = Mininet( controller=None )
+        h1, h2 = net.addHost( 'h1' ), net.addHost( 'h2' )
+        with self.assertLogs( 'mininet', level='WARNING' ) as logs:
+            net.addLink( h1, h2, fast=False )
+            # In the block, so that a deleted device fails here
+            device = quietRun( 'ip -d link show h1-eth0' )
+            self.assertIn( 'dummy', device )
+        net.start()
+        loss = net.ping( [ h1, h2 ] )
+        net.stop()
+        self.assertEqual( loss, 0 )
+        self.assertIn( 'fast=False', logs.output[ 0 ] )
+
     def testIperfKeepsOtherIperf( self ):
         """iperf() of plain hosts leaves an iperf of the machine alone:
            it kills only the iperf of the network namespace of the server"""
