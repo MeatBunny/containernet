@@ -491,7 +491,7 @@ class testLabs( unittest.TestCase ):
                 want = list( full if lab in labs else none )
                 if want[ 3 ]:
                     want[ 3 ] = [ want[ 3 ][ 0 ] % ( lab + '.' if lab
-                                                    else '' ) ]
+                                                     else '' ) ]
                 self.assertEqual( self.leftOf( lab ), tuple( want ),
                                   'the lab %r' % lab )
 
