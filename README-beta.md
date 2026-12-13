@@ -371,6 +371,73 @@ A Docker Compose project can join a lab without changes to its own files. A smal
 sudo venv/bin/python3 examples/internetinabox.py --libvirt
 ```
 
+In recorded runs on Ubuntu 26.04 with 4 vCPUs, 7.7 GiB of memory and Docker 29.10.2, the CLI prompt came in under 35 seconds. The whole internet was routed, with all 122 BGP sessions and 47 IS-IS adjacencies up, 36 to 38 seconds after the command. The stop took about 11 seconds. The home PCs have their address and DNS server at the prompt. In the home PC behind OpenWrt, the name of the rented server resolved about 37 seconds after the command, on Ubuntu 24.04. In seven test runs on Ubuntu 24.04 and Debian 13, the lab with `--sealed` started in 34 to 37 seconds. The guide has the size of the machine in [Preconditions](doc/internetinabox.md#preconditions) and the closed network in [The sealed mode](doc/internetinabox.md#the-sealed-mode).
+
+#### A trace and two failover tests
+
+This trace goes from the home PC behind OpenWrt to a rented server of the hosting provider, across four autonomous systems. The images have no `traceroute`, so the trace is `ping` with a growing TTL. The names come from the DNS of the lab. The round trip of 71 ms comes from the delays of the long lines.
+
+```
+$ sudo env PATH="$PATH" python3 examples/internetinabox.py
+...
+*** Starting FRR in 34 routers
+...
+*** Starting CLI:
+containernet> homepc for t in $(seq 1 24); do r=$(ping -4 -c 1 -W 2 -t $t vps1.bigcloud.example | grep -m 1 -E '^From|bytes from'); echo "$t $r"; case $r in *bytes*) break;; esac; done
+1 From OpenWrt.home1.cust.homeisp.example (192.168.148.1) icmp_seq=1 Time to live exceeded
+2 From edge1.homeisp.example (198.18.65.1) icmp_seq=1 Time to live exceeded
+3 From agg1.homeisp.example (198.18.65.6) icmp_seq=1 Time to live exceeded
+4 From core1.homeisp.example (198.18.65.26) icmp_seq=1 Time to live exceeded
+5 From border.homeisp.example (198.18.65.38) icmp_seq=1 Time to live exceeded
+6 From edge1.westcarrier.example (198.18.81.1) icmp_seq=1 Time to live exceeded
+7 From core1.westcarrier.example (198.18.81.6) icmp_seq=1 Time to live exceeded
+8 From core4.westcarrier.example (198.18.81.25) icmp_seq=1 Time to live exceeded
+9 From peer.westcarrier.example (198.18.81.29) icmp_seq=1 Time to live exceeded
+10 From peer.eastcarrier.example (198.18.81.38) icmp_seq=1 Time to live exceeded
+11 From core2.eastcarrier.example (198.18.97.6) icmp_seq=1 Time to live exceeded
+12 From core3.eastcarrier.example (198.18.97.14) icmp_seq=1 Time to live exceeded
+13 From edge1.eastcarrier.example (198.18.97.25) icmp_seq=1 Time to live exceeded
+14 From border.bigcloud.example (198.18.97.34) icmp_seq=1 Time to live exceeded
+15 From core1.bigcloud.example (240.0.1.2) icmp_seq=1 Time to live exceeded
+16 From gw-servers.bigcloud.example (240.0.1.13) icmp_seq=1 Time to live exceeded
+17 64 bytes from vps1.bigcloud.example (203.0.113.10): icmp_seq=1 ttl=48 time=71.0 ms
+```
+
+Then two failover tests cut a link on purpose, while the home PC pings the server every 50 ms. First a long line inside Tier-1 network A is cut, and IS-IS moves the traffic to the other line. Then the peering link between the two Tier-1 networks is cut, and BGP picks the path through AS 64500. That path has 18 routers, and the round trip grows from 71 to 81 ms.
+
+```
+containernet> homepc ping -4 -n -D -i 0.05 vps1.bigcloud.example > /tmp/p1.log 2>&1 &
+...
+containernet> link t1acore4 t1acore1 down
+...
+containernet> link t1apeer t1bpeer down
+containernet> t1aedge vtysh -c 'show bgp ipv4 unicast 203.0.113.0/24'
+BGP routing table entry for 203.0.113.0/24, version 180
+Paths: (2 available, best #1, table default)
+...
+  64500 64499 64498
+    198.18.80.3 (metric 40) from 198.18.80.8 (198.18.80.3)
+      Origin IGP, localpref 100, valid, internal, multipath, best (Neighbor IP)
+...
+containernet> homepc tail -n 4 /tmp/p1.log
+--- vps1.bigcloud.example ping statistics ---
+1022 packets transmitted, 1013 received, +7 errors, 0.880626% packet loss, time 51731ms
+rtt min/avg/max/mdev = 70.410/74.003/106.050/4.983 ms, pipe 3
+```
+
+This command finds the gaps of more than 0.15 seconds between replies in the ping log. The timestamps come from `ping -D`, with one probe every 50 ms:
+
+```
+containernet> homepc awk '/bytes from/ { t = substr($1, 2, length($1) - 2); match($0, /icmp_seq=[0-9]+/); s = substr($0, RSTART + 9, RLENGTH - 9); if (pt && t - pt > 0.15) printf "no reply for %.2f s: after icmp_seq %d at %.3f, next icmp_seq %d at %.3f\n", t - pt, ps, pt, s, t; pt = t; ps = s }' /tmp/p1.log
+```
+
+```
+no reply for 0.15 s: after icmp_seq 100 at 1797110800.812, next icmp_seq 103 at 1797110800.965
+no reply for 0.36 s: after icmp_seq 464 at 1797110819.243, next icmp_seq 471 at 1797110819.606
+```
+
+The first gap is the cut inside Tier-1 network A, the second the cut of the peering link. Both ends saw the link go down, so no timer had to expire. 5 of the 6 lost probes in the second gap died in a short routing loop while BGP converged. The 7 "errors" are ICMP errors from the routers. Both links came back up during the same ping, with no gap over 0.15 seconds.
+
 ### Podman as a second engine
 
 The playbook option `-e containernet_engine=podman` installs Podman instead of Docker. The Python code still talks to the Docker API, and Podman offers the same API on its socket. Podman support is best effort. Docker stays the default. [doc/podman.md](doc/podman.md) has the details.

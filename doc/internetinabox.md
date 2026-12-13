@@ -564,7 +564,7 @@ Limits of the sealed mode:
 `testSealed` in `examples/test/test_internetinabox.py` checks the sealed mode.
 From each kind of node, it sends packets to an outside address by the routes of the node.
 They reach `uplinknat` and stop there.
-It also sends raw frames from a node on each bridge and switch, to the bridge, to all, and as link-local multicast, to the outside and to the host.
+It also sends raw frames from a node on each bridge of the lab and from `servergw` on the switch `s4`, to the bridge, to all, and as link-local multicast, to the outside and to the host.
 For this part, it turns the reverse path filter of the host off.
 No packet leaves the host, and the host takes none of them.
 The same frame from a VM stand-in on a bridge without the seal reaches the host, so a firewall of the host that drops the frame fails the test.
