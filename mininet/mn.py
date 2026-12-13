@@ -34,7 +34,7 @@ from mininet.topo import ( SingleSwitchTopo, LinearTopo,
                            SingleSwitchReversedTopo, MinimalTopo )
 from mininet.topolib import TreeTopo, TorusTopo
 from mininet.util import ( customClass, specialClass, splitArgs, buildTopo,
-                           removed )
+                           removed, checkLab, lockLab, LabInUse )
 
 
 # built in topologies, created only when run
@@ -150,11 +150,14 @@ def removedOption( _option, optStr, *_args ):
 class MininetRunner:
     "Build, setup, and run Mininet."
 
+    lab = ''  # the lab of the run, for the cleanup of main()
+
     def __init__( self ):
         "Init."
         self.options = None
         self.args = None  # May be used someday for more CLI scripts
         self.validate = None
+        self.lock = None  # the lock of the lab without an id
 
         self.parseArgs()
         self.setup()
@@ -234,7 +237,8 @@ class MininetRunner:
                          default=False, help='clean and exit' )
         opts.add_option( '--lab', type='string', default='',
                          help='the id of the lab, two characters of a-z '
-                         'and 0-9. With -c: clean up only this lab' )
+                         'and 0-9, so that several labs run on one machine. '
+                         'With -c: clean up only this lab' )
         opts.add_option( '--all', action='store_true', default=False,
                          help='with -c: clean up all labs' )
         opts.add_option( '--custom', action='callback',
@@ -255,8 +259,9 @@ class MininetRunner:
         opts.add_option( '--verbosity', '-v', type='choice',
                          choices=list( LEVELS.keys() ), default = 'info',
                          help = '|'.join( LEVELS.keys() )  )
-        opts.add_option( '--listenport', type='int', default=6654,
-                         help='base port for passive switch listening' )
+        opts.add_option( '--listenport', type='int', default=None,
+                         help='base port for passive switch listening '
+                         '(6654, none in a lab with an id)' )
         opts.add_option( '--nolistenport', action='store_true',
                          default=False, help="don't use passive listening " +
                          "port")
@@ -290,6 +295,10 @@ class MininetRunner:
                          callback=removedOption, help=SUPPRESS_HELP )
 
         self.options, self.args = opts.parse_args()
+        try:
+            MininetRunner.lab = checkLab( self.options.lab )
+        except Exception as e:  # pylint: disable=broad-except
+            opts.error( str( e ) )
 
         # We don't accept extra arguments after the options
         if self.args:
@@ -320,6 +329,10 @@ class MininetRunner:
         if opts.clean:
             cleanup( None if opts.all else opts.lab )
             exit()
+
+        # One lab without an id at a time: Mininet takes the lock of an id
+        if not opts.lab:
+            self.lock = lockLab( '' )
 
         start = time.time()
 
@@ -354,6 +367,9 @@ class MininetRunner:
 
         if opts.nolistenport:
             opts.listenport = None
+        elif opts.listenport is None and not opts.lab:
+            # A second lab would ask Open vSwitch for open ports
+            opts.listenport = 6654
 
         # Wait for controllers to connect unless we're running null test
         if ( opts.test and opts.test != [ 'none' ] and
@@ -366,7 +382,7 @@ class MininetRunner:
                       xterms=opts.xterms, autoSetMacs=opts.mac,
                       autoStaticArp=opts.arp, autoPinCpus=opts.pin,
                       waitConnected=opts.wait,
-                      listenPort=opts.listenport )
+                      listenPort=opts.listenport, lab=opts.lab )
 
         if opts.ensure_value( 'nat', False ):
             with open( '/etc/resolv.conf' ) as f:
@@ -399,9 +415,14 @@ class MininetRunner:
 def main():
     try:
         MininetRunner()
+    except LabInUse as e:
+        # The lab of the run belongs to another process: no cleanup
+        error( '%s%s\n' % ( e, '' if MininetRunner.lab else
+                             '. Give this lab an id with --lab' ) )
+        exit( 1 )
     except KeyboardInterrupt:
         info( "\n\nKeyboard Interrupt. Shutting down and cleaning up...\n\n")
-        cleanup()
+        cleanup( MininetRunner.lab )
     except Exception:  # pylint: disable=broad-except
         # Print exception
         type_, val_, trace_ = sys.exc_info()
@@ -414,7 +435,7 @@ def main():
         import traceback
         stackTrace = traceback.format_exc()
         debug( stackTrace + "\n" )
-        cleanup()
+        cleanup( MininetRunner.lab )
         exit( 1 )
 
 

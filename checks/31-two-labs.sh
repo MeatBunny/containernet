@@ -1,0 +1,150 @@
+#!/bin/bash
+# Labs with the same node names run at the same time with mn --lab: each pings, a failed or refused mn leaves the other labs alone, mn -c keeps the labs with an id, mn -c --lab removes one lab, and mn -c --all removes all
+. "$CHECKS/lib.sh"
+declare -A LP
+# ended <pid>: wait at most 60 s for the end of the process
+ended() { local _; for _ in $(seq 120); do [ -e /proc/$1 ] || return 0; sleep 0.5; done; return 1; }
+finish() {
+    local l
+    for l in 99 ab cd - mn; do touch "$CHECK_DIR/stop-$l"; done
+    for l in "${!LP[@]}"; do ended "${LP[$l]}" || sudo kill -9 "${LP[$l]}"; done
+    clean_mn
+}
+trap finish EXIT
+
+# lab.py <id or -> <ipBase>: a lab that stays up until stop-<id or -> exists. The
+# longest names: a switch name of 12 characters, a switch of 7 characters
+# with port 9 in the namespace of the machine, a NAT of 7 characters.
+cat > "$CHECK_DIR/lab.py" <<'EOF'
+import os, sys, time
+from mininet.net import Containernet
+from mininet.node import Controller
+from mininet.log import setLogLevel
+setLogLevel( 'warning' )
+lab, d = sys.argv[ 1 ].strip( '-' ), os.path.dirname( sys.argv[ 0 ] )
+net = Containernet( controller=Controller, lab=lab, ipBase=sys.argv[ 2 ],
+                    waitConnected=True )
+net.addController( 'c0' )
+sa, sb = net.addSwitch( 'sw0123456789' ), net.addSwitch( 'sw01234' )
+net.addLink( sa, sb )
+net.addLink( net.addHost( 'h1' ), sa )
+net.addLink( net.addHost( 'h2' ), sb, port2=9 )
+net.addNAT( 'nat0123', connect=sa )
+net.start()
+with open( '%s/up-%s' % ( d, sys.argv[ 1 ] ), 'w' ) as f:
+    f.write( net[ 'h2' ].IP() )
+while not os.path.exists( '%s/stop-%s' % ( d, sys.argv[ 1 ] ) ):
+    time.sleep( 0.2 )
+net.stop()
+EOF
+# start <id or -> <ipBase>: start lab.py and wait until it runs
+start() {
+    root python3 "$CHECK_DIR/lab.py" "$1" "$2" > "$CHECK_DIR/lab-$1.log" 2>&1 &
+    LP[$1]=$!
+    for _ in $(seq 120); do [ -s "$CHECK_DIR/up-$1" ] && return; sleep 0.5; done
+    cat "$CHECK_DIR/lab-$1.log"; fail "the lab $1 did not start"
+}
+# pings <id or -> [address]: h1 of the lab pings h2 through util/m
+pings() {
+    local p=${1#-}; p=${p:+$p.}
+    util/m "${p}h1" ping -c1 -W2 "${2:-$(cat "$CHECK_DIR/up-$1")}" > /dev/null 2>&1
+}
+# left <id or -> [logs]: the objects of the lab that are left, by their
+# marks. A stop keeps the log files, mn -c removes them: with logs also them.
+left() {
+    local id=${1#-} g n
+    if [ -n "$id" ]; then
+        g=$(( (0x63 << 24) | (0x6e << 16) | ($(printf %d "'${id:0:1}") << 8) | $(printf %d "'${id:1:1}") ))
+        pgrep -af "^bash --norc --noediting -is mininet:$id\\." | sed 's/^/shell: /'
+        ip -o link show group $g | awk -F': ' '{print "device: " $2}'
+        [ -z "${2:-}" ] || sudo ls /var/log/mininet 2> /dev/null | grep "^$id\\." | sed 's/^/log: /'
+    else
+        pgrep -af '^bash --norc --noediting -is mininet:[^.]+$' | sed 's/^/shell: /'
+        ip -o link show group default | grep -o '[^ ]*-eth[0-9]*' | sed 's/^/device: /'
+        [ -z "${2:-}" ] || sudo ls /var/log/mininet 2> /dev/null | grep -Ev '^[a-z0-9]{2}\..+\.log$' | sed 's/^/log: /'
+    fi
+    for n in $(sudo ovs-vsctl list-br); do
+        [ -n "$(sudo ovs-vsctl br-get-external-id "$n" containernet)" ] &&
+            [ "$(sudo ovs-vsctl br-get-external-id "$n" containernet-lab)" = "$id" ] && echo "bridge: $n"
+    done
+}
+bad=()
+# gone <id or -> <text> [logs]: nothing of the lab is left
+gone() { local l; l=$(left "$1" "${3:-}"); [ -z "$l" ] || { echo "$l" | sed 's/^/  /'; bad+=( "$2: objects of the lab $1 left" ); }; }
+# up <text> <id or ->...: each lab pings
+up() { local t=$1 l; shift; for l; do pings "$l" && echo "  the lab $l pings" || bad+=( "$t: the lab $l does not ping" ); done; }
+
+echo "== 1: the labs 99 and ab and a lab without an id with the longest names"
+start 99 198.18.20.0/24; start ab 198.18.21.0/24; start - 198.18.22.0/24
+ip -o link show | grep -o ' 99\.[^:@]*' | tr '\n' ' '; echo
+up "phase 1" 99 ab -
+for n in 99.sw0123456789 99.sw01234-eth9 99.nat0123-eth0 sw0123456789 nat0123-eth0; do
+    ip link show "$n" > /dev/null 2>&1 || bad+=( "phase 1: no device $n" )
+done
+touch "$CHECK_DIR/stop-99" "$CHECK_DIR/stop--"
+ended "${LP[99]}" && ended "${LP[-]}" || bad+=( "phase 1: the labs 99 and - did not stop" )
+gone 99 "phase 1"; gone - "phase 1"
+start cd 198.18.23.0/24
+
+echo "== 2: four mn --lab at once"
+mp=()
+for id in ef gh 12 x9; do
+    root mn --lab $id --topo linear,3 --test pingall > "$CHECK_DIR/mn-$id.log" 2>&1 &
+    mp+=( $! )
+done
+wait "${mp[@]}"
+for id in ef gh 12 x9; do
+    r=$(grep -o 'Results: [0-9]*% dropped' "$CHECK_DIR/mn-$id.log"); echo "  mn --lab $id: ${r:-no result}"
+    [ "$r" = 'Results: 0% dropped' ] || { tail -n 5 "$CHECK_DIR/mn-$id.log"; bad+=( "phase 2: mn --lab $id did not ping" ); }
+    gone $id "phase 2"
+done
+
+echo "== 3: mn --lab ab again"
+root mn --lab ab --test none > "$CHECK_DIR/mn-ab.log" 2>&1; rc=$?
+echo "  exit code $rc: $(grep -i 'lab' "$CHECK_DIR/mn-ab.log" | head -n 1)"
+[ $rc = 1 ] && grep -q 'a lab with the id ab runs already' "$CHECK_DIR/mn-ab.log" || bad+=( "phase 3: the second mn --lab ab was not refused with LabInUse" )
+up "phase 3" ab
+
+echo "== 4: mn --lab ef with a foreign listener on its controller port"
+port=$((16653 + 36 * 14 + 15))
+socat TCP-LISTEN:$port,fork,reuseaddr EXEC:true & sp=$!
+sleep 0.5
+root mn --lab ef --test none > "$CHECK_DIR/mn-ef.log" 2>&1; rc=$?
+kill $sp
+echo "  exit code $rc: $(grep -m 1 'port' "$CHECK_DIR/mn-ef.log")"
+[ $rc = 1 ] || bad+=( "phase 4: mn --lab ef did not fail, exit code $rc" )
+up "phase 4" ab cd
+gone ef "phase 4" logs
+
+echo "== 5: two mn without --lab"
+printf 'sh while [ ! -e %s/stop-mn ]; do sleep 0.2; done\nexit\n' "$CHECK_DIR" > "$CHECK_DIR/cli.txt"
+root mn --topo single,2 < "$CHECK_DIR/cli.txt" > "$CHECK_DIR/mn-1.log" 2>&1 & mp=$!
+# Up when h1 pings: the switch waits for the controller
+for _ in $(seq 60); do pings - 10.0.0.2 && break; sleep 0.5; done
+root mn --test none > "$CHECK_DIR/mn-2.log" 2>&1; rc=$?
+echo "  exit code $rc: $(grep -i 'lab' "$CHECK_DIR/mn-2.log" | head -n 1)"
+[ $rc = 1 ] && grep -q 'a lab without an id runs already' "$CHECK_DIR/mn-2.log" || bad+=( "phase 5: the second mn was not refused with LabInUse" )
+pings - 10.0.0.2 && echo "  the first mn pings" || bad+=( "phase 5: the first mn does not ping" )
+
+echo "== 6: mn -c"
+root mn -c > "$CHECK_DIR/clean.log" 2>&1 || bad+=( "phase 6: mn -c failed" )
+tail -n 2 "$CHECK_DIR/clean.log" | sed 's/^/  /'
+gone - "phase 6" logs
+touch "$CHECK_DIR/stop-mn"
+ended $mp || bad+=( "phase 6: the first mn did not end after mn -c" )
+up "phase 6" ab cd
+grep -q 'left: ab cd\.' "$CHECK_DIR/clean.log" || bad+=( "phase 6: mn -c did not name the labs ab and cd" )
+
+echo "== 7: mn -c --lab ab"
+root mn -c --lab ab > "$CHECK_DIR/clean.log" 2>&1 || bad+=( "phase 7: mn -c --lab ab failed" )
+tail -n 2 "$CHECK_DIR/clean.log" | sed 's/^/  /'
+gone ab "phase 7" logs
+up "phase 7" cd
+
+echo "== 8: mn -c --all"
+root mn -c --all > "$CHECK_DIR/clean.log" 2>&1 || bad+=( "phase 8: mn -c --all failed" )
+for l in ab cd -; do gone $l "phase 8" logs; done
+
+for b in "${bad[@]}"; do echo "BAD: $b"; done
+[ ${#bad[@]} = 0 ] || fail "${#bad[@]} faults (BAD lines above)"
+pass "the labs ran at once and pinged, a failed or refused mn left the other labs alone, mn -c kept the labs with an id, mn -c --lab ab removed only ab, and mn -c --all removed all"
