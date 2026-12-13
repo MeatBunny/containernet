@@ -2114,7 +2114,8 @@ class Controller( Node ):
 
     def __init__( self, name, inNamespace=False, command='ovs-testcontroller',
                   cargs='ptcp:%d', cdir=None, ip="127.0.0.1",
-                  port=6653, protocol='tcp', verbose=False, **params ):
+                  port=None, protocol='tcp', verbose=False, **params ):
+        """port: the listen port, by default defaultPort()"""
         self.command = command
         self.cargs = cargs
         if verbose:
@@ -2125,11 +2126,16 @@ class Controller( Node ):
             ip, port = ip.split( ':' )
             port = int( port )
         self.ip = ip
-        self.port = port
         self.protocol = protocol
         Node.__init__( self, name, inNamespace=inNamespace,
                        ip=ip, **params  )
+        self.port = port if port is not None else self.defaultPort()
         self.checkListening()
+
+    def defaultPort( self ):
+        """The default port: 6653, in a lab with an id a port of its own,
+           16653 + the id as a number in base 36"""
+        return 16653 + int( self.lab, 36 ) if self.lab else 6653
 
     def checkListening( self ):
         "Make sure no controllers are running on our port"
@@ -2148,9 +2154,10 @@ class Controller( Node ):
 
     def start( self ):
         """Start <controller> <args> on controller.
-           Log to /var/log/mininet/cN.log"""
+           Log to /var/log/mininet/cN.log, in a lab with an id
+           /var/log/mininet/<id>.cN.log"""
         pathCheck( self.command )
-        cout = LOGDIR + '/' + self.name + '.log'
+        cout = LOGDIR + '/' + self.labName + '.log'
         self.cmd( 'mkdir -p ' + LOGDIR )
         if self.cdir is not None:
             self.cmd( 'cd ' + self.cdir )
@@ -2213,6 +2220,10 @@ class RemoteController( Controller ):
     def start( self ):
         "Overridden to do nothing."
         return
+
+    def defaultPort( self ):
+        "None: checkListening() probes the usual ports"
+        return None
 
     # pylint: disable=arguments-differ
     def stop( self ):

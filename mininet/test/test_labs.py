@@ -11,7 +11,7 @@ import unittest
 
 from mininet.clean import cleanup
 from mininet.net import Containernet
-from mininet.node import OVSBridge, CPULimitedHost
+from mininet.node import OVSBridge, OVSSwitch, CPULimitedHost, Controller
 from mininet.nodelib import LinuxBridge
 from mininet.util import LabInUse, labGroup, quietRun
 
@@ -224,6 +224,32 @@ class testLabs( unittest.TestCase ):
         self.assertEqual( out.strip(), '0::/ab.h2' )
         for net in nets:
             net.stop()
+
+
+    def testControllers( self ):
+        """The default controllers of the lab ab and of a lab without an
+           id run at once on 17024 and 6653, and both labs ping. The log
+           of ab is /var/log/mininet/ab.c0.log. port= wins"""
+        nets = []
+        for lab in 'ab', '':
+            net = Containernet( controller=Controller, lab=lab,
+                                waitConnected=True )
+            self.addCleanup( net.stop )
+            net.addController( 'c0' )
+            s1 = net.addSwitch( 's1', cls=OVSSwitch )
+            for h in 'h1', 'h2':
+                net.addLink( net.addHost( h ), s1 )
+            net.start()
+            nets.append( net )
+        self.assertEqual( [ net[ 'c0' ].port for net in nets ],
+                          [ 17024, 6653 ] )
+        for net in nets:
+            self.assertEqual( net.pingAll(), 0 )
+        self.assertTrue( os.path.exists( '/var/log/mininet/ab.c0.log' ) )
+        other = Containernet( controller=None, lab='cd' )
+        self.addCleanup( other.stop )
+        c0 = other.addController( 'c0', controller=Controller, port=6699 )
+        self.assertEqual( c0.port, 6699 )
 
 
 if __name__ == '__main__':
