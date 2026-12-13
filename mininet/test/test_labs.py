@@ -14,6 +14,7 @@ from mininet.clean import cleanup
 from mininet.net import Containernet
 from mininet.node import OVSBridge, OVSSwitch, CPULimitedHost, Controller
 from mininet.nodelib import LinuxBridge
+from mininet.topo import Topo
 from mininet.util import LabInUse, labGroup, quietRun
 
 IMAGE = 'containernet_example:debian13'
@@ -142,6 +143,23 @@ class testLabs( unittest.TestCase ):
                     dev, ' '.join( args ), p.stdout ) )
         for net in nets:
             self.assertEqual( net.pingAll(), 0 )
+
+    def testBuildFails( self ):
+        "A lab whose build raises frees its id"
+        def broken( *_args, **_params ):
+            "A switch class that fails"
+            raise Exception( 'broken switch' )
+        topo = Topo()
+        topo.addSwitch( 's1' )
+        failed = None
+        try:
+            Containernet( topo=topo, switch=broken, controller=None,
+                          lab='ab' )
+        except Exception as e:  # pylint: disable=broad-except
+            # The traceback keeps the object, as in a caller that logs it
+            failed = e
+        self.assertIn( 'broken switch', str( failed ) )
+        Containernet( controller=None, lab='ab' ).stop()
 
     def testIds( self ):
         """Two characters of a-z and 0-9 are an id, except io. Each other

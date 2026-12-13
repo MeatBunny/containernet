@@ -169,7 +169,13 @@ class Mininet:
 
         self.built = False
         if topo and build:
-            self.build()
+            try:
+                self.build()
+            except BaseException:
+                # The caller gets no object to stop: free the id
+                if self.labLock:
+                    self.labLock.close()
+                raise
 
     def waitConnected( self, timeout=None, delay=.1 ):
         """wait for each switch to connect to a controller
