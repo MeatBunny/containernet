@@ -114,6 +114,26 @@ class testNet( unittest.TestCase ):
         net.stop()
         self.assertEqual( loss, 0 )
 
+    def testIperfKeepsOtherIperf( self ):
+        "An independent server survives even in a shared network namespace."
+        other = subprocess.Popen( [ 'iperf', '-s', '-p', '5002' ],
+                                  stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL )
+        self.addCleanup( other.wait )
+        self.addCleanup( other.kill )
+        for private in True, False:
+            with self.subTest( inNamespace=private ):
+                net = Mininet( controller=None )
+                try:
+                    net.addLink( net.addHost( 'h1' ), net.addHost(
+                        'h2', inNamespace=private ) )
+                    net.start()
+                    result = net.iperf( seconds=1 )
+                    self.assertTrue( all( result ), result )
+                    self.assertIsNone( other.poll() )
+                finally:
+                    net.stop()
+
     def testIntfIfconfig( self ):
         "The old Mininet name Intf.ifconfig() sets a link down and up"
         net = Mininet( controller=None )
