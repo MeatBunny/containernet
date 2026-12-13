@@ -530,7 +530,8 @@
 
     # NetworkManager leaves the lab devices alone: the links <node>-eth<n>,
     # the veth pairs of addExternal(), all Open vSwitch devices by driver,
-    # and LinuxBridge switches named s1 to s99 (globs know only * and ?).
+    # LinuxBridge switches named s1 to s99 (globs know only * and ?), and
+    # each device of a lab with an id, <id>.<name>.
     - name: Keep NetworkManager away from the lab devices
       when: "'network-manager' in ansible_facts['packages'] or 'NetworkManager' in ansible_facts['packages']"
       ansible.builtin.copy:
@@ -538,7 +539,7 @@
         mode: "0644"
         content: |
           [keyfile]
-          unmanaged-devices+=interface-name:*-eth*;interface-name:cnxv*;driver:openvswitch;interface-name:ovs-system;interface-name:s?;interface-name:s??
+          unmanaged-devices+=interface-name:*-eth*;interface-name:cnxv*;driver:openvswitch;interface-name:ovs-system;interface-name:s?;interface-name:s??;interface-name:??.*
       register: nm_conf
       tags:
         - notindocker

@@ -1,29 +1,34 @@
 #!/bin/bash
-# Labs with the same node names run at the same time with mn --lab: each pings, a failed or refused mn leaves the other labs alone, mn -c keeps the labs with an id, mn -c --lab removes one lab, and mn -c --all removes all
+# Labs with the same node names run at the same time with mn --lab: each pings, NetworkManager leaves the devices of the labs with an id alone, a failed or refused mn leaves the other labs alone, mn -c keeps the labs with an id, mn -c --lab removes one lab, and mn -c --all removes all
 . "$CHECKS/lib.sh"
 declare -A LP
 # ended <pid>: wait at most 60 s for the end of the process
 ended() { local _; for _ in $(seq 120); do [ -e /proc/$1 ] || return 0; sleep 0.5; done; return 1; }
 finish() {
     local l
-    for l in 99 ab cd - mn; do touch "$CHECK_DIR/stop-$l"; done
+    for l in 99 98 ab ac cd - mn; do touch "$CHECK_DIR/stop-$l"; done
     for l in "${!LP[@]}"; do ended "${LP[$l]}" || sudo kill -9 "${LP[$l]}"; done
     clean_mn
+    for l in "${DUMMIES[@]}"; do sudo ip link del "$l"; done
 }
+DUMMIES=()
 trap finish EXIT
 
-# lab.py <id or -> <ipBase>: a lab that stays up until stop-<id or -> exists. The
-# longest names: a switch name of 12 characters, a switch of 7 characters
-# with port 9 in the namespace of the machine, a NAT of 7 characters.
+# lab.py <id or -> <ipBase> [lxbr]: a lab that stays up until stop-<id or ->
+# exists, with LinuxBridge for lxbr. The longest names: a switch name of 12
+# characters, a switch of 7 characters with port 9 in the namespace of the
+# machine, a NAT of 7 characters.
 cat > "$CHECK_DIR/lab.py" <<'EOF'
 import os, sys, time
 from mininet.net import Containernet
-from mininet.node import Controller
+from mininet.node import Controller, OVSSwitch
+from mininet.nodelib import LinuxBridge
 from mininet.log import setLogLevel
 setLogLevel( 'warning' )
 lab, d = sys.argv[ 1 ].strip( '-' ), os.path.dirname( sys.argv[ 0 ] )
 net = Containernet( controller=Controller, lab=lab, ipBase=sys.argv[ 2 ],
-                    waitConnected=True )
+                    waitConnected=True, switch=LinuxBridge
+                    if sys.argv[ 3: ] == [ 'lxbr' ] else OVSSwitch )
 net.addController( 'c0' )
 sa, sb = net.addSwitch( 'sw0123456789' ), net.addSwitch( 'sw01234' )
 net.addLink( sa, sb )
@@ -37,9 +42,9 @@ while not os.path.exists( '%s/stop-%s' % ( d, sys.argv[ 1 ] ) ):
     time.sleep( 0.2 )
 net.stop()
 EOF
-# start <id or -> <ipBase>: start lab.py and wait until it runs
+# start <id or -> <ipBase> [lxbr]: start lab.py and wait until it runs
 start() {
-    root python3 "$CHECK_DIR/lab.py" "$1" "$2" > "$CHECK_DIR/lab-$1.log" 2>&1 &
+    root python3 "$CHECK_DIR/lab.py" "$@" > "$CHECK_DIR/lab-$1.log" 2>&1 &
     LP[$1]=$!
     for _ in $(seq 120); do [ -s "$CHECK_DIR/up-$1" ] && return; sleep 0.5; done
     cat "$CHECK_DIR/lab-$1.log"; fail "the lab $1 did not start"
@@ -74,6 +79,23 @@ gone() { local l; l=$(left "$1" "${3:-}"); [ -z "$l" ] || { echo "$l" | sed 's/^
 # up <text> <id or ->...: each lab pings
 up() { local t=$1 l; shift; for l; do pings "$l" && echo "  the lab $l pings" || bad+=( "$t: the lab $l does not ping" ); done; }
 
+# NetworkManager: the state of a device, and the devices of the machine that
+# must keep their state. A device with an address and without a rule for
+# unmanaged devices is "connected (externally)".
+NM=$(systemctl is-active NetworkManager 2> /dev/null)
+nmstate() { nmcli -g GENERAL.STATE device show "$1" 2> /dev/null; }
+if [ "$NM" = active ]; then
+    n=200
+    for d in ens3 eth0.100; do
+        ip link show "$d" > /dev/null 2>&1 && continue
+        sudo ip link add "$d" type dummy && DUMMIES+=( "$d" )
+        sudo ip address add 192.0.2.$((n++))/32 dev "$d"; sudo ip link set "$d" up
+    done
+    sleep 5
+    declare -A NMBEFORE
+    for d in ens3 eth0.100; do NMBEFORE[$d]=$(nmstate "$d"); done
+fi
+
 echo "== 1: the labs 99 and ab and a lab without an id with the longest names"
 start 99 198.18.20.0/24; start ab 198.18.21.0/24; start - 198.18.22.0/24
 ip -o link show | grep -o ' 99\.[^:@]*' | tr '\n' ' '; echo
@@ -81,6 +103,29 @@ up "phase 1" 99 ab -
 for n in 99.sw0123456789 99.sw01234-eth9 99.nat0123-eth0 sw0123456789 nat0123-eth0; do
     ip link show "$n" > /dev/null 2>&1 || bad+=( "phase 1: no device $n" )
 done
+if [ "$NM" = active ]; then
+    echo "== 1: NetworkManager, also with the LinuxBridge labs 98 and ac"
+    start 98 198.18.24.0/24 lxbr; start ac 198.18.25.0/24 lxbr
+    up "phase 1" 98 ac
+    # A bridge with an address, as a user gives it to reach the lab
+    sudo ip address add 192.0.2.98/32 dev 98.sw0123456789
+    sudo ip address add 192.0.2.99/32 dev ac.sw0123456789
+    sleep 5
+    for id in 99 ab 98 ac; do
+        g=$(( (0x63 << 24) | (0x6e << 16) | ($(printf %d "'${id:0:1}") << 8) | $(printf %d "'${id:1:1}") ))
+        for d in $(ip -o link show group $g | awk -F': ' '{print $2}' | cut -d@ -f1); do
+            st=$(nmstate "$d"); echo "  $d: $st"
+            case $st in *unmanaged*) ;; *) bad+=( "phase 1: NetworkManager shows $d as $st, not unmanaged" ) ;; esac
+        done
+    done
+    for d in ens3 eth0.100; do
+        st=$(nmstate "$d"); echo "  $d: $st (before the labs: ${NMBEFORE[$d]})"
+        [ "$st" = "${NMBEFORE[$d]}" ] || bad+=( "phase 1: $d changed from ${NMBEFORE[$d]} to $st" )
+    done
+    touch "$CHECK_DIR/stop-98" "$CHECK_DIR/stop-ac"
+    ended "${LP[98]}" && ended "${LP[ac]}" || bad+=( "phase 1: the labs 98 and ac did not stop" )
+    gone 98 "phase 1"; gone ac "phase 1"
+fi
 touch "$CHECK_DIR/stop-99" "$CHECK_DIR/stop--"
 ended "${LP[99]}" && ended "${LP[-]}" || bad+=( "phase 1: the labs 99 and - did not stop" )
 gone 99 "phase 1"; gone - "phase 1"
