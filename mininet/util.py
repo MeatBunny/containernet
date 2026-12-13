@@ -215,12 +215,13 @@ def lockLab( lab ):
 _vethSeq = 0
 
 
-def _tempVethName( side ):
+def _tempVethName( side, lab='' ):
     """Return a unique temporary veth name matching cnxv* for NetworkManager
-       without colliding with addExternal()'s cnxv<n>[ab] names"""
+       without colliding with addExternal()'s cnxv<n>[ab] names. A lab
+       with an id has it in front: lab.cnxvl<n>a"""
     global _vethSeq
     while True:
-        name = 'cnxvl%d%s' % ( _vethSeq, side )
+        name = '%scnxvl%d%s' % ( lab + '.' if lab else '', _vethSeq, side )
         _vethSeq += 1
         if not os.path.exists( '/sys/class/net/' + name ):
             return name
@@ -269,8 +270,10 @@ def makeIntfPair( intf1, intf2, addr1=None, addr2=None, node1=None, node2=None,
         else:
             node2.netCmd( 'ip link del ' + intf2 )
 
-    tmp1 = _tempVethName( 'a' ) if ns1 else intf1
-    tmp2 = _tempVethName( 'b' ) if ns2 else intf2
+    # Both ends carry the device group of the lab of node1
+    lab = getattr( node1, 'lab', '' )
+    tmp1 = _tempVethName( 'a', lab ) if ns1 else intf1
+    tmp2 = _tempVethName( 'b', lab ) if ns2 else intf2
 
     spec1 = 'name %s' % tmp1
     if addr1 is not None:
@@ -278,6 +281,9 @@ def makeIntfPair( intf1, intf2, addr1=None, addr2=None, node1=None, node2=None,
     spec2 = 'name %s' % tmp2
     if addr2 is not None:
         spec2 += ' address %s' % addr2
+    if lab:
+        spec1 += ' group %d' % labGroup( lab )
+        spec2 += ' group %d' % labGroup( lab )
 
     cmdOutput = sh( 'ip link add %s type veth peer %s' % ( spec1, spec2 ) )
     if cmdOutput:

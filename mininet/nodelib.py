@@ -7,7 +7,7 @@ This contains additional Node types which you may find to be useful.
 from mininet.node import Node, Switch
 from mininet.log import warn
 from mininet.moduledeps import pathCheck
-from mininet.util import quietRun
+from mininet.util import quietRun, labGroup
 
 
 class LinuxBridge( Switch ):
@@ -29,28 +29,31 @@ class LinuxBridge( Switch ):
     def connected( self ):
         "Are we forwarding yet?"
         if self.stp:
-            return 'forwarding' in self.cmd( 'ip -d link show master', self )
+            return 'forwarding' in self.cmd( 'ip -d link show master',
+                                             self.deployed_name )
         else:
             return True
 
     def start( self, _controllers ):
         "Start Linux bridge"
-        self.cmd( 'ip link set', self, 'down' )
-        self.cmd( 'ip link del', self )
-        self.cmd( 'ip link add', self, 'type bridge' )
+        br = self.deployed_name
+        self.cmd( 'ip link set', br, 'down' )
+        self.cmd( 'ip link del', br )
+        group = 'group %d' % labGroup( self.lab ) if self.lab else ''
+        self.cmd( 'ip link add', br, group, 'type bridge' )
         if self.stp:
-            self.cmd( 'ip link set', self, 'type bridge priority', self.prio,
+            self.cmd( 'ip link set', br, 'type bridge priority', self.prio,
                       'stp_state 1' )
         for i in self.intfList():
             if self.ownsIntfName( i ):
-                self.cmd( 'ip link set', i, 'master', self )
-        self.cmd( 'ip link set', self, 'up' )
+                self.cmd( 'ip link set', i, 'master', br )
+        self.cmd( 'ip link set', br, 'up' )
 
     def stop( self, deleteIntfs=True ):
         """Stop Linux bridge
            deleteIntfs: delete interfaces? (True)"""
-        self.cmd( 'ip link set', self, 'down' )
-        self.cmd( 'ip link del', self )
+        self.cmd( 'ip link set', self.deployed_name, 'down' )
+        self.cmd( 'ip link del', self.deployed_name )
         super( LinuxBridge, self ).stop( deleteIntfs )
 
     def dpctl( self, *args ):

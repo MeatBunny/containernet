@@ -93,7 +93,8 @@ from mininet.nodelib import NAT
 from mininet.link import Link, Intf
 from mininet.util import ( quietRun, errRun, errFail, fixLimits, numCores,
                            ensureRoot, macColonHex, netParse,
-                           ipAdd, waitListening, checkLab, lockLab )
+                           ipAdd, waitListening, checkLab, lockLab,
+                           labGroup )
 from mininet.term import cleanUpScreens, makeTerms
 
 # The only version: mn --version, mnexec -v and the version of the package
@@ -1154,7 +1155,8 @@ class Containernet( Mininet ):
         """Attach a host device that exists before the lab to a switch.
            name: a plain interface, a Linux bridge or a Docker network
            with the bridge driver. A bridge gets a veth pair cnxv<n>a
-           (in the bridge) and cnxv<n>b (the switch port). stop() removes
+           (in the bridge) and cnxv<n>b (the switch port), with the id of
+           the lab in front: lab.cnxv<n>a. stop() removes
            the pair, the device and the bridge stay. A device that went
            away and came back can be attached again.
            switch: OVSSwitch or its name
@@ -1229,11 +1231,13 @@ class Containernet( Mininet ):
             with open( '/sys/class/net/%s/mtu' % bridge ) as f:
                 mtu = f.read().strip()
             n = 0
+            pre = self.lab + '.' if self.lab else ''
+            group = ' group %d' % labGroup( self.lab ) if self.lab else ''
             while True:
-                end, dev = 'cnxv%da' % n, 'cnxv%db' % n
+                end, dev = pre + 'cnxv%da' % n, pre + 'cnxv%db' % n
                 _out, err, ret = errRun(
-                    'ip link add %s mtu %s type veth peer name %s mtu %s'
-                    % ( end, mtu, dev, mtu ) )
+                    'ip link add %s mtu %s%s type veth peer name %s mtu %s%s'
+                    % ( end, mtu, group, dev, mtu, group ) )
                 if not ret:
                     break
                 if 'File exists' not in err:

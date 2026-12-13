@@ -513,10 +513,12 @@ class Link:
         pass
 
     def intfName( self, node, n ):
-        "Construct a canonical interface name node-ethN for interface n."
+        """Construct a canonical interface name node-ethN for interface n.
+           A device in the namespace of the machine has the id of the lab
+           in front: lab.node-ethN"""
         # Leave this as an instance method for now
         assert self
-        return canonicalIntfName( node.name, n )
+        return canonicalIntfName( node.intfBase(), n )
 
     @classmethod
     def makeIntfPair( cls, intfname1, intfname2, addr1=None, addr2=None,

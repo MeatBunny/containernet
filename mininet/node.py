@@ -745,10 +745,16 @@ class Node:
         "The names of our interfaces sorted by port number"
         return [ str( i ) for i in self.intfList() ]
 
+    def intfBase( self ):
+        """The base of the default interface names: the name in our
+           namespace, else the name with the id of the lab"""
+        return self.name if self.inNamespace else self.labName
+
     def ownsIntfName( self, intf ):
         "Does the name of intf hold our name, or is it our default name?"
         return ( self.name in intf.name or
-                 intf.name == canonicalIntfName( self.name, self.ports[ intf ] ) )
+                 intf.name == canonicalIntfName( self.intfBase(),
+                                                 self.ports[ intf ] ) )
 
     def __repr__( self ):
         "More informative string representation"
@@ -1702,11 +1708,13 @@ class Switch( Node ):
                  a name without a number gives hashDpid())
            opts: additional switch options
            listenPort: port to listen on for dpctl connections"""
-        if len( name ) > IFNAMELEN:
+        lab = checkLab( params.get( 'lab', '' ) )
+        full = lab + '.' + name if lab else name
+        if len( full ) > IFNAMELEN:
             # The device of the switch has its name
             raise Exception( 'switch name %s has more than %d characters, '
                              'the limit of Linux for a device name'
-                             % ( name, IFNAMELEN ) )
+                             % ( full, IFNAMELEN ) )
         Node.__init__( self, name, **params )
         self.dpid = self.defaultDpid( dpid )
         self.opts = opts
@@ -1795,7 +1803,13 @@ class OVSSwitch( Switch ):
                       Unspecified (or old OVS version) uses OVS default
            reconnectms: max reconnect timeout in ms (0/None for default)
            stp: enable STP (False, requires failMode=standalone)
-           batch: enable batch startup (False)"""
+           batch: enable batch startup (False)
+           prefix: deprecated, a text in front of the bridge name"""
+        prefix = params.get( 'prefix' )
+        if prefix and params.get( 'lab' ):
+            # The bridge name would not start with the id of the lab
+            raise Exception( 'OVSSwitch %s: prefix does not go with the '
+                             'lab id %s' % ( name, params[ 'lab' ] ) )
         Switch.__init__( self, name, **params )
         self.failMode = failMode
         self.datapath = datapath
@@ -1808,9 +1822,10 @@ class OVSSwitch( Switch ):
         self.commands = []  # saved commands for batch startup
         self.started = False  # True from start() to stop()
 
-        # add a prefix to the name of the deployed switch, to find it back easier later
-        prefix = params.get('prefix', '')
-        self.deployed_name = prefix + name
+        if prefix:
+            warn( 'OVSSwitch( prefix=... ) is deprecated in Containernet '
+                  '4.0. Give the lab an id: Containernet( lab=... ).\n' )
+            self.deployed_name = prefix + name
 
     def __init_subclass__( cls, **kwargs ):
         """Set the started flag also after the start() of a subclass
@@ -1948,6 +1963,8 @@ class OVSSwitch( Switch ):
         opts += ' other-config:dp-desc=%s' % self.name
         # The mark of a bridge of Containernet: mn -c removes only these
         opts += ' external-ids:containernet=%s' % self.name
+        if self.lab:
+            opts += ' external-ids:containernet-lab=%s' % self.lab
         return opts
 
     def start( self, controllers ):
