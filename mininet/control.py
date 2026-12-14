@@ -4,7 +4,9 @@ Control of a running lab.
 With the environment variable CONTAINERNET_SERVE set, CLI( net ) does not
 read a terminal: the lab process serves the lines of its CLI on the Unix
 socket /run/containernet/lab-<id>.sock, one connection at a time, until
-exit or SIGTERM. mn --cmd sends one line and prints its output.
+exit or SIGTERM. mn --cmd sends one line and prints its output. mn --detach
+starts a lab as the transient systemd service containernet-lab-<id> and
+returns when the lab serves.
 
 A connection carries one request and one reply, each a JSON object on one
 line: {"line": "h1 ping -c1 h2", "timeout": 60} and {"output": "...",
@@ -19,10 +21,13 @@ import os
 import re
 import signal
 import socket
+import subprocess
+import sys
 import time
 from contextlib import redirect_stdout
 
-from mininet.log import lg, info, OUTPUT
+from mininet.log import lg, info, output, OUTPUT
+from mininet.util import lockLab, LabInUse
 
 RUNDIR = '/run/containernet'
 TAIL = 1 << 20  # the characters of output that a reply keeps
@@ -36,6 +41,23 @@ def labName( lab ):
 def sockPath( lab ):
     "Return the path of the socket of a lab"
     return '%s/%s.sock' % ( RUNDIR, labName( lab ) )
+
+
+def unitName( lab ):
+    "Return the name of the systemd unit of a detached lab"
+    return 'containernet-' + labName( lab )
+
+
+def notify( state ):
+    "Send a state such as READY=1 to systemd: sd_notify(3)"
+    addr = os.environ.get( 'NOTIFY_SOCKET' )
+    if not addr:
+        return
+    if addr[ 0 ] == '@':
+        addr = '\0' + addr[ 1: ]
+    with socket.socket( socket.AF_UNIX, socket.SOCK_DGRAM ) as sock:
+        sock.connect( addr )
+        sock.sendall( state )
 
 
 class Stop( BaseException ):
@@ -180,6 +202,7 @@ def serve( cli ):
     old = signal.signal( signal.SIGTERM, stopSignal )
     cli.serving = True
     info( '*** Serving the CLI on %s\n' % path )
+    notify( b'READY=1' )
     try:
         while True:
             try:
@@ -192,6 +215,7 @@ def serve( cli ):
     except Stop:
         quiet( cli.mn )
     finally:
+        notify( b'STOPPING=1' )
         signal.signal( signal.SIGTERM, old )
         cli.serving = False
         sock.close()
@@ -232,3 +256,55 @@ def send( lab, line, timeout=60 ):
         return 'the lab stopped before its reply\n', 125
     reply = json.loads( reply )
     return reply[ 'output' ], reply[ 'exit' ]
+
+
+# The variables that systemd gives a service itself
+SYSTEMD_ENV = { 'INVOCATION_ID', 'JOURNAL_STREAM', 'LISTEN_FDNAMES',
+                'LISTEN_FDS', 'LISTEN_PID', 'MANAGERPID', 'NOTIFY_SOCKET',
+                'SYSTEMD_EXEC_PID', 'WATCHDOG_PID', 'WATCHDOG_USEC' }
+
+
+def detach( lab, argv, timeout=600 ):
+    """Start a lab as a transient systemd service with the environment and
+       the directory of the caller, and wait until it serves
+       argv: the command of the lab process
+       timeout: the time limit of the start in seconds
+       returns: the exit code for mn"""
+    if not os.path.isdir( '/run/systemd/system' ):
+        raise Exception( '--detach needs systemd. Without it, start the lab '
+                         'in the background with CONTAINERNET_SERVE=1' )
+    unit = unitName( lab )
+    try:
+        lockLab( lab ).close()
+    except LabInUse:
+        if subprocess.call( [ 'systemctl', 'is-active', '--quiet',
+                              unit ] ) == 0:
+            raise LabInUse( 'the lab %s runs detached. Stop it with '
+                            'systemctl stop %s' % ( lab or 'without an id',
+                                                    unit ) ) from None
+        raise
+    cmd = [ 'systemd-run', '--quiet', '--collect', '--unit=' + unit,
+            '--service-type=notify', '--same-dir',
+            '-p', 'KillMode=mixed', '-p', 'TimeoutStartSec=%g' % timeout,
+            '-p', 'TasksMax=infinity' ]
+    # Names only: systemd-run takes the values from its environment. The
+    # later assignments win.
+    for name in sorted( os.environ ):
+        if re.fullmatch( '[A-Za-z_][A-Za-z0-9_]*', name ) and \
+           name not in SYSTEMD_ENV:
+            cmd += [ '-E', name ]
+    cmd += [ '-E', 'CONTAINERNET_SERVE=1', '-E', 'CONTAINERNET_LAB=' + lab,
+             '-E', 'PYTHONUNBUFFERED=1' ] + argv
+    start = int( time.time() )
+    if subprocess.call( cmd ):
+        output( '*** The lab did not start. The end of its log:\n' )
+        subprocess.call( [ 'journalctl', '-u', unit, '--since=@%d' % start,
+                           '-n', '30', '--no-pager', '-o', 'cat' ],
+                         stdout=sys.stderr )
+        return 1
+    arg = ' --lab ' + lab if lab else ''
+    output( "*** The lab %s runs as %s.service\n"
+            "*** Command: mn%s --cmd '<line>'   State: mn%s --cmd state\n"
+            "*** Stop: systemctl stop %s   Log: journalctl -u %s\n" % (
+                lab or 'without an id', unit, arg, arg, unit, unit ) )
+    return 0

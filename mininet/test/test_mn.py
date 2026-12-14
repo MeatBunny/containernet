@@ -139,6 +139,13 @@ class testMn( unittest.TestCase ):
         out = mn( '--lab', 'zz', '--cmd', 'nodes', status=125 )
         self.assertIn( 'no detached lab zz.', out )
 
+    def testDetachArgs( self ):
+        """mn --detach refuses --test, and an argument without --detach
+           still prints the help"""
+        out = mn( '--detach', '--test', 'pingall', status=1 )
+        self.assertIn( '--detach runs the CLI, not --test', out )
+        self.assertIn( 'Usage: mn', mn( 'extra' ) )
+
     def testCliDocPrompt( self ):
         "The examples of the module text of the CLI show its prompt"
         self.assertIn( 'containernet> h2 ping h3', mininet.cli.__doc__ )

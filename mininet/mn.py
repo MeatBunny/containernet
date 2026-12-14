@@ -22,7 +22,7 @@ from sys import exit  # pylint: disable=redefined-builtin
 
 from mininet.clean import cleanup
 import mininet.cli
-from mininet.control import send
+from mininet.control import send, detach
 from mininet.log import lg, LEVELS, info, debug, warn, error, output
 from mininet.net import Mininet, VERSION
 from mininet.node import ( Host, CPULimitedHost, OVSController,
@@ -226,6 +226,8 @@ class MininetRunner:
                  "invoke the Mininet CLI, and run tests." )
 
         usage = ( '%prog [options]\n'
+                  '       %prog [--lab id] [--timeout s] --detach script '
+                  '[args]\n'
                   '(type %prog -h for details)' )
 
         opts = OptionParser( description=desc, usage=usage )
@@ -248,7 +250,12 @@ class MininetRunner:
                          "output and exit with its exit code" )
         opts.add_option( '--timeout', type='float', default=None,
                          help='with --cmd: the time limit of the line in '
-                         'seconds (60)' )
+                         'seconds (60). With --detach: the time limit of '
+                         'the start (600)' )
+        opts.add_option( '--detach', action='store_true', default=False,
+                         help='start this mn, or the Python script that '
+                         'follows, as the systemd unit containernet-lab-<id> '
+                         'and return when the lab serves its CLI to --cmd' )
         opts.add_option( '--custom', action='callback',
                          callback=self.custom,
                          type='string',
@@ -302,6 +309,8 @@ class MininetRunner:
         opts.add_option( '--innamespace', action='callback',
                          callback=removedOption, help=SUPPRESS_HELP )
 
+        # The options after the script of --detach are its own
+        opts.disable_interspersed_args()
         self.options, self.args = opts.parse_args()
         try:
             MininetRunner.lab = checkLab( self.options.lab )
@@ -309,7 +318,7 @@ class MininetRunner:
             opts.error( str( e ) )
 
         # We don't accept extra arguments after the options
-        if self.args:
+        if self.args and not self.options.detach:
             opts.print_help()
             exit()
 
@@ -342,6 +351,16 @@ class MininetRunner:
             out, code = send( opts.lab, opts.cmd, opts.timeout or 60 )
             sys.stdout.write( out )
             exit( code )
+
+        if opts.detach:
+            if opts.test:
+                raise Exception( '--detach runs the CLI, not --test' )
+            # The script, or this mn without --detach and its abbreviations
+            argv = self.args or [ '-m', 'mininet.mn' ] + [
+                a for a in sys.argv[ 1: ]
+                if not ( len( a ) > 2 and '--detach'.startswith( a ) ) ]
+            exit( detach( opts.lab, [ sys.executable ] + argv,
+                          opts.timeout or 600 ) )
 
         # The lock before anything that can fail. One lab without an id at
         # a time; Mininet takes over the lock of an id.

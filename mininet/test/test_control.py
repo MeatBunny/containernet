@@ -19,7 +19,7 @@ from types import SimpleNamespace
 
 from mininet.clean import cleanup, labs
 from mininet.cli import CLI
-from mininet.control import send, serve, sockPath
+from mininet.control import send, serve, sockPath, unitName
 from mininet.log import lg
 from mininet.net import Containernet
 from mininet.node import OVSBridge
@@ -331,6 +331,27 @@ class testServe( unittest.TestCase ):
         self.assertEqual( send( 'ab', 'h1 echo hi' ), ( 'hi\n', 0 ) )
         with self.assertRaisesRegex( Exception, 'a lab serves on' ):
             serve( SimpleNamespace( mn=SimpleNamespace( lab='ab' ) ) )
+
+    def testDetach( self ):
+        """mn --detach returns when the lab serves, with the environment and
+           the directory of the caller, and systemctl stop leaves nothing"""
+        unit = unitName( 'ab' )
+        self.addCleanup( subprocess.call, [ 'systemctl', 'stop', unit ] )
+        p = subprocess.run( [ 'mn', '--lab', 'ab', '--topo', 'single,2',
+                              '--detach' ], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT,
+                            universal_newlines=True, timeout=100 )
+        self.assertEqual( p.returncode, 0, p.stdout )
+        self.assertIn( 'The lab ab runs as %s.service' % unit, p.stdout )
+        self.assertEqual( send( 'ab', 'h1 ping -c1 h2' )[ 1 ], 0 )
+        self.assertEqual( send( 'ab', 'py ( os.environ.get( "HOME" ), '
+                                'os.getcwd() )' ),
+                          ( repr( ( os.environ.get( 'HOME' ),
+                                    os.getcwd() ) ) + '\n', 0 ) )
+        self.assertEqual( subprocess.call( [ 'systemctl', 'stop', unit ] ),
+                          0 )
+        self.assertFalse( os.path.exists( sockPath( 'ab' ) ) )
+        self.assertNotIn( 'ab', labs() )
 
     def testNoLab( self ):
         "A line for a lab that does not serve gives 125 and the labs that do"
