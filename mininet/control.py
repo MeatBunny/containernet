@@ -160,6 +160,12 @@ def stopSignal( _signum, _frame ):
 
 def serve( cli ):
     "Serve the lines of the CLI of a lab on its socket until exit or SIGTERM"
+    lab = os.environ.get( 'CONTAINERNET_LAB' )
+    if lab is not None and lab != cli.mn.lab:
+        # The caller would look for the lab under the wrong id
+        raise Exception( 'CONTAINERNET_LAB is %s, but the script gives the '
+                         'lab %s' % ( lab, 'the id ' + cli.mn.lab
+                                      if cli.mn.lab else 'no id' ) )
     path = sockPath( cli.mn.lab )
     os.makedirs( RUNDIR, exist_ok=True )
     os.chmod( RUNDIR, 0o700 )

@@ -123,13 +123,15 @@ class testServe( unittest.TestCase ):
     def tearDown():
         signal.alarm( 0 )
 
-    def start( self, lab='ab', level='info', extra='', **env ):
+    def start( self, lab='ab', level='info', extra='', args=None, **env ):
         """Start a lab that serves, wait for its socket and return its
-           process. Its output goes to self.log"""
+           process. Its output goes to self.log
+           args: the arguments of Containernet(), else lab=lab"""
         self.log = tempfile.TemporaryFile( 'w+' )
         self.addCleanup( self.log.close )
         p = subprocess.Popen(
-            [ sys.executable, '-c', LAB, repr( { 'lab': lab } ), level,
+            [ sys.executable, '-c', LAB,
+              repr( { 'lab': lab } if args is None else args ), level,
               extra ], env=dict( os.environ, CONTAINERNET_SERVE='1', **env ),
             stdin=subprocess.DEVNULL, stdout=self.log,
             stderr=subprocess.STDOUT )
@@ -257,6 +259,22 @@ class testServe( unittest.TestCase ):
         busy.join( 10 )
         self.assertEqual( send( 'ab', 'h1 echo ok' ), ( 'ok\n', 0 ) )
         self.assertEqual( os.listdir( tmp ), [] )
+
+    def testEnvLab( self ):
+        """CONTAINERNET_LAB gives the lab id to a script that gives none,
+           and the lab does not serve under another id"""
+        self.start( args={}, CONTAINERNET_LAB='ab' )
+        self.assertEqual( send( 'ab', 'py net.lab' ), ( 'ab\n', 0 ) )
+        p = subprocess.run(
+            [ sys.executable, '-c', LAB, repr( { 'lab': 'cd' } ), 'info', '' ],
+            env=dict( os.environ, CONTAINERNET_SERVE='1',
+                      CONTAINERNET_LAB='ef' ), stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            universal_newlines=True, timeout=60 )
+        self.assertNotEqual( p.returncode, 0 )
+        self.assertIn( 'CONTAINERNET_LAB is ef, but the script gives the lab '
+                       'the id cd', p.stdout )
+        self.assertFalse( os.path.exists( sockPath( 'cd' ) ) )
 
     def testQuietScript( self ):
         "A script with the log level error still gives the output"
