@@ -48,6 +48,16 @@ print( 'stopped' )
 '''
 
 
+# A detached script that ends without CLI( net ) and net.stop()
+NOSTOP = '''
+from mininet.net import Containernet
+from mininet.node import OVSBridge
+net = Containernet( controller=None )
+net.addLink( net.addHost( 'h1' ), net.addSwitch( 's1', cls=OVSBridge ) )
+net.start()
+'''
+
+
 def timeout( _signum, _frame ):
     "Stop a test that hangs"
     raise Exception( 'the test did not end within 120 s' )
@@ -186,6 +196,18 @@ class testServe( unittest.TestCase ):
         self.assertIn( 'stopped', self.output() )
         self.assertFalse( os.path.exists( sockPath( lab ) ) )
         self.assertNotIn( lab, labs() )
+
+    @staticmethod
+    def ended( unit ):
+        "Wait until a unit and its cleanup step ended"
+        # Not while systemd runs the cleanup step: deactivating
+        for _ in range( 300 ):
+            if subprocess.run( [ 'systemctl', 'is-active', unit ],
+                               stdout=subprocess.PIPE,
+                               universal_newlines=True ).stdout.strip() in (
+                                   'inactive', 'failed' ):
+                break
+            time.sleep( .1 )
 
     def testOutput( self ):
         "Each command gives its output alone and the exit code 0, else 1"
@@ -384,14 +406,7 @@ class testServe( unittest.TestCase ):
                               stdout=subprocess.PIPE, check=True,
                               universal_newlines=True ).stdout.strip()
         os.kill( int( pid ), signal.SIGKILL )
-        # Not while systemd runs the cleanup step: deactivating
-        for _ in range( 300 ):
-            if subprocess.run( [ 'systemctl', 'is-active', unit ],
-                               stdout=subprocess.PIPE,
-                               universal_newlines=True ).stdout.strip() in (
-                                   'inactive', 'failed' ):
-                break
-            time.sleep( .1 )
+        self.ended( unit )
         self.assertNotIn( 'ab', labs() )
         self.assertFalse( os.path.exists( sockPath( 'ab' ) ) )
         subprocess.run( detach, check=True, timeout=100 )
@@ -402,6 +417,19 @@ class testServe( unittest.TestCase ):
         p = self.start()
         self.assertEqual( send( 'ab', 'py exit()' ), ( '', 0 ) )
         self.stopped( p )
+
+    def testStopPostExitZero( self ):
+        """A detached script that ends with 0 without net.stop() leaves
+           nothing"""
+        unit = unitName( 'ab' )
+        self.addCleanup( subprocess.call, [ 'systemctl', 'stop', unit ] )
+        with tempfile.NamedTemporaryFile( 'w', suffix='.py' ) as script:
+            script.write( NOSTOP )
+            script.flush()
+            subprocess.run( [ 'mn', '--lab', 'ab', '--detach', script.name ],
+                            timeout=100 )
+        self.ended( unit )
+        self.assertNotIn( 'ab', labs() )
 
     def testNoLab( self ):
         "A line for a lab that does not serve gives 125 and the labs that do"

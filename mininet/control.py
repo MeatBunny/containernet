@@ -26,7 +26,7 @@ import sys
 import time
 from contextlib import redirect_stdout, suppress
 
-from mininet.clean import cleanup
+from mininet.clean import cleanup, labs as leftLabs
 from mininet.log import lg, info, output, OUTPUT
 from mininet.util import lockLab, LabInUse
 
@@ -320,11 +320,13 @@ def detach( lab, argv, timeout=600 ):
 
 def stopPost():
     """The ExecStopPost step of a detached lab: clean up the lab of
-       CONTAINERNET_LAB when its process did not exit with 0, unless another
-       process holds the lab"""
+       CONTAINERNET_LAB unless its process exited with 0 and left nothing,
+       or another process holds the lab"""
     lab = os.environ.get( 'CONTAINERNET_LAB', '' )
     end = os.environ.get( 'EXIT_CODE' ), os.environ.get( 'EXIT_STATUS' )
-    if end == ( 'exited', '0' ):
+    # A script can end with 0 without net.stop(). The marks show only a
+    # lab with an id.
+    if end == ( 'exited', '0' ) and lab and lab not in leftLabs():
         return
     try:
         lock = lockLab( lab )
