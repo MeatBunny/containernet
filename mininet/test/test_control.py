@@ -19,8 +19,8 @@ from types import SimpleNamespace
 
 from mininet.clean import cleanup, labs
 from mininet.cli import CLI
-from mininet.control import send, serve, sockPath, unitName
-from mininet.log import lg
+from mininet.control import send, serve, sockPath, stopSignal, Stop, unitName
+from mininet.log import lg, StreamHandlerNoNewline
 from mininet.net import Containernet
 from mininet.node import OVSBridge
 
@@ -109,6 +109,24 @@ class testState( unittest.TestCase ):
         self.assertEqual( state[ 'externals' ], [] )
         self.cli( net, 'link h1 s1 down\n' )
         self.assertFalse( net.state()[ 'nodes' ][ 'h1' ][ 'intfs' ][ 0 ][ 'up' ] )
+
+
+class testStop( unittest.TestCase ):
+    "SIGTERM stops a lab that serves"
+
+    def testLogWrite( self ):
+        "A SIGTERM that arrives while the log writes is not lost"
+        old = signal.signal( signal.SIGTERM, stopSignal )
+        self.addCleanup( signal.signal, signal.SIGTERM, old )
+
+        class Stream:
+            "A stream that gets SIGTERM during a write"
+            @staticmethod
+            def write( _data ):
+                os.kill( os.getpid(), signal.SIGTERM )
+        handler = StreamHandlerNoNewline( Stream() )
+        with self.assertRaises( Stop ):
+            handler.handle( logging.makeLogRecord( { 'msg': 'text' } ) )
 
 
 class testServe( unittest.TestCase ):
