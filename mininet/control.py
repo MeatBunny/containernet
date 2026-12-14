@@ -8,8 +8,9 @@ exit or SIGTERM. mn --cmd sends one line and prints its output. mn --detach
 starts a lab as the transient systemd service containernet-lab-<id> and
 returns when the lab serves.
 
-A connection carries one request and one reply, each a JSON object on one
-line: {"line": "h1 ping -c1 h2", "timeout": 60} and {"output": "...",
+A connection carries one request, a start notice and one reply, each a JSON
+object on one line: {"line": "h1 ping -c1 h2", "timeout": 60}, then
+{"running": true} when the lab takes the connection, then {"output": "...",
 "exit": 0, "timedOut": false}. The exit code is the one of a node command
 or of sh, else 1 if the line logged an error, else 0, and 124 when the line
 did not end within its time limit.
@@ -144,8 +145,16 @@ def run( cli, line, timeout ):
 
 
 def request( cli, conn ):
-    """Read the request of a connection, run its line and send the reply
+    """Tell the client that its turn came, read its request, run its line
+       and send the reply
        returns: whether the line ends the CLI"""
+    try:
+        # The time limit of the client starts here. A client that left
+        # while it waited in the queue gets no line; one that only closed
+        # its side for sending (nc -N) still waits for its reply.
+        conn.sendall( b'{"running": true}\n' )
+    except OSError:
+        return False
     conn.settimeout( 5 )
     stop = False
     try:
@@ -160,15 +169,6 @@ def request( cli, conn ):
         reply = { 'output': 'bad request: %s\n' % e, 'exit': 125,
                   'timedOut': False }
     else:
-        # A client that left while it waited in the queue: no line runs
-        # after its caller gave up
-        conn.setblocking( False )
-        try:
-            if conn.recv( 1, socket.MSG_PEEK ) == b'':
-                return False
-        except BlockingIOError:
-            pass
-        conn.settimeout( 5 )
         out, code, timedOut, stop = run( cli, line, timeout )
         reply = { 'output': out, 'exit': code, 'timedOut': timedOut }
     try:
@@ -243,8 +243,6 @@ def send( lab, line, timeout=60 ):
        timeout: the time limit of the line in seconds
        returns: its output and exit code"""
     with socket.socket( socket.AF_UNIX ) as sock:
-        # Also when the lab does not interrupt the line
-        sock.settimeout( timeout + 10 )
         try:
             sock.connect( sockPath( lab ) )
         except ( FileNotFoundError, ConnectionRefusedError ):
@@ -255,6 +253,9 @@ def send( lab, line, timeout=60 ):
                       .encode() + b'\n' )
         try:
             with sock.makefile( 'rb' ) as f:
+                f.readline()  # the start notice: the line runs now
+                # Also when the lab does not interrupt the line
+                sock.settimeout( timeout + 10 )
                 reply = f.readline()
         except socket.timeout:
             return 'no reply of the lab within %g s\n' % ( timeout + 10 ), 124

@@ -76,7 +76,7 @@ Each line has a time limit, 60 seconds by default. `--timeout` sets another one:
 sudo venv/bin/mn --lab ab --timeout 2 --cmd 'h1 sleep 60'
 ```
 
-At the limit, the lab interrupts the line, as Ctrl-C does at the prompt, and `mn --cmd` ends with 124. The lab goes on and takes the next line. A program that ignores the interrupt keeps the lab busy until the program ends. `mn --cmd` then gives up 10 seconds after the limit with 124, and `systemctl stop` still stops the lab.
+The time limit starts when the line starts, not while it waits for another line. At the limit, the lab interrupts the line, as Ctrl-C does at the prompt, and `mn --cmd` ends with 124. The lab goes on and takes the next line. A program that ignores the interrupt keeps the lab busy until the program ends. `mn --cmd` then gives up 10 seconds after the limit with 124, and `systemctl stop` still stops the lab.
 
 A program that runs for a long time goes into the background, as at the prompt. The line returns at once with 0:
 
@@ -84,7 +84,7 @@ A program that runs for a long time goes into the background, as at the prompt. 
 sudo venv/bin/mn --lab ab --cmd 'h1 iperf -s > /tmp/iperf.log 2>&1 &'
 ```
 
-The lab runs one line at a time, in the order of the requests. A line waits while another one runs. The reply keeps the last 1 MiB of the output and says how many characters it dropped. A line of a caller that gave up while it waited does not run.
+The lab runs one line at a time, in the order of the requests. A line waits while another one runs, without a time limit for the wait. The reply keeps the last 1 MiB of the output and says how many characters it dropped. A line of a caller that gave up while it waited does not run.
 
 ## A session
 
@@ -146,14 +146,15 @@ The log of the lab, also after its end, is in the journal: `sudo journalctl -u c
 
 ## The socket
 
-The lab serves its CLI on the Unix socket `/run/containernet/lab-<id>.sock`, `lab.sock` for the lab without an id. Only root can open the directory `/run/containernet`. A client in another language can use the socket directly: one connection carries one request and one reply, each one JSON object on one line.
+The lab serves its CLI on the Unix socket `/run/containernet/lab-<id>.sock`, `lab.sock` for the lab without an id. Only root can open the directory `/run/containernet`. A client in another language can use the socket directly: one connection carries one request, one start notice and one reply, each one JSON object on one line.
 
 ```
 {"line": "h1 ping -c1 h2", "timeout": 60}
+{"running": true}
 {"output": "PING 10.0.0.2 ...\n", "exit": 0, "timedOut": false}
 ```
 
-The lab reads the request within 5 seconds. The output has `\n` line ends.
+The lab sends the start notice when the line of the connection is next, after the lines of the earlier connections. The time limit of the line starts then, and a client that waits for the reply should count its own limit from there. The lab reads the request within 5 seconds of the notice. A client may close its side for sending after the request, as `nc -N` does. A client that closed the connection before the notice gets no line. The output has `\n` line ends.
 
 ## Without systemd
 

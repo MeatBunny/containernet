@@ -431,6 +431,32 @@ class testServe( unittest.TestCase ):
         self.ended( unit )
         self.assertNotIn( 'ab', labs() )
 
+    def testQueueTime( self ):
+        """The time limit of a caller starts with its line, not while it
+           waits for the line of another caller"""
+        self.start()
+        busy = threading.Thread( target=send, args=( 'ab', 'h1 sleep 16' ) )
+        busy.start()
+        time.sleep( 1 )
+        self.assertEqual( send( 'ab', 'h1 sleep 2; echo done', timeout=5 ),
+                          ( 'done\n', 0 ) )
+        busy.join( 10 )
+
+    def testHalfClose( self ):
+        """A client that closes its side for sending after the request, as
+           nc -N does, gets its reply"""
+        self.start()
+        with socket.socket( socket.AF_UNIX ) as sock:
+            sock.settimeout( 30 )
+            sock.connect( sockPath( 'ab' ) )
+            sock.sendall( json.dumps( { 'line': 'h1 echo hi' } ).encode() +
+                          b'\n' )
+            sock.shutdown( socket.SHUT_WR )
+            with sock.makefile( 'rb' ) as f:
+                replies = [ json.loads( line ) for line in f ]
+        self.assertEqual( replies[ -1: ], [
+            { 'output': 'hi\n', 'exit': 0, 'timedOut': False } ] )
+
     def testNoLab( self ):
         "A line for a lab that does not serve gives 125 and the labs that do"
         self.start()
