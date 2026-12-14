@@ -275,6 +275,8 @@ class testServe( unittest.TestCase ):
         self.assertIn( 'CONTAINERNET_LAB is ef, but the script gives the lab '
                        'the id cd', p.stdout )
         self.assertFalse( os.path.exists( sockPath( 'cd' ) ) )
+        # The cleanup of a detached lab would look for the lab ef
+        self.assertNotIn( 'cd', labs() )
 
     def testQuietScript( self ):
         "A script with the log level error still gives the output"
@@ -352,6 +354,30 @@ class testServe( unittest.TestCase ):
                           0 )
         self.assertFalse( os.path.exists( sockPath( 'ab' ) ) )
         self.assertNotIn( 'ab', labs() )
+
+    def testStopPost( self ):
+        """A detached lab whose process was killed leaves nothing, and its
+           id is free again"""
+        unit = unitName( 'ab' )
+        self.addCleanup( subprocess.call, [ 'systemctl', 'stop', unit ] )
+        detach = [ 'mn', '--lab', 'ab', '--topo', 'single,2', '--detach' ]
+        subprocess.run( detach, check=True, timeout=100 )
+        pid = subprocess.run( [ 'systemctl', 'show', '-P', 'MainPID', unit ],
+                              stdout=subprocess.PIPE, check=True,
+                              universal_newlines=True ).stdout.strip()
+        os.kill( int( pid ), signal.SIGKILL )
+        # Not while systemd runs the cleanup step: deactivating
+        for _ in range( 300 ):
+            if subprocess.run( [ 'systemctl', 'is-active', unit ],
+                               stdout=subprocess.PIPE,
+                               universal_newlines=True ).stdout.strip() in (
+                                   'inactive', 'failed' ):
+                break
+            time.sleep( .1 )
+        self.assertNotIn( 'ab', labs() )
+        self.assertFalse( os.path.exists( sockPath( 'ab' ) ) )
+        subprocess.run( detach, check=True, timeout=100 )
+        self.assertEqual( send( 'ab', 'h1 ping -c1 h2' )[ 1 ], 0 )
 
     def testNoLab( self ):
         "A line for a lab that does not serve gives 125 and the labs that do"

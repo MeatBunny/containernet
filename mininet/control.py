@@ -24,8 +24,9 @@ import socket
 import subprocess
 import sys
 import time
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, suppress
 
+from mininet.clean import cleanup
 from mininet.log import lg, info, output, OUTPUT
 from mininet.util import lockLab, LabInUse
 
@@ -184,10 +185,13 @@ def serve( cli ):
     "Serve the lines of the CLI of a lab on its socket until exit or SIGTERM"
     lab = os.environ.get( 'CONTAINERNET_LAB' )
     if lab is not None and lab != cli.mn.lab:
-        # The caller would look for the lab under the wrong id
+        # The caller would look for the lab under the wrong id, and the
+        # cleanup of a detached lab would clean the wrong lab
+        cli.mn.stop()
         raise Exception( 'CONTAINERNET_LAB is %s, but the script gives the '
-                         'lab %s' % ( lab, 'the id ' + cli.mn.lab
-                                      if cli.mn.lab else 'no id' ) )
+                         'lab %s. mn --detach sets it to the id of --lab' % (
+                             lab, 'the id ' + cli.mn.lab
+                             if cli.mn.lab else 'no id' ) )
     path = sockPath( cli.mn.lab )
     os.makedirs( RUNDIR, exist_ok=True )
     os.chmod( RUNDIR, 0o700 )
@@ -286,7 +290,9 @@ def detach( lab, argv, timeout=600 ):
     cmd = [ 'systemd-run', '--quiet', '--collect', '--unit=' + unit,
             '--service-type=notify', '--same-dir',
             '-p', 'KillMode=mixed', '-p', 'TimeoutStartSec=%g' % timeout,
-            '-p', 'TasksMax=infinity' ]
+            '-p', 'TasksMax=infinity', '-p', 'ExecStopPost="%s" -c '
+            '"from mininet.control import stopPost; stopPost()"' %
+            sys.executable ]
     # Names only: systemd-run takes the values from its environment. The
     # later assignments win.
     for name in sorted( os.environ ):
@@ -308,3 +314,23 @@ def detach( lab, argv, timeout=600 ):
             "*** Stop: systemctl stop %s   Log: journalctl -u %s\n" % (
                 lab or 'without an id', unit, arg, arg, unit, unit ) )
     return 0
+
+
+def stopPost():
+    """The ExecStopPost step of a detached lab: clean up the lab of
+       CONTAINERNET_LAB when its process did not exit with 0, unless another
+       process holds the lab"""
+    lab = os.environ.get( 'CONTAINERNET_LAB', '' )
+    end = os.environ.get( 'EXIT_CODE' ), os.environ.get( 'EXIT_STATUS' )
+    if end == ( 'exited', '0' ):
+        return
+    try:
+        lock = lockLab( lab )
+    except LabInUse:
+        return  # a start that found the id in use
+    with lock:
+        output( '*** The lab process ended: %s %s. Cleaning up the lab %s\n'
+                % ( end + ( lab or 'without an id', ) ) )
+        cleanup( lab )
+        with suppress( FileNotFoundError ):
+            os.unlink( sockPath( lab ) )
