@@ -138,7 +138,7 @@ The CLI command `state` prints the state of the lab as JSON. In a script, `net.s
 ## Stop a lab
 
 - `sudo systemctl stop containernet-lab-ab` is the usual stop. The lab interrupts a line that runs, the script stops its lab with `net.stop()`, and systemd ends what is left. The command returns when the lab is gone. It also stops a lab that hangs.
-- `sudo venv/bin/mn --lab ab --cmd exit` ends the CLI. The reply comes at once, then the script stops the lab and the unit ends.
+- `sudo venv/bin/mn --lab ab --cmd exit` ends the CLI. The reply comes at once, then the script stops the lab and the unit ends. `py exit()` does the same.
 - A lab whose process ends without its stop, after a crash, a kill or a failed start, gets a cleanup step: the unit removes what is left of the lab, as `mn -c --lab ab` does. It never touches a lab that another process holds. A lab without an id gets the cleanup of `mn -c`, see [Clean up a stopped lab](../README-beta.md#clean-up-a-stopped-lab).
 - `mn -c --lab ab` removes what is left of a lab, but it does not end the process of a detached lab.
 

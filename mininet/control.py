@@ -122,6 +122,8 @@ def run( cli, line, timeout ):
             signal.setitimer( signal.ITIMER_REAL, 0 )
     except KeyboardInterrupt:
         quiet( cli.mn )
+    except SystemExit:
+        stop = True  # py exit() ends the CLI as exit does
     except Exception as e:  # pylint: disable=broad-except
         tail.write( '%s: %s\n' % ( type( e ).__name__, e ) )
         tail.failed = True

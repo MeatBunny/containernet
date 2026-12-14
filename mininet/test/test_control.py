@@ -397,6 +397,12 @@ class testServe( unittest.TestCase ):
         subprocess.run( detach, check=True, timeout=100 )
         self.assertEqual( send( 'ab', 'h1 ping -c1 h2' )[ 1 ], 0 )
 
+    def testPyExit( self ):
+        "py exit() ends the CLI as exit does: the script stops the lab"
+        p = self.start()
+        self.assertEqual( send( 'ab', 'py exit()' ), ( '', 0 ) )
+        self.stopped( p )
+
     def testNoLab( self ):
         "A line for a lab that does not serve gives 125 and the labs that do"
         self.start()
