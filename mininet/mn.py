@@ -363,8 +363,9 @@ class MininetRunner:
         if opts.detach:
             if opts.test:
                 raise Exception( '--detach runs the CLI, not --test' )
-            # The script, or this mn without --detach and its abbreviations
-            argv = self.args or [ '-m', 'mininet.mn' ] + [
+            # The script, or this mn without --detach and its abbreviations.
+            # -P: not the package mininet of the working directory.
+            argv = self.args or [ '-P', '-m', 'mininet.mn' ] + [
                 a for a in sys.argv[ 1: ]
                 if not ( len( a ) > 2 and '--detach'.startswith( a ) ) ]
             exit( detach( opts.lab, [ sys.executable ] + argv,

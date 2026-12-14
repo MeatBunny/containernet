@@ -293,7 +293,7 @@ def detach( lab, argv, timeout=600 ):
     cmd = [ 'systemd-run', '--quiet', '--collect', '--unit=' + unit,
             '--service-type=notify', '--same-dir',
             '-p', 'KillMode=mixed', '-p', 'TimeoutStartSec=%g' % timeout,
-            '-p', 'TasksMax=infinity', '-p', 'ExecStopPost="%s" -c '
+            '-p', 'TasksMax=infinity', '-p', 'ExecStopPost="%s" -P -c '
             '"from mininet.control import stopPost; stopPost()"' %
             sys.executable ]
     # Names only: systemd-run takes the values from its environment. The

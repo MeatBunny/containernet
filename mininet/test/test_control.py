@@ -58,6 +58,18 @@ net.start()
 '''
 
 
+def otherMininet( test ):
+    """Return a new directory with a package mininet that fails its import,
+       as the clone of a developer"""
+    tmp = tempfile.mkdtemp()
+    os.mkdir( tmp + '/mininet' )
+    with open( tmp + '/mininet/__init__.py', 'w' ) as f:
+        f.write( 'raise ImportError( "the mininet of the working '
+                 'directory" )' )
+    test.addCleanup( subprocess.call, [ 'rm', '-rf', tmp ] )
+    return tmp
+
+
 def timeout( _signum, _frame ):
     "Stop a test that hangs"
     raise Exception( 'the test did not end within 120 s' )
@@ -472,6 +484,23 @@ class testServe( unittest.TestCase ):
         self.addCleanup( subprocess.call, [ 'pkill', '-f', 'sleep 102' ] )
         self.assertEqual( send( 'ab', 'sh echo start; sleep 102', timeout=2 ),
                           ( 'start\n', 124 ) )
+
+    def testDetachWorkdir( self ):
+        """mn --detach and its cleanup step use the installed mininet, also
+           in a directory with another package mininet"""
+        unit = unitName( 'ab' )
+        self.addCleanup( subprocess.call, [ 'systemctl', 'stop', unit ] )
+        p = subprocess.run( [ 'mn', '--lab', 'ab', '--topo', 'single,2',
+                              '--detach' ], cwd=otherMininet( self ),
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            universal_newlines=True, timeout=100 )
+        self.assertEqual( p.returncode, 0, p.stdout )
+        pid = subprocess.run( [ 'systemctl', 'show', '-P', 'MainPID', unit ],
+                              stdout=subprocess.PIPE, check=True,
+                              universal_newlines=True ).stdout.strip()
+        os.kill( int( pid ), signal.SIGKILL )
+        self.ended( unit )
+        self.assertNotIn( 'ab', labs() )
 
     def testNoLab( self ):
         "A line for a lab that does not serve gives 125 and the labs that do"

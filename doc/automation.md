@@ -31,6 +31,7 @@ A lab in the background is a detached lab. Give it an id with `--lab`, so that s
 - Without a script, the unit runs the same `mn` command without `--detach`. All options of `mn` apply, except `--test`.
 - With a script, the arguments after the script go to the script. Of the options of `mn`, only `--lab` and `--timeout` apply.
 - The lab gets the environment and the working directory of the `mn --detach` command, so it behaves as the same command under `sudo` in a terminal. A relative path in a script works as in the terminal.
+- The lab uses the installed Containernet, also when `mn --detach` runs in a directory with another copy of the package `mininet`, such as the clone.
 - A script needs the usual form: start the lab, `CLI( net )`, stop the lab. The lab serves at `CLI( net )`, and the script goes on to `net.stop()` when the lab stops. A script that ends before `CLI( net )` fails the start.
 - `--lab ab` gives the unit the variable `CONTAINERNET_LAB=ab`. A script that gives `Containernet()` no `lab=` takes its id from this variable. A script that gives another id stops with an error that names both ids.
 - `--timeout` is the time limit of the start in seconds, 600 by default. A lab that does not serve within this time stops, and the start fails.

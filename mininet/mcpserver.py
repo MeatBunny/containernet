@@ -52,7 +52,8 @@ def main():
         """Start a detached lab: mn --lab <lab> --detach <args>, and return
            its output and exit code. args: mn options such as ["--topo",
            "single,2"], or the path of a topology script and its arguments"""
-        return run( [ sys.executable, '-m', 'mininet.mn', '--lab', lab,
+        # -P: not the package mininet of the working directory
+        return run( [ sys.executable, '-P', '-m', 'mininet.mn', '--lab', lab,
                       '--detach' ] + args )
 
     @mcp.tool()

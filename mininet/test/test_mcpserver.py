@@ -9,6 +9,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import unittest
 
 from mcp.client import Client
@@ -89,6 +90,29 @@ class testMcp( unittest.TestCase ):
         asyncio.run( self.session() )
         self.assertFalse( os.path.exists( sockPath( 'ab' ) ) )
         self.assertNotIn( 'ab', labs() )
+
+    async def start( self, server ):
+        "Start and stop a lab through a server"
+        async with Client( server ) as client:
+            r = await client.call_tool( 'lab_start', { 'lab': 'ab', 'args': [
+                '--topo', 'single,2' ] } )
+            self.assertEqual( r.structured_content[ 'exit' ], 0,
+                              r.structured_content[ 'output' ] )
+            r = await client.call_tool( 'lab_stop', { 'lab': 'ab' } )
+            self.assertEqual( r.structured_content[ 'exit' ], 0 )
+
+    def testWorkdir( self ):
+        """lab_start uses the installed mininet, also in a directory with
+           another package mininet"""
+        tmp = tempfile.mkdtemp()
+        self.addCleanup( subprocess.call, [ 'rm', '-rf', tmp ] )
+        os.mkdir( tmp + '/mininet' )
+        with open( tmp + '/mininet/__init__.py', 'w' ) as f:
+            f.write( 'raise ImportError( "the mininet of the working '
+                     'directory" )' )
+        asyncio.run( self.start( StdioServerParameters(
+            command=sys.executable, args=[ '-P', '-m', 'mininet.mn', '--mcp' ],
+            cwd=tmp ) ) )
 
 
 if __name__ == '__main__':
