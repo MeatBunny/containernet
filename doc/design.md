@@ -70,6 +70,7 @@ The id is short because Linux limits a device name to 15 characters.
 **Decision.** With the variable `CONTAINERNET_SERVE`, `CLI( net )` serves the lines of the CLI on a Unix socket in `/run/containernet` in place of the prompt, until `exit` or SIGTERM.
 `mn --cmd` sends one line and ends with its exit code, and the CLI command `state` prints the state of the lab as JSON.
 `mn --detach` starts `mn` or a topology script as a transient systemd service of the type `notify` and returns when the lab serves.
+`mn --mcp` serves the same actions as MCP tools over stdin and stdout, with the MCP Python SDK as an optional extra.
 Only root can open the socket. There is no network listener.
 
 **Why.** A lab is state in one Python process: the shell of each node on its terminal, the switches and the links as objects. So a process must hold the lab, and "detached" means that this process lives on and takes its commands another way than from a terminal.
@@ -79,6 +80,7 @@ The hook in `CLI( net )` makes each topology script of the usual form serve with
 The lab runs one line at a time, as the prompt does, because the objects of Mininet are not thread-safe. A time limit interrupts a line as Ctrl-C does.
 systemd gives the wait for the start, the journal, the stop and the cleanup after a crash, so the project needs no PID file, log file or daemon code.
 Each line can run any code as root, so the access is root only, and the mode of the directory is the whole access check. A network listener would need users, tokens and TLS, and SSH already gives a remote root shell.
+MCP is a thin layer over `mn --cmd` for an AI agent without a shell. Its revisions change fast, so the SDK carries the protocol, outside the base install. The stdio transport needs no listener, no login and no Origin check, and SSH carries it to another machine.
 [doc/automation.md](automation.md) describes the use.
 
 ## One install path

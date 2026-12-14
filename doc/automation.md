@@ -31,6 +31,7 @@ A lab in the background is a detached lab. Give it an id with `--lab`, so that s
 - Without a script, the unit runs the same `mn` command without `--detach`. All options of `mn` apply, except `--test`.
 - With a script, the arguments after the script go to the script. Of the options of `mn`, only `--lab` and `--timeout` apply.
 - The lab gets the environment and the working directory of the `mn --detach` command, so it behaves as the same command under `sudo` in a terminal. A relative path in a script works as in the terminal. The values of the environment go into a separate file `/run/containernet/lab-<id>.<random>.env` for each start, which only root can read, not into the unit, which each user can read with `systemctl show`. The file goes away at the end of the lab.
+- The lab uses the installed Containernet, also when `mn --detach` runs in a directory with another copy of the package `mininet`, such as the clone.
 - A script needs the usual form: start the lab, `CLI( net )`, stop the lab. The lab serves at `CLI( net )`, and the script goes on to `net.stop()` when the lab stops. A script that ends before `CLI( net )` fails the start.
 - `--lab ab` gives the unit the variable `CONTAINERNET_LAB=ab`. A script that gives `Containernet()` no `lab=` takes its id from this variable. A script that gives another id stops with an error that names both ids.
 - `--timeout` is the time limit of the start in seconds, 600 by default. A lab that does not serve within this time stops, and the start fails.
@@ -175,9 +176,42 @@ sudo docker exec -d containernet env CONTAINERNET_SERVE=1 CONTAINERNET_LAB=ab py
 sudo docker exec containernet mn --lab ab --cmd 'd1 ping -c1 d2'
 ```
 
+## MCP
+
+`mn --mcp` serves the actions of this guide as tools of the [Model Context Protocol](https://modelcontextprotocol.io/specification) (MCP), for an AI agent without a shell or for an MCP client that wants typed tools. It uses the stdio transport: the MCP client starts `mn --mcp` as a command and talks to it on its stdin and stdout. There is no network listener.
+
+`mn --mcp` needs the extra `mcp` of the package, the MCP Python SDK. Install it in the venv of the [Installation](../README-beta.md#installation), for example `pip install ".[mcp]"`. The extra `test` includes it.
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `lab_list` | none | The ids of the detached labs |
+| `lab_start` | `lab`, `args` | Runs `mn --lab <lab> --detach <args>`, with `args` such as `["--topo", "single,2"]`, or a script and its arguments. The output and the exit code of `mn` |
+| `lab_cmd` | `lab`, `line`, `timeout` (60) | Runs one line, as `mn --cmd`. Its output and its exit code, see [Send a line](#send-a-line) |
+| `lab_state` | `lab` | [The state as JSON](#the-state-as-json) |
+| `lab_stop` | `lab` | Stops the lab with `systemctl stop`, without systemd with the line `exit`. The output and the exit code |
+
+`lab` is the id of the lab, `""` for the lab without an id. A relative path of a script in `lab_start` starts at the working directory of `mn --mcp`, so give the full path.
+
+The MCP client runs the command `sudo` with the arguments `<clone>/venv/bin/mn` and `--mcp`, where `<clone>` is the full path of the `containernet` directory. `sudo` must not ask for a password, because the client has no terminal for it. Many clients take a configuration of this form:
+
+```json
+{
+  "mcpServers": {
+    "containernet": {
+      "command": "sudo",
+      "args": [ "/home/user/containernet/venv/bin/mn", "--mcp" ]
+    }
+  }
+}
+```
+
+For a lab on another machine, the client runs the same command over SSH, which gives the login and the encryption: the command `ssh` with the arguments `<machine>`, `sudo`, `<clone>/venv/bin/mn` and `--mcp`. SSH must log in without a question, for example with a key.
+
+To try the server by hand, run `sudo venv/bin/mn --mcp` in the clone. It waits for MCP messages on stdin and ends at Ctrl-D. Its log goes to stderr.
+
 ## Security
 
-The socket and `mn --cmd` give root on the machine. The commands `py`, `px` and `sh` run any code as root, as at the prompt, and `mn --detach` runs any script as root. There is no restricted mode, and a `sudo` rule for `mn` alone allows everything. So let an AI agent drive Containernet only in a VM made for it.
+The socket, `mn --cmd` and `mn --mcp` give root on the machine. The commands `py`, `px` and `sh` run any code as root, as at the prompt, and `mn --detach` runs any script as root. There is no restricted mode, and a `sudo` rule for `mn` alone allows everything. So let an AI agent drive Containernet only in a VM made for it.
 
 The output of a node is text that a program in the lab wrote. An AI agent that reads it should treat it as untrusted data, not as instructions.
 

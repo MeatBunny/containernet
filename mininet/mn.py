@@ -23,6 +23,7 @@ from sys import exit  # pylint: disable=redefined-builtin
 from mininet.clean import cleanup
 import mininet.cli
 from mininet.control import send, detach, validTimeout
+import mininet.mcpserver
 from mininet.log import lg, LEVELS, info, debug, warn, error, output
 from mininet.net import Mininet, VERSION
 from mininet.node import ( Host, CPULimitedHost, OVSController,
@@ -256,6 +257,9 @@ class MininetRunner:
                          help='start this mn, or the Python script that '
                          'follows, as the systemd unit containernet-lab-<id> '
                          'and return when the lab serves its CLI to --cmd' )
+        opts.add_option( '--mcp', action='store_true', default=False,
+                         help='serve the MCP tools for detached labs on stdin '
+                         'and stdout, see doc/automation.md' )
         opts.add_option( '--custom', action='callback',
                          callback=self.custom,
                          type='string',
@@ -347,6 +351,10 @@ class MininetRunner:
             cleanup( None if opts.all else opts.lab )
             exit()
 
+        if opts.mcp:
+            mininet.mcpserver.main()
+            exit()
+
         if opts.timeout is not None and not validTimeout( opts.timeout ):
             error( 'Invalid timeout\n' )
             exit( 125 )
@@ -358,8 +366,9 @@ class MininetRunner:
         if opts.detach:
             if opts.test:
                 raise Exception( '--detach runs the CLI, not --test' )
-            # The script, or this mn without --detach and its abbreviations
-            argv = self.args or [ '-m', 'mininet.mn' ] + [
+            # The script, or this mn without --detach and its abbreviations.
+            # -P: not the package mininet of the working directory.
+            argv = self.args or [ '-P', '-m', 'mininet.mn' ] + [
                 a for a in sys.argv[ 1: ]
                 if not ( len( a ) > 2 and '--detach'.startswith( a ) ) ]
             exit( detach( opts.lab, [ sys.executable ] + argv,

@@ -118,7 +118,8 @@ Then run one of the four `pip install` commands below:
 
 - Edit mode (`-e`): Python uses the files of the clone directly. A change to the code takes effect at once, without a new install. Use it if you want to change Containernet.
 - Normal mode: `pip` copies the code into the venv. A change to the clone takes effect only after a new `pip install`.
-- The extra `test` also installs the packages that the tests need (`pytest` and `pexpect`). Use it if you want to run the tests.
+- The extra `test` also installs the packages that the tests need (`pytest`, `pexpect` and the MCP SDK). Use it if you want to run the tests.
+- The extra `mcp` installs the MCP SDK for `mn --mcp`, the MCP server of [doc/automation.md](doc/automation.md#mcp), for example `pip install ".[mcp]"`. The extra `test` includes it.
 
 ```bash
 # Edit mode
@@ -608,7 +609,7 @@ for node in net.hosts + net.switches:
 
 ### Labs for scripts and AI agents
 
-`mn --detach` starts `mn` or a topology script as the systemd unit `containernet-lab-<id>` and returns when the lab is up. `mn --cmd '<line>'` runs one line of the CLI in the lab, prints its output and ends with the exit code of the line, also of a command in a node. The CLI command `state` prints the state of the lab as JSON. Each call has a time limit, so a script or an AI agent never waits for a lab without end. systemd keeps the log of the lab and runs the cleanup when the lab process ends without its stop. [doc/automation.md](doc/automation.md) has the details.
+`mn --detach` starts `mn` or a topology script as the systemd unit `containernet-lab-<id>` and returns when the lab is up. `mn --cmd '<line>'` runs one line of the CLI in the lab, prints its output and ends with the exit code of the line, also of a command in a node. The CLI command `state` prints the state of the lab as JSON. Each call has a time limit, so a script or an AI agent never waits for a lab without end. systemd keeps the log of the lab and runs the cleanup when the lab process ends without its stop. `mn --mcp` serves the same actions as MCP tools over stdin and stdout. [doc/automation.md](doc/automation.md) has the details.
 
 ### Hosts with their own processes, host name and IPC
 
@@ -684,7 +685,7 @@ Each OpenFlow switch has a datapath id (dpid), a number that identifies it to th
 - [doc/compose-networks.md](doc/compose-networks.md): connect the network of a Docker Compose project to a lab.
 - [doc/internetinabox.md](doc/internetinabox.md): the fake internet example with FRR routers, IPv4 and IPv6.
 - [doc/podman.md](doc/podman.md): use Podman instead of Docker.
-- [doc/automation.md](doc/automation.md): run a lab in the background and drive it from a script or an AI agent with `mn --detach` and `mn --cmd`.
+- [doc/automation.md](doc/automation.md): run a lab in the background and drive it from a script or an AI agent with `mn --detach`, `mn --cmd` and the MCP server `mn --mcp`.
 - [doc/design.md](doc/design.md): the main design decisions and their reasons.
 - [examples/README.md](examples/README.md): the examples of Mininet and the Containernet examples `internetinabox.py` and `vmnet.py`.
 - [checks/README.md](checks/README.md): how the checks run and how to add one.

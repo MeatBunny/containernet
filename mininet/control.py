@@ -336,7 +336,7 @@ def detach( lab, argv, timeout=600 ):
             '--service-type=notify', '--same-dir', '--expand-environment=no',
             '-p', 'EnvironmentFile=-' + f.name,
             '-p', 'KillMode=mixed', '-p', 'TimeoutStartSec=%g' % timeout,
-            '-p', 'TasksMax=infinity', '-p', 'ExecStopPost="%s" -c '
+            '-p', 'TasksMax=infinity', '-p', 'ExecStopPost="%s" -P -c '
             '"from mininet.control import stopPost; stopPost(\'%s\', \'%s\')"' %
             ( sys.executable, lab, f.name ) ] + argv
     start = int( time.time() )
