@@ -7,12 +7,15 @@ socket /run/containernet/lab-<id>.sock, one connection at a time, until
 exit or SIGTERM. mn --cmd sends one line and prints its output.
 
 A connection carries one request and one reply, each a JSON object on one
-line: {"line": "h1 ping -c1 h2"} and {"output": "...", "exit": 0}.
+line: {"line": "h1 ping -c1 h2"} and {"output": "...", "exit": 0}. The
+exit code is the one of a node command or of sh, else 1 if the line logged
+an error, else 0.
 """
 
 import json
 import logging
 import os
+import re
 import signal
 import socket
 import time
@@ -75,7 +78,7 @@ def run( cli, line ):
     lg.addHandler( tail )
     # A script with setLogLevel( 'error' ) still gives the caller output
     lg.setLevel( min( level, OUTPUT ) )
-    cli.stdout = tail
+    cli.stdout, cli.exitCode = tail, None
     stop = False
     try:
         with redirect_stdout( tail ):
@@ -87,9 +90,15 @@ def run( cli, line ):
         lg.removeHandler( tail )
         lg.setLevel( level )
     text = tail.text.replace( '\r\n', '\n' )
+    code = int( tail.failed ) if cli.exitCode is None else cli.exitCode
+    # The exit code of a node command: CLI.default()
+    marks = re.findall( r'\x04(\d+)\n', text )
+    if marks and cli.exitCode is not None:
+        code = int( marks[ -1 ] )
+        text = re.sub( r'\x04\d+\n', '', text )
     if tail.dropped:
         text = '*** %d characters dropped\n' % tail.dropped + text
-    return text, int( tail.failed ), stop
+    return text, code, stop
 
 
 def request( cli, conn ):
@@ -133,6 +142,7 @@ def serve( cli ):
     sock.bind( path )
     sock.listen()
     old = signal.signal( signal.SIGTERM, stopSignal )
+    cli.serving = True
     info( '*** Serving the CLI on %s\n' % path )
     try:
         while True:
@@ -147,6 +157,7 @@ def serve( cli ):
         quiet( cli.mn )
     finally:
         signal.signal( signal.SIGTERM, old )
+        cli.serving = False
         sock.close()
         os.unlink( path )
 

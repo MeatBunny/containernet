@@ -24,6 +24,8 @@ from mininet.log import lg
 from mininet.net import Containernet
 from mininet.node import OVSBridge
 
+IMAGE = 'containernet_example:debian13'
+
 # A lab of the hosts h1 and h2 on the switch s1 that serves its CLI.
 # argv: the arguments of Containernet(), the log level, and Python lines
 # that run before net.start()
@@ -183,6 +185,48 @@ class testServe( unittest.TestCase ):
         self.assertEqual( send( 'ab', 'px print( 42 )' ), ( '42\n', 0 ) )
         self.assertEqual( send( 'ab', 'nosuchcommand' ),
                           ( '*** Unknown command: nosuchcommand\n', 1 ) )
+
+    def testExitCodes( self ):
+        """A node command and sh give their exit code, py and an unknown
+           command 1 for an error"""
+        self.start()
+        for line, reply in (
+                ( 'h1 true', ( '', 0 ) ), ( 'h1 false', ( '', 1 ) ),
+                ( 'h1 echo hi; ', ( 'hi\n', 0 ) ),
+                ( 'h1 sh -c "exit 7"', ( '', 7 ) ),
+                ( 'h1 sleep 30 &', ( '', 0 ) ),
+                ( 'nosuchcommand', ( '*** Unknown command: nosuchcommand\n',
+                                     1 ) ),
+                ( 'py 1+1', ( '2\n', 0 ) ),
+                ( 'py 1/0', ( 'division by zero\n', 1 ) ),
+                ( 'px 1/0', ( 'division by zero\n', 1 ) ),
+                ( 'sh echo hi; exit 3', ( 'hi\n', 3 ) ) ):
+            with self.subTest( line=line ):
+                self.assertEqual( send( 'ab', line ), reply )
+        out, code = send( 'ab', 'h1 nosuchprogram' )
+        self.assertEqual( code, 127, out )
+        # A syntax error ends the line before the mark
+        out, code = send( 'ab', 'h1 echo )' )
+        self.assertEqual( code, 2, out )
+        self.assertEqual( send( 'ab', 'h1 echo ok' ), ( 'ok\n', 0 ) )
+
+    def testDockerShells( self ):
+        """The exit codes of a Docker host with bash, with dash and with
+           BusyBox ash"""
+        self.start( extra=(
+            'for name, image, shell in ( ( "d1", %r, "bash" ),\n'
+            '        ( "d2", %r, "sh" ), ( "d3", "alpine:latest", "sh" ) ):\n'
+            '    net.addLink( net.addDocker( name, dimage=image, '
+            'shell=shell ), s1 )\n' % ( IMAGE, IMAGE ) ) )
+        for d in 'd1', 'd2', 'd3':
+            for line, code in ( ( 'true', 0 ), ( 'false', 1 ),
+                                ( 'sh -c "exit 7"', 7 ),
+                                ( 'nosuchprogram', 127 ), ( 'echo )', 2 ),
+                                ( 'sleep 30 &', 0 ) ):
+                with self.subTest( host=d, line=line ):
+                    out, got = send( 'ab', '%s %s' % ( d, line ) )
+                    self.assertEqual( got, code, out )
+            self.assertEqual( send( 'ab', d + ' echo hi' ), ( 'hi\n', 0 ) )
 
     def testQuietScript( self ):
         "A script with the log level error still gives the output"
