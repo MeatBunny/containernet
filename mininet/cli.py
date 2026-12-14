@@ -38,10 +38,14 @@ import atexit
 import json
 import string
 
+from mininet.control import serve
 from mininet.log import info, output, error
 from mininet.term import makeTerms, runX11
 from mininet.util import ( quietRun, dumpNodeConnections,
                            dumpPorts )
+
+# CLI() serves the socket of the lab (mininet.control). No node inherits it.
+SERVE = os.environ.pop( 'CONTAINERNET_SERVE', None )
 
 class CLI( Cmd ):
     "Simple command-line interface to talk to nodes."
@@ -57,6 +61,11 @@ class CLI( Cmd ):
         self.mn = mininet
         # Local variable bindings for py command
         self.locals = { 'net': mininet }
+        if SERVE:
+            # Under systemd stdin is /dev/null, which poll() always finds
+            # readable. The read end of a pipe whose write end stays open
+            # never is.
+            stdin = os.fdopen( os.pipe()[ 0 ] )
         # Attempt to handle input
         self.inPoller = poll()
         self.inPoller.register( stdin )
@@ -68,6 +77,10 @@ class CLI( Cmd ):
 
         if self.inputFile:
             self.do_source( self.inputFile )
+            return
+
+        if SERVE:
+            serve( self )
             return
 
         self.initReadline()
