@@ -254,9 +254,9 @@ def send( lab, line, timeout=60 ):
             names = ' '.join( one or '(no id)' for one in labs() )
             return ( 'no detached lab %s. Detached labs: %s\n' % (
                 lab or 'without an id', names or 'none' ), 125 )
-        sock.sendall( json.dumps( { 'line': line, 'timeout': timeout } )
-                      .encode() + b'\n' )
         try:
+            sock.sendall( json.dumps( { 'line': line, 'timeout': timeout } )
+                          .encode() + b'\n' )
             with sock.makefile( 'rb' ) as f:
                 f.readline()  # the start notice: the line runs now
                 # Also when the lab does not interrupt the line
@@ -264,6 +264,8 @@ def send( lab, line, timeout=60 ):
                 reply = f.readline()
         except socket.timeout:
             return 'no reply of the lab within %g s\n' % ( timeout + 10 ), 124
+        except ConnectionError:
+            reply = b''  # the lab closed its socket with the request queued
     if not reply:
         return 'the lab stopped before its reply\n', 125
     reply = json.loads( reply )

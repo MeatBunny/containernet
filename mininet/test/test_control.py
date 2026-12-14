@@ -531,6 +531,31 @@ class testServe( unittest.TestCase ):
         self.assertEqual( [ name for name in os.listdir( RUNDIR )
                             if name.startswith( 'lab-ab.' ) ], [] )
 
+    def testQueuedAtStop( self ):
+        "A caller that waits in the queue when the lab stops gets 125"
+        p = self.start()
+        replies = []
+
+        def call( line ):
+            "Send a line, note the reply"
+            replies.append( send( 'ab', line ) )
+        busy = threading.Thread( target=call, args=( 'h1 sleep 63', ) )
+        busy.start()
+        for _ in range( 100 ):
+            if subprocess.run( [ 'pgrep', '-fx', 'sleep 63' ],
+                               stdout=subprocess.DEVNULL ).returncode == 0:
+                break
+            time.sleep( .1 )
+        queued = threading.Thread( target=call, args=( 'h1 echo hi', ) )
+        queued.start()
+        time.sleep( 1 )
+        p.terminate()
+        self.stopped( p )
+        busy.join( 10 )
+        queued.join( 10 )
+        self.assertEqual( replies, [
+            ( 'the lab stopped before its reply\n', 125 ) ] * 2 )
+
     def testNoLab( self ):
         "A line for a lab that does not serve gives 125 and the labs that do"
         self.start()
