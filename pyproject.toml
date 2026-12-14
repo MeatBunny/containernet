@@ -29,7 +29,8 @@ readme = "README-beta.md"
 Homepage = "https://github.com/MeatBunny/containernet"
 
 [project.optional-dependencies]
-test = ["pytest", "pexpect"]
+mcp = ["mcp>=2.3,<3"]
+test = ["pytest", "pexpect", "mcp>=2.3,<3"]
 
 [project.scripts]
 mn = "mininet.mn:main"

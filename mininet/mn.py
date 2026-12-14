@@ -23,6 +23,7 @@ from sys import exit  # pylint: disable=redefined-builtin
 from mininet.clean import cleanup
 import mininet.cli
 from mininet.control import send, detach
+import mininet.mcpserver
 from mininet.log import lg, LEVELS, info, debug, warn, error, output
 from mininet.net import Mininet, VERSION
 from mininet.node import ( Host, CPULimitedHost, OVSController,
@@ -256,6 +257,9 @@ class MininetRunner:
                          help='start this mn, or the Python script that '
                          'follows, as the systemd unit containernet-lab-<id> '
                          'and return when the lab serves its CLI to --cmd' )
+        opts.add_option( '--mcp', action='store_true', default=False,
+                         help='serve the MCP tools for detached labs on stdin '
+                         'and stdout, see doc/automation.md' )
         opts.add_option( '--custom', action='callback',
                          callback=self.custom,
                          type='string',
@@ -345,6 +349,10 @@ class MininetRunner:
 
         if opts.clean:
             cleanup( None if opts.all else opts.lab )
+            exit()
+
+        if opts.mcp:
+            mininet.mcpserver.main()
             exit()
 
         if opts.cmd is not None:
