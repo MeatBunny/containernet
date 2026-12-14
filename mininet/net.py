@@ -109,7 +109,7 @@ class Mininet:
                  controller=DefaultController, link=Link, intf=Intf,
                  build=True, xterms=False, cleanup=False, ipBase='10.0.0.0/8',
                  autoSetMacs=False, autoStaticArp=False, autoPinCpus=False,
-                 listenPort=None, waitConnected=False, lab='' ):
+                 listenPort=None, waitConnected=False, lab=None ):
         """Create Mininet object.
            topo: Topo (topology) object or None
            switch: default Switch class
@@ -130,7 +130,10 @@ class Mininet:
                (False; True/None=wait indefinitely; time(s)=timed wait)
            lab: the id of the lab, two characters of a-z and 0-9, or
                empty. It goes into each name of the lab that the machine
-               sees, so that several labs run on one machine"""
+               sees, so that several labs run on one machine. None: the
+               environment variable CONTAINERNET_LAB, else empty"""
+        if lab is None:
+            lab = os.environ.get( 'CONTAINERNET_LAB', '' )
         self.lab = checkLab( lab )
         # A second lab with this id raises LabInUse before it creates anything
         self.labLock = lockLab( lab ) if lab else None

@@ -45,9 +45,7 @@ class StreamHandlerNoNewline( logging.StreamHandler ):
             fs = '%s'  # was '%s\n'
             self.stream.write( fs % msg )
             self.flush()
-        except ( KeyboardInterrupt, SystemExit ):
-            raise
-        except:  # noqa pylint: disable=bare-except
+        except Exception:  # pylint: disable=broad-except
             self.handleError( record )
 
 

@@ -14,6 +14,7 @@ This file describes the 4.x beta line of an unofficial fork of Containernet. Ver
 - `LinuxRouter` forwards IPv4 and IPv6 between its links. See [LinuxRouter for IPv4 and IPv6](#linuxrouter-for-ipv4-and-ipv6).
 - `mn -c` removes only the Open vSwitch bridges and the containers of Containernet. Other bridges and containers of the machine stay. See [A cleanup that keeps other bridges and containers](#a-cleanup-that-keeps-other-bridges-and-containers).
 - Several labs can run on one machine at the same time, also with the same node names. Each lab gets an id of two characters, `mn --lab ab` or `Containernet( lab='ab' )`, and `mn -c --lab ab` removes one lab. See [Several labs on one machine](#several-labs-on-one-machine).
+- A lab can run in the background as a systemd unit, `mn --detach`, and take one line of the CLI at a time, `mn --cmd`, with the exit code of the line. The CLI command `state` prints the state of the lab as JSON. So a script or an AI agent can drive a lab with plain commands. See [Run a lab in the background](#run-a-lab-in-the-background).
 - Version 4 runs on current systems only: Python 3, cgroup v2, `iproute2` and the test controller of Open vSwitch, with one install path through the playbook. Parts that did not work on current systems are gone. See [Supported systems](#supported-systems), [Current system tools](#current-system-tools) and [Breaking changes](#breaking-changes).
 - `make testall` runs the whole test suite in a throwaway machine. See [Tests in throwaway machines](#tests-in-throwaway-machines).
 - `examples/internetinabox.py` emulates a small internet with 36 routers, three libvirt networks for VMs with a home PC next to the VMs of each home, and a Compose project. The router of the first home is OpenWrt in a Docker host, with its own DHCP, DNS, firewall and web interface. It shows most of these changes in one lab. Without the option `--libvirt`, it runs on plain Linux bridges and needs no libvirt. With `--sealed`, it is a closed network with no path to the real internet. See [A fake internet in a box](#a-fake-internet-in-a-box).
@@ -221,7 +222,7 @@ After the network starts, the Mininet CLI shows the prompt `containernet>`. If a
 
 `containernet> exit` ends the CLI. The script then stops the network.
 
-From another shell, the helper script `util/m` of the clone runs a command in a node of a running lab. For example, `util/m d1 hostname` runs `hostname` in the container `d1`.
+From another shell, the helper script `util/m` of the clone runs a command in a node of a running lab. For example, `util/m d1 hostname` runs `hostname` in the container `d1`. A lab without a terminal takes its commands with `mn --cmd`, see [Run a lab in the background](#run-a-lab-in-the-background).
 
 The `mn` command starts a standard topology without a script, for example:
 
@@ -230,6 +231,21 @@ sudo venv/bin/mn --test pingall
 ```
 
 `sudo venv/bin/mn -h` lists the options of `mn`.
+
+### Run a lab in the background
+
+A lab can also run in the background, without a terminal. `mn --detach` starts it as a systemd unit and returns when the lab is up. `mn --cmd` then sends one line of the CLI to the lab, prints its output and ends with the exit code of the line:
+
+```bash
+sudo venv/bin/mn --lab ab --topo single,2 --detach
+sudo venv/bin/mn --lab ab --cmd 'h1 ping -c1 h2'
+sudo venv/bin/mn --lab ab --cmd state
+sudo systemctl stop containernet-lab-ab
+```
+
+`--lab ab` gives the lab the id `ab`, see [Several labs on one machine](#several-labs-on-one-machine). `state` prints the state of the lab as JSON. Each line has a time limit of 60 seconds, `--timeout` sets another one. A topology script runs the same way, for example `sudo venv/bin/mn --lab ab --detach examples/containernet_example.py`. The log of the lab is in the journal: `sudo journalctl -u containernet-lab-ab`.
+
+[doc/automation.md](doc/automation.md) describes the exit codes, the time limit, the stop, the cleanup after a crash and the security of a lab in the background.
 
 ### Run a client-server example
 
@@ -401,6 +417,8 @@ Inside the lab, nothing changes: the CLI and the script use the names `h1` and `
 | Comment of the firewall rules of a `NAT` | `mininet-nat:nat0` | `mininet-nat:ab.nat0` |
 | Comment of the firewall rules of a `LinuxBridge` | `mininet-lxbr:s1` | `mininet-lxbr:ab.s1` |
 | Cookie file of an `xterm` | `/tmp/mn-xauth-<random>` | `/tmp/ab.mn-xauth-<random>` |
+| systemd unit of a lab in the background | `containernet-lab` | `containernet-lab-ab` |
+| Socket of the CLI of a lab in the background | `/run/containernet/lab.sock` | `/run/containernet/lab-ab.sock` |
 
 So in another shell, `util/m ab.h1 ping -c1 10.0.0.2` runs `ping` in the host `h1` of the lab `ab`, and `sudo docker exec -it mn.ab.d1 bash` opens a shell in the Docker host `d1` of the lab `ab`. `util/m h1` finds the host `h1` of the lab without an id.
 
@@ -588,6 +606,10 @@ for node in net.hosts + net.switches:
 # The script ends without net.stop()
 ```
 
+### Labs for scripts and AI agents
+
+`mn --detach` starts `mn` or a topology script as the systemd unit `containernet-lab-<id>` and returns when the lab is up. `mn --cmd '<line>'` runs one line of the CLI in the lab, prints its output and ends with the exit code of the line, also of a command in a node. The CLI command `state` prints the state of the lab as JSON. Each call has a time limit, so a script or an AI agent never waits for a lab without end. systemd keeps the log of the lab and runs the cleanup when the lab process ends without its stop. [doc/automation.md](doc/automation.md) has the details.
+
 ### Hosts with their own processes, host name and IPC
 
 A host of Mininet has its own network and its own mounts, but it shares the process list, the host name and the IPC objects of the machine. `privatePids=True` gives a host its own PID, UTS and IPC namespaces:
@@ -662,6 +684,7 @@ Each OpenFlow switch has a datapath id (dpid), a number that identifies it to th
 - [doc/compose-networks.md](doc/compose-networks.md): connect the network of a Docker Compose project to a lab.
 - [doc/internetinabox.md](doc/internetinabox.md): the fake internet example with FRR routers, IPv4 and IPv6.
 - [doc/podman.md](doc/podman.md): use Podman instead of Docker.
+- [doc/automation.md](doc/automation.md): run a lab in the background and drive it from a script or an AI agent with `mn --detach` and `mn --cmd`.
 - [doc/design.md](doc/design.md): the main design decisions and their reasons.
 - [examples/README.md](examples/README.md): the examples of Mininet and the Containernet examples `internetinabox.py` and `vmnet.py`.
 - [checks/README.md](checks/README.md): how the checks run and how to add one.
@@ -743,6 +766,9 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - A start of xterms keeps the X11 tunnels and the cookie files of other labs. Version 3 removed them all.
 - A `NAT` refuses to start when an interface of another lab already has a route for an address range that overlaps its own. The message names the interface. Give the lab another range with `--ipbase` or `ipBase=`.
 - The stop of a `NAT` leaves `net.ipv4.ip_forward` on while another `NAT` still has its rules. The last `NAT` to stop puts back the value of before the first one, in `/run/mininet-nat-forward`. Version 3 restored the setting at each stop, also under a `NAT` of another lab that still ran.
+- `py` and `px` in the CLI report an exception at the log level `error`, so that `mn --cmd` ends with exit code 1. Version 3 reported it at the level `output`. With `mn -v warning` or `-v error`, the text now shows.
+- A script that gives `Mininet()` or `Containernet()` no `lab=` takes the lab id from the environment variable `CONTAINERNET_LAB`. Without the variable, the lab has no id, as before. `lab=''` gives a lab without an id also with the variable.
+- The CLI has the new command `state`. At the prompt, it hides a node with the name `state`, as the commands `net` and `time` hide a node with their names. `py state.cmd( '<command>' )` still reaches such a node.
 - A `LinuxBridge` (`--switch lxbr`) forwards also when the kernel module `br_netfilter` is loaded, as Docker often does. With the module and `net.bridge.bridge-nf-call-iptables` or `-ip6tables` at 1, the frames inside a bridge pass the chain `FORWARD`, where the policy `DROP` of Docker drops them. The start adds a rule `FORWARD -i <bridge> -o <bridge> -j ACCEPT` with the comment `mininet-lxbr:<node>` to iptables or ip6tables, and the stop and the cleanup of the lab remove it. Version 3 printed the warning `Linux bridge may not work` and lost the frames.
 
 ### Known limits
@@ -763,6 +789,11 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
   - `examples/internetinabox.py` runs once on a machine. A second start stops before it changes anything.
   - A lab without an id refuses a node name that starts with two characters of `a-z` and `0-9` and a dot, such as `ab.h1` or `gw.lan`: the cleanup would take it for a node of the lab `ab` or `gw`. Rename the node or give the lab an id.
   - NetworkManager leaves alone each interface of the machine with a dot in the third place of its name, for example a bridge `br.lan`, after the install.
+- A lab in the background, see [doc/automation.md](doc/automation.md):
+  - It runs one line at a time. A line waits while another one runs.
+  - A program that ignores the interrupt at the time limit keeps the lab busy until the program ends. `mn --cmd` gives up 10 seconds after the limit with exit code 124, and `systemctl stop` stops the lab.
+  - The reply of a line keeps the last 1 MiB of its output.
+  - `mn --detach` needs systemd. The nested Docker deployment has none: start the lab there with the variable `CONTAINERNET_SERVE` (not tested).
 - Podman needs Podman 5.7.0 or later and no Docker on the same machine. Debian 13 has Podman 5.4.2, so Containernet on Debian 13 needs Docker. Podman uses `podman-compose` from PyPI, see [doc/podman.md](doc/podman.md#install). [doc/podman.md](doc/podman.md) lists the supported systems and the differences from Docker.
 
 ## Tests

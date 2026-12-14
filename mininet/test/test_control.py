@@ -19,8 +19,9 @@ from types import SimpleNamespace
 
 from mininet.clean import cleanup, labs
 from mininet.cli import CLI
-from mininet.control import send, serve, sockPath
-from mininet.log import lg
+from mininet.control import ( RUNDIR, labs as served, send, serve, sockPath,
+                               stopSignal, Stop, unitName )
+from mininet.log import lg, StreamHandlerNoNewline
 from mininet.net import Containernet
 from mininet.node import OVSBridge
 
@@ -45,6 +46,16 @@ net.start()
 CLI( net )
 net.stop()
 print( 'stopped' )
+'''
+
+
+# A detached script that ends without CLI( net ) and net.stop()
+NOSTOP = '''
+from mininet.net import Containernet
+from mininet.node import OVSBridge
+net = Containernet( controller=None )
+net.addLink( net.addHost( 'h1' ), net.addSwitch( 's1', cls=OVSBridge ) )
+net.start()
 '''
 
 
@@ -111,6 +122,50 @@ class testState( unittest.TestCase ):
         self.assertFalse( net.state()[ 'nodes' ][ 'h1' ][ 'intfs' ][ 0 ][ 'up' ] )
 
 
+class testStop( unittest.TestCase ):
+    "SIGTERM stops a lab that serves"
+
+    def testSigtermAtReadiness( self ):
+        "A client can stop the lab as soon as the socket accepts connections."
+        from unittest.mock import patch
+        old = signal.getsignal( signal.SIGTERM )
+        self.addCleanup( signal.signal, signal.SIGTERM, old )
+
+        def values():
+            "sudo can send the signal on a second time."
+            os.kill( os.getpid(), signal.SIGTERM )
+            return ()
+
+        cli = SimpleNamespace( mn=SimpleNamespace( lab='ab', values=values ) )
+
+        def stop( _message ):
+            self.assertIs( signal.getsignal( signal.SIGTERM ), stopSignal )
+            self.assertIn( 'ab', served() )
+            os.kill( os.getpid(), signal.SIGTERM )
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch( 'mininet.control.RUNDIR', directory ), \
+             patch( 'mininet.control.info', stop ):
+            serve( cli )
+            self.assertFalse( os.path.exists( sockPath( 'ab' ) ) )
+        self.assertFalse( cli.serving )
+        self.assertEqual( signal.getsignal( signal.SIGTERM ), old )
+
+    def testLogWrite( self ):
+        "A SIGTERM that arrives while the log writes is not lost"
+        old = signal.signal( signal.SIGTERM, stopSignal )
+        self.addCleanup( signal.signal, signal.SIGTERM, old )
+
+        class Stream:
+            "A stream that gets SIGTERM during a write"
+            @staticmethod
+            def write( _data ):
+                os.kill( os.getpid(), signal.SIGTERM )
+        handler = StreamHandlerNoNewline( Stream() )
+        with self.assertRaises( Stop ):
+            handler.handle( logging.makeLogRecord( { 'msg': 'text' } ) )
+
+
 class testServe( unittest.TestCase ):
     "A lab that serves its CLI on its socket"
 
@@ -123,13 +178,15 @@ class testServe( unittest.TestCase ):
     def tearDown():
         signal.alarm( 0 )
 
-    def start( self, lab='ab', level='info', extra='', **env ):
+    def start( self, lab='ab', level='info', extra='', args=None, **env ):
         """Start a lab that serves, wait for its socket and return its
-           process. Its output goes to self.log"""
+           process. Its output goes to self.log
+           args: the arguments of Containernet(), else lab=lab"""
         self.log = tempfile.TemporaryFile( 'w+' )
         self.addCleanup( self.log.close )
         p = subprocess.Popen(
-            [ sys.executable, '-c', LAB, repr( { 'lab': lab } ), level,
+            [ sys.executable, '-c', LAB,
+              repr( { 'lab': lab } if args is None else args ), level,
               extra ], env=dict( os.environ, CONTAINERNET_SERVE='1', **env ),
             stdin=subprocess.DEVNULL, stdout=self.log,
             stderr=subprocess.STDOUT )
@@ -166,6 +223,18 @@ class testServe( unittest.TestCase ):
         self.assertIn( 'stopped', self.output() )
         self.assertFalse( os.path.exists( sockPath( lab ) ) )
         self.assertNotIn( lab, labs() )
+
+    @staticmethod
+    def ended( unit ):
+        "Wait until a unit and its cleanup step ended"
+        # Not while systemd runs the cleanup step: deactivating
+        for _ in range( 300 ):
+            if subprocess.run( [ 'systemctl', 'is-active', unit ],
+                               stdout=subprocess.PIPE,
+                               universal_newlines=True ).stdout.strip() in (
+                                   'inactive', 'failed' ):
+                break
+            time.sleep( .1 )
 
     def testOutput( self ):
         "Each command gives its output alone and the exit code 0, else 1"
@@ -284,11 +353,37 @@ class testServe( unittest.TestCase ):
         self.assertEqual( send( 'ab', 'h1 echo ok' ), ( 'ok\n', 0 ) )
         self.assertEqual( os.listdir( tmp ), [] )
 
+    def testEnvLab( self ):
+        """CONTAINERNET_LAB gives the lab id to a script that gives none,
+           and the lab does not serve under another id"""
+        self.start( args={}, CONTAINERNET_LAB='ab' )
+        self.assertEqual( send( 'ab', 'py net.lab' ), ( 'ab\n', 0 ) )
+        p = subprocess.run(
+            [ sys.executable, '-c', LAB, repr( { 'lab': 'cd' } ), 'info', '' ],
+            env=dict( os.environ, CONTAINERNET_SERVE='1',
+                      CONTAINERNET_LAB='ef' ), stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            universal_newlines=True, timeout=60 )
+        self.assertNotEqual( p.returncode, 0 )
+        self.assertIn( 'CONTAINERNET_LAB is ef, but the script gives the lab '
+                       'the id cd', p.stdout )
+        self.assertFalse( os.path.exists( sockPath( 'cd' ) ) )
+        # The cleanup of a detached lab would look for the lab ef
+        self.assertNotIn( 'cd', labs() )
+
     def testQuietScript( self ):
         "A script with the log level error still gives the output"
         self.start( level='error' )
         self.assertEqual( send( 'ab', 'nodes' ),
                           ( 'available nodes are: \nh1 h2 s1\n', 0 ) )
+
+    def testOutputBytes( self ):
+        "The last MiB ends on complete characters"
+        self.start()
+        out, code = send( 'ab', "py 'é' * 524289" )
+        self.assertEqual( code, 0 )
+        self.assertEqual( out, '*** 2 characters dropped\n' +
+                          'é' * 524287 + '\n' )
 
     def testBigOutput( self ):
         "A reply keeps the end of a long output, and the next line works"
@@ -335,16 +430,82 @@ class testServe( unittest.TestCase ):
         p.wait()
         cleanup( 'ab' )
         self.assertTrue( os.path.exists( sockPath( 'ab' ) ) )
+        self.assertNotIn( 'ab', served() )
         self.start()
         self.assertEqual( send( 'ab', 'h1 echo hi' ), ( 'hi\n', 0 ) )
         with self.assertRaisesRegex( Exception, 'a lab serves on' ):
             serve( SimpleNamespace( mn=SimpleNamespace( lab='ab' ) ) )
+
+    def testDetach( self ):
+        """mn --detach returns when the lab serves, with the environment and
+           the directory of the caller, and systemctl stop leaves nothing"""
+        unit = unitName( 'ab' )
+        self.addCleanup( subprocess.call, [ 'systemctl', 'stop', unit ] )
+        p = subprocess.run( [ 'mn', '--lab', 'ab', '--topo', 'single,2',
+                              '--detach' ], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT,
+                            universal_newlines=True, timeout=100 )
+        self.assertEqual( p.returncode, 0, p.stdout )
+        self.assertIn( 'The lab ab runs as %s.service' % unit, p.stdout )
+        self.assertEqual( send( 'ab', 'h1 ping -c1 h2' )[ 1 ], 0 )
+        self.assertEqual( send( 'ab', 'py ( os.environ.get( "HOME" ), '
+                                'os.getcwd() )' ),
+                          ( repr( ( os.environ.get( 'HOME' ),
+                                    os.getcwd() ) ) + '\n', 0 ) )
+        self.assertEqual( subprocess.call( [ 'systemctl', 'stop', unit ] ),
+                          0 )
+        self.assertFalse( os.path.exists( sockPath( 'ab' ) ) )
+        self.assertNotIn( 'ab', labs() )
+
+    def testDetachArgs( self ):
+        "A detached script gets its arguments unchanged"
+        self.addCleanup( subprocess.call,
+                         [ 'systemctl', 'stop', unitName( 'ab' ) ] )
+        args = [ '${HOME}', '$HOME', 'a$$b', '%n' ]
+        with tempfile.NamedTemporaryFile( 'w', suffix='.py' ) as script:
+            script.write( 'import sys\nfrom mininet.cli import CLI\n' + NOSTOP +
+                          'CLI( net )\nnet.stop()\n' )
+            script.flush()
+            subprocess.run( [ 'mn', '--lab', 'ab', '--detach', script.name ] +
+                            args, check=True, timeout=100 )
+            self.assertEqual( send( 'ab', 'py sys.argv[ 1: ]' ),
+                              ( repr( args ) + '\n', 0 ) )
+
+    def testStopPost( self ):
+        """A detached lab whose process was killed leaves nothing, and its
+           id is free again"""
+        unit = unitName( 'ab' )
+        self.addCleanup( subprocess.call, [ 'systemctl', 'stop', unit ] )
+        detach = [ 'mn', '--lab', 'ab', '--topo', 'single,2', '--detach' ]
+        subprocess.run( detach, check=True, timeout=100 )
+        pid = subprocess.run( [ 'systemctl', 'show', '-P', 'MainPID', unit ],
+                              stdout=subprocess.PIPE, check=True,
+                              universal_newlines=True ).stdout.strip()
+        os.kill( int( pid ), signal.SIGKILL )
+        self.ended( unit )
+        self.assertNotIn( 'ab', labs() )
+        self.assertFalse( os.path.exists( sockPath( 'ab' ) ) )
+        subprocess.run( detach, check=True, timeout=100 )
+        self.assertEqual( send( 'ab', 'h1 ping -c1 h2' )[ 1 ], 0 )
 
     def testPyExit( self ):
         "py exit() ends the CLI as exit does: the script stops the lab"
         p = self.start()
         self.assertEqual( send( 'ab', 'py exit()' ), ( '', 0 ) )
         self.stopped( p )
+
+    def testStopPostExitZero( self ):
+        """A detached script that ends with 0 without net.stop() leaves
+           nothing"""
+        unit = unitName( 'ab' )
+        self.addCleanup( subprocess.call, [ 'systemctl', 'stop', unit ] )
+        with tempfile.NamedTemporaryFile( 'w', suffix='.py' ) as script:
+            script.write( NOSTOP )
+            script.flush()
+            subprocess.run( [ 'mn', '--lab', 'ab', '--detach', script.name ],
+                            timeout=100 )
+        self.ended( unit )
+        self.assertNotIn( 'ab', labs() )
 
     def testQueueTime( self ):
         """The time limit of a caller starts with its line, not while it
@@ -397,6 +558,57 @@ class testServe( unittest.TestCase ):
         self.addCleanup( subprocess.call, [ 'pkill', '-f', 'sleep 102' ] )
         self.assertEqual( send( 'ab', 'sh echo start; sleep 102', timeout=2 ),
                           ( 'start\n', 124 ) )
+
+    def testOverlappingStarts( self ):
+        "A failed second start leaves the first environment intact"
+        from unittest.mock import patch
+        from mininet.control import detach
+        paths = []
+
+        def launch( cmd, **_kwargs ):
+            if cmd[ 0 ] == 'systemd-run':
+                path = next( a.split( '=', 1 )[ 1 ].lstrip( '-' )
+                             for a in cmd if a.startswith( 'EnvironmentFile=' ) )
+                paths.append( path )
+                if len( paths ) == 1:
+                    with patch.dict( os.environ, CN_TEST='second' ):
+                        detach( 'ab', [ 'true' ] )
+                    with open( path ) as env:
+                        self.assertIn( 'CN_TEST="first"', env.read() )
+            return 1
+        with patch.dict( os.environ, CN_TEST='first' ), \
+             patch( 'mininet.control.subprocess.call', launch ):
+            detach( 'ab', [ 'true' ] )
+        self.assertEqual( len( set( paths ) ), 2 )
+        self.assertFalse( any( os.path.exists( p ) for p in paths ) )
+
+    def testDetachEnv( self ):
+        """A detached lab gets the environment of the caller, also odd
+           values, and other users cannot read it in the unit"""
+        unit = unitName( 'ab' )
+        self.addCleanup( subprocess.call, [ 'systemctl', 'stop', unit ] )
+        odd = 'a "b" \\c $HOME `x` \'d\'\n#e  '
+        p = subprocess.run( [ 'mn', '--lab', 'ab', '--topo', 'single,2',
+                              '--detach' ],
+                            env=dict( os.environ, CN_ODD=odd,
+                                      CN_TOKEN='tok3n-of-the-caller' ),
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            universal_newlines=True, timeout=100 )
+        self.assertEqual( p.returncode, 0, p.stdout )
+        self.assertEqual( send( 'ab', 'py os.environ[ "CN_ODD" ]' ),
+                          ( odd + '\n', 0 ) )
+        self.assertEqual( send( 'ab', 'py os.environ[ "CN_TOKEN" ]' ),
+                          ( 'tok3n-of-the-caller\n', 0 ) )
+        unitText = subprocess.run( [ 'systemctl', 'show', unit ],
+                                   stdout=subprocess.PIPE, check=True,
+                                   universal_newlines=True ).stdout
+        with open( '/run/systemd/transient/%s.service' % unit ) as f:
+            unitText += f.read()
+        self.assertNotIn( 'tok3n', unitText )
+        self.assertEqual( subprocess.call( [ 'systemctl', 'stop', unit ] ),
+                          0 )
+        self.assertEqual( [ name for name in os.listdir( RUNDIR )
+                            if name.startswith( 'lab-ab.' ) ], [] )
 
     def testQueuedAtStop( self ):
         "A caller that waits in the queue when the lab stops gets 125"

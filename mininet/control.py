@@ -4,7 +4,9 @@ Control of a running lab.
 With the environment variable CONTAINERNET_SERVE set, CLI( net ) does not
 read a terminal: the lab process serves the lines of its CLI on the Unix
 socket /run/containernet/lab-<id>.sock, one connection at a time, until
-exit or SIGTERM. mn --cmd sends one line and prints its output.
+exit or SIGTERM. mn --cmd sends one line and prints its output. mn --detach
+starts a lab as the transient systemd service containernet-lab-<id> and
+returns when the lab serves.
 
 A connection carries one request, a start notice and one reply, each a JSON
 object on one line: {"line": "h1 ping -c1 h2", "timeout": 60}, then
@@ -20,14 +22,19 @@ import os
 import re
 import signal
 import socket
+import subprocess
+import sys
 import time
 from threading import TIMEOUT_MAX
-from contextlib import redirect_stdout
+import tempfile
+from contextlib import redirect_stdout, suppress
 
-from mininet.log import lg, info, OUTPUT
+from mininet.clean import cleanup, labs as leftLabs
+from mininet.log import lg, info, output, OUTPUT
+from mininet.util import lockLab, LabInUse
 
 RUNDIR = '/run/containernet'
-TAIL = 1 << 20  # the characters of output that a reply keeps
+TAIL = 1 << 20  # the bytes of output that a reply keeps
 
 
 def labName( lab ):
@@ -38,6 +45,23 @@ def labName( lab ):
 def sockPath( lab ):
     "Return the path of the socket of a lab"
     return '%s/%s.sock' % ( RUNDIR, labName( lab ) )
+
+
+def unitName( lab ):
+    "Return the name of the systemd unit of a detached lab"
+    return 'containernet-' + labName( lab )
+
+
+def notify( state ):
+    "Send a state such as READY=1 to systemd: sd_notify(3)"
+    addr = os.environ.get( 'NOTIFY_SOCKET' )
+    if not addr:
+        return
+    if addr[ 0 ] == '@':
+        addr = '\0' + addr[ 1: ]
+    with socket.socket( socket.AF_UNIX, socket.SOCK_DGRAM ) as sock:
+        sock.connect( addr )
+        sock.sendall( state )
 
 
 class Stop( BaseException ):
@@ -117,6 +141,11 @@ def run( cli, line, timeout ):
     if marks and cli.exitCode is not None:
         code = int( marks[ -1 ] )
         text = re.sub( r'\x04\d+\n', '', text )
+    data = text.encode( 'utf-8', errors='replace' )
+    if len( data ) > TAIL:
+        last = data[ -TAIL: ].decode( 'utf-8', errors='ignore' )
+        tail.dropped += len( text ) - len( last )
+        text = last
     if tail.dropped:
         text = '*** %d characters dropped\n' % tail.dropped + text
     return text, 124 if timedOut else code, bool( timedOut ), stop
@@ -163,28 +192,46 @@ def request( cli, conn ):
     return stop
 
 
-def stopSignal( _signum, _frame ):
-    "Stop serving at SIGTERM"
+def serves( path ):
+    "Return whether a lab serves on the socket of path"
+    with socket.socket( socket.AF_UNIX ) as probe:
+        return probe.connect_ex( path ) == 0
+
+
+def stopSignal( signum, _frame ):
+    "Stop serving at the first SIGTERM"
+    signal.signal( signum, signal.SIG_IGN )
     raise Stop()
 
 
 def serve( cli ):
     "Serve the lines of the CLI of a lab on its socket until exit or SIGTERM"
+    lab = os.environ.get( 'CONTAINERNET_LAB' )
+    if lab is not None and lab != cli.mn.lab:
+        # The caller would look for the lab under the wrong id, and the
+        # cleanup of a detached lab would clean the wrong lab
+        cli.mn.stop()
+        raise Exception( 'CONTAINERNET_LAB is %s, but the script gives the '
+                         'lab %s. mn --detach sets it to the id of --lab' % (
+                             lab, 'the id ' + cli.mn.lab
+                             if cli.mn.lab else 'no id' ) )
     path = sockPath( cli.mn.lab )
     os.makedirs( RUNDIR, exist_ok=True )
     os.chmod( RUNDIR, 0o700 )
     if os.path.exists( path ):
-        with socket.socket( socket.AF_UNIX ) as probe:
-            if probe.connect_ex( path ) == 0:
-                raise Exception( 'a lab serves on %s already' % path )
+        if serves( path ):
+            raise Exception( 'a lab serves on %s already' % path )
         os.unlink( path )
     sock = socket.socket( socket.AF_UNIX )
     sock.bind( path )
-    sock.listen()
-    old = signal.signal( signal.SIGTERM, stopSignal )
-    cli.serving = True
-    info( '*** Serving the CLI on %s\n' % path )
+    old = signal.getsignal( signal.SIGTERM )
     try:
+        # A client can send SIGTERM as soon as listen() succeeds.
+        signal.signal( signal.SIGTERM, stopSignal )
+        sock.listen()
+        cli.serving = True
+        info( '*** Serving the CLI on %s\n' % path )
+        notify( b'READY=1' )
         while True:
             try:
                 conn = sock.accept()[ 0 ]
@@ -200,16 +247,18 @@ def serve( cli ):
         cli.serving = False
         sock.close()
         os.unlink( path )
+        notify( b'STOPPING=1' )
 
 
 def labs():
-    "Return the ids of the labs with a socket, '' for the lab without an id"
+    "Return the ids of the labs that serve, '' for the lab without an id"
     try:
         names = os.listdir( RUNDIR )
     except FileNotFoundError:
         return []
     return sorted( name[ 4:-5 ] for name in names
-                   if name.startswith( 'lab' ) and name.endswith( '.sock' ) )
+                   if name.startswith( 'lab' ) and name.endswith( '.sock' )
+                   and serves( '%s/%s' % ( RUNDIR, name ) ) )
 
 
 def send( lab, line, timeout=60 ):
@@ -241,3 +290,91 @@ def send( lab, line, timeout=60 ):
         return 'the lab stopped before its reply\n', 125
     reply = json.loads( reply )
     return reply[ 'output' ], reply[ 'exit' ]
+
+
+# The variables that systemd gives a service itself
+SYSTEMD_ENV = { 'INVOCATION_ID', 'JOURNAL_STREAM', 'LISTEN_FDNAMES',
+                'LISTEN_FDS', 'LISTEN_PID', 'MANAGERPID', 'NOTIFY_SOCKET',
+                'SYSTEMD_EXEC_PID', 'WATCHDOG_PID', 'WATCHDOG_USEC' }
+
+
+def detach( lab, argv, timeout=600 ):
+    """Start a lab as a transient systemd service with the environment and
+       the directory of the caller, and wait until it serves
+       argv: the command of the lab process
+       timeout: the time limit of the start in seconds
+       returns: the exit code for mn"""
+    if not os.path.isdir( '/run/systemd/system' ):
+        raise Exception( '--detach needs systemd. Without it, start the lab '
+                         'in the background with CONTAINERNET_SERVE=1' )
+    unit = unitName( lab )
+    try:
+        lockLab( lab ).close()
+    except LabInUse:
+        if subprocess.call( [ 'systemctl', 'is-active', '--quiet',
+                              unit ] ) == 0:
+            raise LabInUse( 'the lab %s runs detached. Stop it with '
+                            'systemctl stop %s' % ( lab or 'without an id',
+                                                    unit ) ) from None
+        raise
+    # The environment goes into a file of root, not into Environment= of
+    # the unit, which each user can read. stopPost() removes it.
+    os.makedirs( RUNDIR, exist_ok=True )
+    os.chmod( RUNDIR, 0o700 )
+    env = dict( os.environ, CONTAINERNET_SERVE='1', CONTAINERNET_LAB=lab,
+                PYTHONUNBUFFERED='1' )
+    with tempfile.NamedTemporaryFile(
+            'w', dir=RUNDIR, prefix=labName( lab ) + '.', suffix='.env',
+            delete=False, errors='surrogateescape' ) as f:
+        for name in sorted( env ):
+            if re.fullmatch( '[A-Za-z_][A-Za-z0-9_]*', name ) and \
+               name not in SYSTEMD_ENV:
+                f.write( '%s="%s"\n' % ( name, re.sub(
+                    r'([\\"`$])', r'\\\1', env[ name ] ) ) )
+    # -P: not the package mininet of the working directory
+    cmd = [ 'systemd-run', '--quiet', '--collect', '--unit=' + unit,
+            '--service-type=notify', '--same-dir', '--expand-environment=no',
+            '-p', 'EnvironmentFile=-' + f.name,
+            '-p', 'KillMode=mixed', '-p', 'TimeoutStartSec=%g' % timeout,
+            '-p', 'TasksMax=infinity', '-p', 'ExecStopPost="%s" -c '
+            '"from mininet.control import stopPost; stopPost(\'%s\', \'%s\')"' %
+            ( sys.executable, lab, f.name ) ] + argv
+    start = int( time.time() )
+    if subprocess.call( cmd ):
+        with suppress( FileNotFoundError ):
+            os.unlink( f.name )
+        output( '*** The lab did not start. The end of its log:\n' )
+        subprocess.call( [ 'journalctl', '-u', unit, '--since=@%d' % start,
+                           '-n', '30', '--no-pager', '-o', 'cat' ],
+                         stdout=sys.stderr )
+        return 1
+    arg = ' --lab ' + lab if lab else ''
+    output( "*** The lab %s runs as %s.service\n"
+            "*** Command: mn%s --cmd '<line>'   State: mn%s --cmd state\n"
+            "*** Stop: systemctl stop %s   Log: journalctl -u %s\n" % (
+                lab or 'without an id', unit, arg, arg, unit, unit ) )
+    return 0
+
+
+def stopPost( lab, path ):
+    """The ExecStopPost step of a detached lab: remove the file of its
+       environment, and clean up the requested lab unless its
+       process exited with 0 and left nothing, or another process holds the
+       lab"""
+    with suppress( FileNotFoundError ):
+        os.unlink( path )
+    end = os.environ.get( 'EXIT_CODE' ), os.environ.get( 'EXIT_STATUS' )
+    # A script can end with 0 without net.stop(). The marks show only a
+    # lab with an id.
+    if end == ( 'exited', '0' ) and lab and lab not in leftLabs():
+        return
+    try:
+        lock = lockLab( lab )
+    except LabInUse:
+        return  # a start that found the id in use
+    with lock:
+        output( '*** The lab process ended: %s %s. Cleaning up the lab %s\n'
+                % ( end + ( lab or 'without an id', ) ) )
+        cleanup( lab )
+        with suppress( FileNotFoundError ):
+            os.unlink( sockPath( lab ) )

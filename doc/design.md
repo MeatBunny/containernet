@@ -65,6 +65,22 @@ A name does not say who owns an object, so the cleanup goes by the marks.
 The id is short because Linux limits a device name to 15 characters.
 [Several labs on one machine](../README-beta.md#several-labs-on-one-machine) describes the use.
 
+## A detached lab takes one command per action
+
+**Decision.** With the variable `CONTAINERNET_SERVE`, `CLI( net )` serves the lines of the CLI on a Unix socket in `/run/containernet` in place of the prompt, until `exit` or SIGTERM.
+`mn --cmd` sends one line and ends with its exit code, and the CLI command `state` prints the state of the lab as JSON.
+`mn --detach` starts `mn` or a topology script as a transient systemd service of the type `notify` and returns when the lab serves.
+Only root can open the socket. There is no network listener.
+
+**Why.** A lab is state in one Python process: the shell of each node on its terminal, the switches and the links as objects. So a process must hold the lab, and "detached" means that this process lives on and takes its commands another way than from a terminal.
+A script or an AI agent needs commands that end by themselves, with an exit code. A terminal multiplexer gives neither the end of a command nor its exit code.
+The CLI already is the command set that users know, and `py` gives the whole Python API, so the socket carries lines of the CLI and nothing else.
+The hook in `CLI( net )` makes each topology script of the usual form serve without a change, and its return still means: stop the lab.
+The lab runs one line at a time, as the prompt does, because the objects of Mininet are not thread-safe. A time limit interrupts a line as Ctrl-C does.
+systemd gives the wait for the start, the journal, the stop and the cleanup after a crash, so the project needs no PID file, log file or daemon code.
+Each line can run any code as root, so the access is root only, and the mode of the directory is the whole access check. A network listener would need users, tokens and TLS, and SSH already gives a remote root shell.
+[doc/automation.md](automation.md) describes the use.
+
 ## One install path
 
 **Decision.** The playbook `ansible/install.yml` installs the packages, the container engine, Open vSwitch, `mnexec` and the example image.
