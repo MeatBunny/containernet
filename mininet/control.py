@@ -7,9 +7,10 @@ socket /run/containernet/lab-<id>.sock, one connection at a time, until
 exit or SIGTERM. mn --cmd sends one line and prints its output.
 
 A connection carries one request and one reply, each a JSON object on one
-line: {"line": "h1 ping -c1 h2"} and {"output": "...", "exit": 0}. The
-exit code is the one of a node command or of sh, else 1 if the line logged
-an error, else 0.
+line: {"line": "h1 ping -c1 h2", "timeout": 60} and {"output": "...",
+"exit": 0, "timedOut": false}. The exit code is the one of a node command
+or of sh, else 1 if the line logged an error, else 0, and 124 when the line
+did not end within its time limit.
 """
 
 import json
@@ -71,22 +72,38 @@ def quiet( net, seconds=2 ):
                 node.monitor( timeoutms=100 )
 
 
-def run( cli, line ):
-    """Run one line of the CLI
-       returns: its output, its exit code and whether it ends the CLI"""
+def run( cli, line, timeout ):
+    """Run one line of the CLI, interrupt it as Ctrl-C does at the prompt
+       after timeout seconds
+       returns: its output, its exit code, whether it timed out and whether
+       it ends the CLI"""
     tail, level = Tail(), lg.level
     lg.addHandler( tail )
     # A script with setLogLevel( 'error' ) still gives the caller output
     lg.setLevel( min( level, OUTPUT ) )
     cli.stdout, cli.exitCode = tail, None
-    stop = False
+    stop, timedOut = False, []
+
+    def alarm( _signum, _frame ):
+        "CLI.waitForNode() sends a KeyboardInterrupt on to the node"
+        timedOut.append( True )
+        raise KeyboardInterrupt()
+
+    old = signal.signal( signal.SIGALRM, alarm )
+    signal.setitimer( signal.ITIMER_REAL, timeout )
     try:
-        with redirect_stdout( tail ):
-            stop = bool( cli.onecmd( cli.precmd( line ) ) )
+        try:
+            with redirect_stdout( tail ):
+                stop = bool( cli.onecmd( cli.precmd( line ) ) )
+        finally:
+            signal.setitimer( signal.ITIMER_REAL, 0 )
+    except KeyboardInterrupt:
+        quiet( cli.mn )
     except Exception as e:  # pylint: disable=broad-except
         tail.write( '%s: %s\n' % ( type( e ).__name__, e ) )
         tail.failed = True
     finally:
+        signal.signal( signal.SIGALRM, old )
         lg.removeHandler( tail )
         lg.setLevel( level )
     text = tail.text.replace( '\r\n', '\n' )
@@ -98,7 +115,7 @@ def run( cli, line ):
         text = re.sub( r'\x04\d+\n', '', text )
     if tail.dropped:
         text = '*** %d characters dropped\n' % tail.dropped + text
-    return text, code, stop
+    return text, 124 if timedOut else code, bool( timedOut ), stop
 
 
 def request( cli, conn ):
@@ -108,14 +125,27 @@ def request( cli, conn ):
     stop = False
     try:
         with conn.makefile( 'rb' ) as f:
-            line = json.loads( f.readline( TAIL ) )[ 'line' ]
+            req = json.loads( f.readline( TAIL ) )
+        line, timeout = req[ 'line' ], req.get( 'timeout', 60 )
         if not isinstance( line, str ) or '\n' in line:
             raise ValueError( 'the line is not one line of text' )
+        if not isinstance( timeout, ( int, float ) ) or timeout <= 0:
+            raise ValueError( 'the timeout is not a positive number' )
     except ( OSError, ValueError, KeyError, TypeError ) as e:
-        reply = { 'output': 'bad request: %s\n' % e, 'exit': 125 }
+        reply = { 'output': 'bad request: %s\n' % e, 'exit': 125,
+                  'timedOut': False }
     else:
-        out, code, stop = run( cli, line )
-        reply = { 'output': out, 'exit': code }
+        # A client that left while it waited in the queue: no line runs
+        # after its caller gave up
+        conn.setblocking( False )
+        try:
+            if conn.recv( 1, socket.MSG_PEEK ) == b'':
+                return False
+        except BlockingIOError:
+            pass
+        conn.settimeout( 5 )
+        out, code, timedOut, stop = run( cli, line, timeout )
+        reply = { 'output': out, 'exit': code, 'timedOut': timedOut }
     try:
         conn.sendall( json.dumps( reply ).encode() + b'\n' )
     except OSError:
@@ -172,19 +202,26 @@ def labs():
                    if name.startswith( 'lab' ) and name.endswith( '.sock' ) )
 
 
-def send( lab, line ):
+def send( lab, line, timeout=60 ):
     """Send one line to the CLI of a lab
+       timeout: the time limit of the line in seconds
        returns: its output and exit code"""
     with socket.socket( socket.AF_UNIX ) as sock:
+        # Also when the lab does not interrupt the line
+        sock.settimeout( timeout + 10 )
         try:
             sock.connect( sockPath( lab ) )
         except ( FileNotFoundError, ConnectionRefusedError ):
             names = ' '.join( one or '(no id)' for one in labs() )
             return ( 'no detached lab %s. Detached labs: %s\n' % (
                 lab or 'without an id', names or 'none' ), 125 )
-        sock.sendall( json.dumps( { 'line': line } ).encode() + b'\n' )
-        with sock.makefile( 'rb' ) as f:
-            reply = f.readline()
+        sock.sendall( json.dumps( { 'line': line, 'timeout': timeout } )
+                      .encode() + b'\n' )
+        try:
+            with sock.makefile( 'rb' ) as f:
+                reply = f.readline()
+        except socket.timeout:
+            return 'no reply of the lab within %g s\n' % ( timeout + 10 ), 124
     if not reply:
         return 'the lab stopped before its reply\n', 125
     reply = json.loads( reply )

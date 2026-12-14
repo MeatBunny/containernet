@@ -246,6 +246,9 @@ class MininetRunner:
                          help="send one line of the CLI, such as 'h1 ping "
                          "-c1 h2', to the detached lab of --lab, print its "
                          "output and exit with its exit code" )
+        opts.add_option( '--timeout', type='float', default=None,
+                         help='with --cmd: the time limit of the line in '
+                         'seconds (60)' )
         opts.add_option( '--custom', action='callback',
                          callback=self.custom,
                          type='string',
@@ -336,7 +339,7 @@ class MininetRunner:
             exit()
 
         if opts.cmd is not None:
-            out, code = send( opts.lab, opts.cmd )
+            out, code = send( opts.lab, opts.cmd, opts.timeout or 60 )
             sys.stdout.write( out )
             exit( code )
 

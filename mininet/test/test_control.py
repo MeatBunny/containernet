@@ -228,6 +228,36 @@ class testServe( unittest.TestCase ):
                     self.assertEqual( got, code, out )
             self.assertEqual( send( 'ab', d + ' echo hi' ), ( 'hi\n', 0 ) )
 
+    def testTimeout( self ):
+        """A line that does not end within its time limit is interrupted
+           and gives 124, and the lab goes on"""
+        self.start()
+        for line in 'h1 sleep 60', 'py time.sleep( 60 )', 'sh sleep 60':
+            with self.subTest( line=line ):
+                start = time.monotonic()
+                self.assertEqual( send( 'ab', line, timeout=2 )[ 1 ], 124 )
+                self.assertLess( time.monotonic() - start, 6 )
+                self.assertEqual( send( 'ab', 'h1 echo ok' ), ( 'ok\n', 0 ) )
+        p = subprocess.run( [ 'mn', '--lab', 'ab', '--timeout', '2',
+                              '--cmd', 'h1 sleep 60' ], timeout=30 )
+        self.assertEqual( p.returncode, 124 )
+
+    def testClientGone( self ):
+        "The line of a client that left while it waited does not run"
+        self.start()
+        tmp = tempfile.mkdtemp()
+        self.addCleanup( os.rmdir, tmp )
+        busy = threading.Thread( target=send, args=( 'ab', 'h1 sleep 3' ) )
+        busy.start()
+        time.sleep( 1 )
+        with socket.socket( socket.AF_UNIX ) as sock:
+            sock.connect( sockPath( 'ab' ) )
+            sock.sendall( json.dumps(
+                { 'line': 'h1 touch %s/x' % tmp } ).encode() + b'\n' )
+        busy.join( 10 )
+        self.assertEqual( send( 'ab', 'h1 echo ok' ), ( 'ok\n', 0 ) )
+        self.assertEqual( os.listdir( tmp ), [] )
+
     def testQuietScript( self ):
         "A script with the log level error still gives the output"
         self.start( level='error' )
