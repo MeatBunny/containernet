@@ -25,6 +25,8 @@ The 4.x line goes further on its own: about 300 commits on top of upstream `mast
 - Podman can replace Docker, as a best effort.
 - `LinuxRouter` forwards IPv4 and IPv6.
 - `mn -c` removes only what Containernet made.
+- Several labs run on one machine at the same time, each with its own two-character id (`mn --lab ab`).
+- A lab runs in the background for scripts and AI agents: `mn --detach` starts it, `mn --cmd` sends one command at a time and returns its exit code, and `mn --mcp` offers the same as an MCP server. See [doc/automation.md](/doc/automation.md).
 - Current systems only, one install path through an Ansible playbook, and `make testall` runs the whole suite in a throwaway machine.
 
 The line is in beta: the API can change between betas.
