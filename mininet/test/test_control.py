@@ -19,8 +19,8 @@ from types import SimpleNamespace
 
 from mininet.clean import cleanup, labs
 from mininet.cli import CLI
-from mininet.control import ( RUNDIR, send, serve, sockPath, stopSignal,
-                               Stop, unitName )
+from mininet.control import ( RUNDIR, labs as served, send, serve, sockPath,
+                               stopSignal, Stop, unitName )
 from mininet.log import lg, StreamHandlerNoNewline
 from mininet.net import Containernet
 from mininet.node import OVSBridge
@@ -382,6 +382,7 @@ class testServe( unittest.TestCase ):
         p.wait()
         cleanup( 'ab' )
         self.assertTrue( os.path.exists( sockPath( 'ab' ) ) )
+        self.assertNotIn( 'ab', served() )
         self.start()
         self.assertEqual( send( 'ab', 'h1 echo hi' ), ( 'hi\n', 0 ) )
         with self.assertRaisesRegex( Exception, 'a lab serves on' ):

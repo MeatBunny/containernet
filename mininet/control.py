@@ -183,6 +183,12 @@ def request( cli, conn ):
     return stop
 
 
+def serves( path ):
+    "Return whether a lab serves on the socket of path"
+    with socket.socket( socket.AF_UNIX ) as probe:
+        return probe.connect_ex( path ) == 0
+
+
 def stopSignal( _signum, _frame ):
     "Stop serving at SIGTERM"
     raise Stop()
@@ -203,9 +209,8 @@ def serve( cli ):
     os.makedirs( RUNDIR, exist_ok=True )
     os.chmod( RUNDIR, 0o700 )
     if os.path.exists( path ):
-        with socket.socket( socket.AF_UNIX ) as probe:
-            if probe.connect_ex( path ) == 0:
-                raise Exception( 'a lab serves on %s already' % path )
+        if serves( path ):
+            raise Exception( 'a lab serves on %s already' % path )
         os.unlink( path )
     sock = socket.socket( socket.AF_UNIX )
     sock.bind( path )
@@ -234,13 +239,14 @@ def serve( cli ):
 
 
 def labs():
-    "Return the ids of the labs with a socket, '' for the lab without an id"
+    "Return the ids of the labs that serve, '' for the lab without an id"
     try:
         names = os.listdir( RUNDIR )
     except FileNotFoundError:
         return []
     return sorted( name[ 4:-5 ] for name in names
-                   if name.startswith( 'lab' ) and name.endswith( '.sock' ) )
+                   if name.startswith( 'lab' ) and name.endswith( '.sock' )
+                   and serves( '%s/%s' % ( RUNDIR, name ) ) )
 
 
 def send( lab, line, timeout=60 ):
