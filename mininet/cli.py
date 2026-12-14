@@ -25,11 +25,13 @@ list all nodes ('nodes'), to print out the network topology
 and bandwidth ('iperf'.)
 """
 
-from subprocess import call
+from codecs import getincrementaldecoder
+from subprocess import call, Popen, DEVNULL, PIPE, STDOUT
 from cmd import Cmd
 from os import isatty
 from select import poll, POLLIN
 import select
+import signal
 import errno
 import sys
 import time
@@ -38,15 +40,21 @@ import atexit
 import json
 import string
 
+from mininet.control import serve
 from mininet.log import info, output, error
 from mininet.term import makeTerms, runX11
 from mininet.util import ( quietRun, dumpNodeConnections,
                            dumpPorts )
 
+# CLI() serves the socket of the lab (mininet.control). No node inherits it.
+SERVE = os.environ.pop( 'CONTAINERNET_SERVE', None )
+
 class CLI( Cmd ):
     "Simple command-line interface to talk to nodes."
 
     prompt = 'containernet> '
+    serving = False  # a line from the socket of the lab, not the prompt
+    exitCode = None  # of the last line, if not 1 for an error, else 0
 
     def __init__( self, mininet, stdin=sys.stdin, script=None,
                   **kwargs ):
@@ -57,6 +65,11 @@ class CLI( Cmd ):
         self.mn = mininet
         # Local variable bindings for py command
         self.locals = { 'net': mininet }
+        if SERVE:
+            # Under systemd stdin is /dev/null, which poll() always finds
+            # readable. The read end of a pipe whose write end stays open
+            # never is.
+            stdin = os.fdopen( os.pipe()[ 0 ] )
         # Attempt to handle input
         self.inPoller = poll()
         self.inPoller.register( stdin )
@@ -68,6 +81,10 @@ class CLI( Cmd ):
 
         if self.inputFile:
             self.do_source( self.inputFile )
+            return
+
+        if SERVE:
+            serve( self )
             return
 
         self.initReadline()
@@ -181,8 +198,35 @@ class CLI( Cmd ):
     def do_sh( self, line ):
         """Run an external shell command
            Usage: sh [cmd args]"""
-        assert self  # satisfy pylint and allow override
-        call( line, shell=True )
+        if not self.serving:
+            call( line, shell=True )
+            return
+        # No terminal: the output goes to the caller, as it comes. A
+        # program in the background can hold the pipe after the shell ended.
+        p = Popen( line, shell=True, stdin=DEVNULL, stdout=PIPE,
+                   stderr=STDOUT, start_new_session=True )
+        decode = getincrementaldecoder( 'utf-8' )( errors='replace' ).decode
+        poller = poll()
+        poller.register( p.stdout, POLLIN )
+        try:
+            while True:
+                if poller.poll( 100 ):
+                    data = os.read( p.stdout.fileno(), 1024 )
+                    if not data:
+                        break
+                    output( decode( data ) )
+                elif p.poll() is not None:
+                    break
+            self.exitCode = p.wait()
+        except BaseException:
+            try:
+                os.killpg( p.pid, signal.SIGKILL )
+            except ProcessLookupError:
+                pass
+            p.wait()
+            raise
+        finally:
+            p.stdout.close()
 
     # do_py() and do_px() need to catch any exception during eval()/exec()
     # pylint: disable=broad-except
@@ -200,7 +244,7 @@ class CLI( Cmd ):
             else:
                 output( repr( result ) + '\n' )
         except Exception as e:
-            output( str( e ) + '\n' )
+            error( str( e ) + '\n' )
 
     # We are in fact using the exec() pseudo-function
     # pylint: disable=exec-used
@@ -211,7 +255,7 @@ class CLI( Cmd ):
         try:
             exec( line, globals(), self.getLocals() )
         except Exception as e:
-            output( str( e ) + '\n' )
+            error( str( e ) + '\n' )
 
     # pylint: enable=broad-except,exec-used
 
@@ -438,10 +482,21 @@ class CLI( Cmd ):
                      if arg in self.mn else arg
                      for arg in rest ]
             rest = ' '.join( rest )
+            code = None
+            if self.serving:
+                # Not the semicolon of find -exec ... \;
+                rest = re.sub( r'(?<!\\)[; ]+$', '', rest )
+                # The mark of the exit code goes on the line of the command:
+                # Docker.sendCmd() sends a line of its own before it. A line
+                # without the mark did not run to its end.
+                code = 0 if rest.endswith( '&' ) else 2
+                if code:
+                    rest += ' ; printf "\\004%d\\012" $?'
             # Run cmd on node. A Docker host whose container does not run
             # sends nothing and prints an error line: nothing to wait for.
             node.sendCmd( rest )
             if node.waiting:
+                self.exitCode = code
                 self.waitForNode( node )
         else:
             error( '*** Unknown command: %s\n' % line )

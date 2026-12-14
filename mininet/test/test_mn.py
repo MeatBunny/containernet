@@ -134,6 +134,11 @@ class testMn( unittest.TestCase ):
         self.assertNotIn( 'Caught exception', out )
         self.assertIn( '*** Done', out )
 
+    def testCmdNoLab( self ):
+        "mn --cmd for a lab that does not serve exits with 125"
+        out = mn( '--lab', 'zz', '--cmd', 'nodes', status=125 )
+        self.assertIn( 'no detached lab zz.', out )
+
     def testForeignCookie( self ):
         "mn -c leaves a name of another user that looks like a cookie file"
         path = '/tmp/mn-xauth-test'

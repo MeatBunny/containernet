@@ -22,6 +22,7 @@ from sys import exit  # pylint: disable=redefined-builtin
 
 from mininet.clean import cleanup
 import mininet.cli
+from mininet.control import send, validTimeout
 from mininet.log import lg, LEVELS, info, debug, warn, error, output
 from mininet.net import Mininet, VERSION
 from mininet.node import ( Host, CPULimitedHost, OVSController,
@@ -241,6 +242,13 @@ class MininetRunner:
                          'With -c: clean up only this lab' )
         opts.add_option( '--all', action='store_true', default=False,
                          help='with -c: clean up all labs' )
+        opts.add_option( '--cmd', type='string', default=None,
+                         help="send one line of the CLI, such as 'h1 ping "
+                         "-c1 h2', to the detached lab of --lab, print its "
+                         "output and exit with its exit code" )
+        opts.add_option( '--timeout', type='float', default=None,
+                         help='with --cmd: the time limit of the line in '
+                         'seconds (60)' )
         opts.add_option( '--custom', action='callback',
                          callback=self.custom,
                          type='string',
@@ -329,6 +337,14 @@ class MininetRunner:
         if opts.clean:
             cleanup( None if opts.all else opts.lab )
             exit()
+
+        if opts.timeout is not None and not validTimeout( opts.timeout ):
+            error( 'Invalid timeout\n' )
+            exit( 125 )
+        if opts.cmd is not None:
+            out, code = send( opts.lab, opts.cmd, opts.timeout or 60 )
+            sys.stdout.write( out )
+            exit( code )
 
         # The lock before anything that can fail. One lab without an id at
         # a time; Mininet takes over the lock of an id.
