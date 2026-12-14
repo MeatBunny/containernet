@@ -19,7 +19,8 @@ from types import SimpleNamespace
 
 from mininet.clean import cleanup, labs
 from mininet.cli import CLI
-from mininet.control import send, serve, sockPath, stopSignal, Stop, unitName
+from mininet.control import ( RUNDIR, send, serve, sockPath, stopSignal,
+                               Stop, unitName )
 from mininet.log import lg, StreamHandlerNoNewline
 from mininet.net import Containernet
 from mininet.node import OVSBridge
@@ -501,6 +502,34 @@ class testServe( unittest.TestCase ):
         os.kill( int( pid ), signal.SIGKILL )
         self.ended( unit )
         self.assertNotIn( 'ab', labs() )
+
+    def testDetachEnv( self ):
+        """A detached lab gets the environment of the caller, also odd
+           values, and other users cannot read it in the unit"""
+        unit = unitName( 'ab' )
+        self.addCleanup( subprocess.call, [ 'systemctl', 'stop', unit ] )
+        odd = 'a "b" \\c $HOME `x` \'d\'\n#e  '
+        p = subprocess.run( [ 'mn', '--lab', 'ab', '--topo', 'single,2',
+                              '--detach' ],
+                            env=dict( os.environ, CN_ODD=odd,
+                                      CN_TOKEN='tok3n-of-the-caller' ),
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            universal_newlines=True, timeout=100 )
+        self.assertEqual( p.returncode, 0, p.stdout )
+        self.assertEqual( send( 'ab', 'py os.environ[ "CN_ODD" ]' ),
+                          ( odd + '\n', 0 ) )
+        self.assertEqual( send( 'ab', 'py os.environ[ "CN_TOKEN" ]' ),
+                          ( 'tok3n-of-the-caller\n', 0 ) )
+        unitText = subprocess.run( [ 'systemctl', 'show', unit ],
+                                   stdout=subprocess.PIPE, check=True,
+                                   universal_newlines=True ).stdout
+        with open( '/run/systemd/transient/%s.service' % unit ) as f:
+            unitText += f.read()
+        self.assertNotIn( 'tok3n', unitText )
+        self.assertEqual( subprocess.call( [ 'systemctl', 'stop', unit ] ),
+                          0 )
+        self.assertEqual( [ name for name in os.listdir( RUNDIR )
+                            if name.startswith( 'lab-ab.' ) ], [] )
 
     def testNoLab( self ):
         "A line for a lab that does not serve gives 125 and the labs that do"
