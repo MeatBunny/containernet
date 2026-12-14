@@ -25,6 +25,7 @@ list all nodes ('nodes'), to print out the network topology
 and bandwidth ('iperf'.)
 """
 
+from codecs import getincrementaldecoder
 from subprocess import call, Popen, DEVNULL, PIPE, STDOUT
 from cmd import Cmd
 from os import isatty
@@ -199,12 +200,22 @@ class CLI( Cmd ):
         if not self.serving:
             call( line, shell=True )
             return
-        # No terminal: the output goes to the caller
+        # No terminal: the output goes to the caller, as it comes. A
+        # program in the background can hold the pipe after the shell ended.
         p = Popen( line, shell=True, stdin=DEVNULL, stdout=PIPE,
-                   stderr=STDOUT, universal_newlines=True, errors='replace' )
+                   stderr=STDOUT )
+        decode = getincrementaldecoder( 'utf-8' )( errors='replace' ).decode
+        poller = poll()
+        poller.register( p.stdout, POLLIN )
         try:
-            for data in iter( lambda: p.stdout.read( 1024 ), '' ):
-                output( data )
+            while True:
+                if poller.poll( 100 ):
+                    data = os.read( p.stdout.fileno(), 1024 )
+                    if not data:
+                        break
+                    output( decode( data ) )
+                elif p.poll() is not None:
+                    break
             self.exitCode = p.wait()
         except BaseException:
             p.kill()

@@ -457,6 +457,22 @@ class testServe( unittest.TestCase ):
         self.assertEqual( replies[ -1: ], [
             { 'output': 'hi\n', 'exit': 0, 'timedOut': False } ] )
 
+    def testShBackground( self ):
+        "sh returns when its shell ends, also with a program in the background"
+        self.start()
+        self.addCleanup( subprocess.call, [ 'pkill', '-f', 'sleep 101' ] )
+        start = time.monotonic()
+        self.assertEqual( send( 'ab', 'sh sleep 101 &', timeout=10 ),
+                          ( '', 0 ) )
+        self.assertLess( time.monotonic() - start, 5 )
+
+    def testShTimeoutOutput( self ):
+        "sh keeps the output of a line that did not end in its time limit"
+        self.start()
+        self.addCleanup( subprocess.call, [ 'pkill', '-f', 'sleep 102' ] )
+        self.assertEqual( send( 'ab', 'sh echo start; sleep 102', timeout=2 ),
+                          ( 'start\n', 124 ) )
+
     def testNoLab( self ):
         "A line for a lab that does not serve gives 125 and the labs that do"
         self.start()
