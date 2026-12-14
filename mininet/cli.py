@@ -35,6 +35,7 @@ import sys
 import time
 import os
 import atexit
+import json
 import string
 
 from mininet.log import info, output, error
@@ -171,6 +172,11 @@ class CLI( Cmd ):
     def do_net( self, _line ):
         "List network connections."
         dumpNodeConnections( self.mn.values() )
+
+    def do_state( self, _line ):
+        "Print the state of the lab as JSON."
+        output( json.dumps( self.mn.state(), indent=1, sort_keys=True ) +
+                '\n' )
 
     def do_sh( self, line ):
         """Run an external shell command
