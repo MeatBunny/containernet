@@ -1104,6 +1104,43 @@ class Mininet:
                 if result:
                     error( 'link dst status change failed: %s\n' % result )
 
+    def state( self ):
+        """Return the state of the lab for json.dumps(): the nodes with the
+           live address, MAC and state of each interface, and the links"""
+        def intfState( intf ):
+            out = intf.ipAddr()
+            ip = re.search( r'inet ([\d.]+)/(\d+)', out )
+            mac = Intf._macMatchRegex.search( out )
+            flags = re.search( r'<([^>]*)>', out )
+            link = intf.link
+            peer = link and ( link.intf2 if link.intf1 is intf
+                              else link.intf1 )
+            return { 'name': intf.name, 'mac': mac and mac.group( 1 ),
+                     'ip': ip and ip.group( 1 ),
+                     'prefixLen': ip and int( ip.group( 2 ) ),
+                     'up': bool( flags ) and
+                     'UP' in flags.group( 1 ).split( ',' ),
+                     'peer': peer and peer.name }
+        nodes = {}
+        for node in self.values():
+            kind = ( 'switch' if node in self.switches else
+                     'controller' if node in self.controllers else 'host' )
+            nodes[ node.name ] = one = {
+                'kind': kind, 'class': type( node ).__name__,
+                'name': node.labName, 'pid': node.pid,
+                'intfs': [ intfState( intf ) for intf in node.intfList() ] }
+            if isinstance( node, Docker ):
+                one[ 'container' ] = '%s.%s' % ( node.dnameprefix, node.name )
+            elif kind == 'switch':
+                one.update( dpid=node.dpid, connected=node.connected() )
+            elif kind == 'controller':
+                one.update( ip=node.ip, port=node.port )
+        links = [ { 'node1': link.intf1.node.name, 'intf1': link.intf1.name,
+                    'node2': link.intf2.node.name, 'intf2': link.intf2.name }
+                  for link in self.links ]
+        return { 'version': VERSION, 'lab': self.lab, 'pid': os.getpid(),
+                 'nodes': nodes, 'links': links }
+
     def interact( self ):
         "Start network and run our simple CLI."
         self.start()
@@ -1301,6 +1338,14 @@ class Containernet( Mininet ):
         if intf is None:
             raise Exception( 'removeExternal: %s is not attached' % name )
         intf.delete()
+
+    def state( self ):
+        "Return the state of the lab, with the devices of addExternal()"
+        state = Mininet.state( self )
+        state[ 'externals' ] = [
+            { 'device': dev, 'port': intf.name, 'switch': intf.node.name }
+            for dev, ( _index, intf ) in self.externals.items() ]
+        return state
 
     def stop(self):
         super(Containernet, self).stop()
