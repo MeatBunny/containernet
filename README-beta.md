@@ -746,6 +746,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - `Controller` and the default controller of `mn` run `ovs-testcontroller` of Open vSwitch. Version 3 ran `controller` of the OpenFlow reference code.
 - The controllers write their logs to `/var/log/mininet`, for example `c0.log`. Version 3 wrote them to `/tmp`.
 - `mn` ends with exit code 1 after an error in the lab. Version 3 ended with exit code 0.
+- `addDocker( ..., rm=True )` replaces an existing container only when the name and the Containernet labels match this lab.
 - A Docker host publishes no port on the machine by default. Give `publish_all_ports=True` for the old behavior. The section [New options of addDocker()](#new-options-of-adddocker) has an example.
 - A Docker host uses the parent cgroup of Docker. Version 3 used the fixed parent `mininetcgroup.slice`. The parameter `cgroup_parent` of `addDocker()` sets another parent.
 - A failed pull of an image raises `docker.errors.APIError`. Version 3 ignored the error.

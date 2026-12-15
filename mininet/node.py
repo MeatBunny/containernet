@@ -90,13 +90,7 @@ class Node:
         self.inNamespace = params.get( 'inNamespace', inNamespace )
         self.privatePids = params.get( 'privatePids', False )
         # The name of the node outside the lab: lab.name, or the name
-        self.lab = checkLab( params.get( 'lab', '' ) )
-        if not self.lab and re.match( r'[a-z0-9]{2}\.', self.name ):
-            raise Exception(
-                'node name %s: in a lab without an id, a node name must not '
-                'start with two characters of a-z and 0-9 and a dot, the '
-                'form of a node of a lab with an id. Rename the node or give '
-                'the lab an id' % self.name )
+        self.lab = self.checkName( self.name, params.get( 'lab', '' ) )
         self.labName = self.lab + '.' + self.name if self.lab else self.name
         # The name of the devices and the bridge of the node in the machine
         self.deployed_name = self.labName
@@ -130,6 +124,17 @@ class Node:
         self.master, self.slave = None, None  # pylint
         self.startShell()
         self.mountPrivateDirs()
+
+    @staticmethod
+    def checkName( name, lab ):
+        "Reject ambiguous names before creating a shell or a container"
+        if not checkLab( lab ) and re.match( r'[a-z0-9]{2}\.', name ):
+            raise Exception(
+                'node name %s: in a lab without an id, a node name must not '
+                'start with two characters of a-z and 0-9 and a dot, the '
+                'form of a node of a lab with an id. Rename the node or give '
+                'the lab an id' % name )
+        return lab
 
     # File descriptor to node mapping support
     # Class variables and methods
@@ -841,7 +846,7 @@ class Docker ( Host ):
         """
         self.dimage = dimage
         # The container is mn.<name>, in a lab with an id mn.<id>.<name>
-        lab = checkLab( kwargs.get( 'lab', '' ) )
+        lab = self.checkName( name, kwargs.get( 'lab', '' ) )
         self.dnameprefix = "mn." + lab if lab else "mn"
         self.dshell = shell
         # bash by any path: the other shells take the path of a POSIX shell
@@ -992,8 +997,12 @@ class Docker ( Host ):
                 # The names of the API start with "/". Only the exact name,
                 # so that "app" leaves mn.app01 alone.
                 if "/" + cname in container.get("Names", []):
-                    self.dcli.stop(cname, timeout=0)
-                    self.dcli.remove_container(container=cname, force=True)
+                    labels = container.get('Labels') or {}
+                    if ('com.containernet' not in labels or
+                            labels.get('com.containernet.lab', '') != lab):
+                        raise Exception('Container %s belongs to another network' % cname)
+                    self.dcli.stop(container['Id'], timeout=0)
+                    self.dcli.remove_container(container=container['Id'], force=True)
                     break
 
         # create new docker container

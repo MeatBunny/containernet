@@ -162,6 +162,26 @@ class testDockerImage( unittest.TestCase ):
         finally:
             net.stop()
 
+    def testRmOwnership( self ):
+        "An invalid name and a foreign container both survive rm=True"
+        net = Containernet( controller=None )
+        other = Containernet( controller=None, lab='ab' )
+        try:
+            host = other.addDocker( 'd1', dimage=IMAGE )
+            with self.assertRaisesRegex( Exception, 'node name' ):
+                net.addDocker( 'ab.d1', dimage=IMAGE, rm=True )
+            state = host.dcli.inspect_container( host.dc )[ 'State' ]
+            self.assertTrue( state[ 'Running' ] )
+            old = host.dcli.create_container( IMAGE, name='mn.foreign' )
+            self.addCleanup( host.dcli.remove_container, old, force=True )
+            with self.assertRaisesRegex( Exception, 'mn.foreign' ):
+                net.addDocker( 'foreign', dimage=IMAGE, rm=True )
+            kept = host.dcli.inspect_container( 'mn.foreign' )
+            self.assertEqual( kept[ 'Id' ], old[ 'Id' ] )
+        finally:
+            net.stop()
+            other.stop()
+
     def testRmExactName( self ):
         """rm=True removes only the container mn.<name>, not a container
            whose name starts with it"""
