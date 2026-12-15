@@ -480,6 +480,16 @@ class testServe( unittest.TestCase ):
                           ( '', 0 ) )
         self.assertLess( time.monotonic() - start, 5 )
 
+    def testShTimeoutChild( self ):
+        "The foreground child cannot finish work after a timeout"
+        with tempfile.TemporaryDirectory() as work:
+            self.start()
+            marker = work + '/done'
+            line = 'sh ( sleep 2; touch %s ); echo done' % marker
+            self.assertEqual( send( 'ab', line, timeout=1 )[ 1 ], 124 )
+            time.sleep( 2 )
+            self.assertFalse( os.path.exists( marker ) )
+
     def testShTimeoutOutput( self ):
         "sh keeps the output of a line that did not end in its time limit"
         self.start()

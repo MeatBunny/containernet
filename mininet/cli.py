@@ -31,6 +31,7 @@ from cmd import Cmd
 from os import isatty
 from select import poll, POLLIN
 import select
+import signal
 import errno
 import sys
 import time
@@ -203,7 +204,7 @@ class CLI( Cmd ):
         # No terminal: the output goes to the caller, as it comes. A
         # program in the background can hold the pipe after the shell ended.
         p = Popen( line, shell=True, stdin=DEVNULL, stdout=PIPE,
-                   stderr=STDOUT )
+                   stderr=STDOUT, start_new_session=True )
         decode = getincrementaldecoder( 'utf-8' )( errors='replace' ).decode
         poller = poll()
         poller.register( p.stdout, POLLIN )
@@ -218,7 +219,10 @@ class CLI( Cmd ):
                     break
             self.exitCode = p.wait()
         except BaseException:
-            p.kill()
+            try:
+                os.killpg( p.pid, signal.SIGKILL )
+            except ProcessLookupError:
+                pass
             p.wait()
             raise
         finally:

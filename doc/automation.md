@@ -79,6 +79,8 @@ sudo venv/bin/mn --lab ab --timeout 2 --cmd 'h1 sleep 60'
 
 The time limit starts when the line starts, not while it waits for another line. At the limit, the lab interrupts the line, as Ctrl-C does at the prompt, and `mn --cmd` ends with 124. The lab goes on and takes the next line. A program that ignores the interrupt keeps the lab busy until the program ends. `mn --cmd` then gives up 10 seconds after the limit with 124, and `systemctl stop` still stops the lab.
 
+For `sh` commands, a timeout stops the shell and the children in its process group. A child that starts a separate session can continue running.
+
 A program that runs for a long time goes into the background, as at the prompt. The line returns at once with 0:
 
 ```bash
