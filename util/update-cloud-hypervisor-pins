@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Update the two verified downloads after reviewing upstream release notes."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+from urllib.request import urlopen
+
+PLAY = Path(__file__).resolve().parents[1] / 'ansible/install.yml'
+API = 'https://api.github.com/repos/cloud-hypervisor/'
+DOWNLOAD = 'https://github.com/cloud-hypervisor/{}/releases/download/{}/{}'
+
+
+def fetch(url):
+    with urlopen(url, timeout=60) as response:
+        return response.read()
+
+
+def digest(release, repo, tag, name):
+    url = DOWNLOAD.format(repo, tag, name)
+    assets = [a for a in release['assets'] if a['name'] == name]
+    if (release['tag_name'] != tag or release['draft'] or release['prerelease']
+            or len(assets) != 1 or assets[0]['browser_download_url'] != url):
+        raise ValueError('Unexpected release or asset for ' + name)
+    expected = assets[0].get('digest') or ''
+    if not re.fullmatch('sha256:[0-9a-f]{64}', expected):
+        raise ValueError('Missing SHA-256 for ' + name)
+    data = fetch(url)
+    actual = hashlib.sha256(data).hexdigest()
+    if not data or 'sha256:' + actual != expected:
+        raise ValueError('Checksum mismatch for ' + name)
+    return actual
+
+
+def pins():
+    release = json.loads(fetch(API + 'cloud-hypervisor/releases/latest'))
+    tag = release['tag_name']
+    if not re.fullmatch(r'v[0-9]+\.[0-9]+(?:\.[0-9]+)?', tag):
+        raise ValueError('Unexpected Cloud Hypervisor version')
+    binary = digest(release, 'cloud-hypervisor', tag, 'cloud-hypervisor-static')
+    source = 'https://raw.githubusercontent.com/cloud-hypervisor/cloud-hypervisor/'
+    manifest = fetch(source + tag + '/scripts/test_assets.yaml').decode()
+    # Fail closed if upstream changes the layout of the x86 firmware entry.
+    urls = re.findall(r'^  - filename: CLOUDHV\.fd\n    url: (\S+)$', manifest, re.M)
+    pattern = re.escape(DOWNLOAD.format('edk2', 'TAG', 'CLOUDHV.fd'))
+    match = len(urls) == 1 and re.fullmatch(pattern.replace('TAG', '(ch-[0-9a-f]+)'), urls[0])
+    if not match or manifest.count('filename: CLOUDHV.fd') != 1:
+        raise ValueError('Unexpected CLOUDHV.fd entry in test_assets.yaml')
+    firmware = match.group(1)
+    edk2 = json.loads(fetch(API + 'edk2/releases/tags/' + firmware))
+    return dict(cloud_hypervisor_version=tag, cloud_hypervisor_sha256=binary,
+                cloudhv_version=firmware, cloudhv_sha256=digest(edk2, 'edk2', firmware, 'CLOUDHV.fd'))
+
+
+def update(path):
+    original = text = path.read_text()
+    for key, value in pins().items():
+        text, count = re.subn('^    ' + key + r': \S+$', '    ' + key + ': ' + value, text, flags=re.M)
+        if count != 1:
+            raise ValueError('Expected one pin for ' + key)
+    if text == original:
+        return
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode='w') as out:
+        try:
+            out.write(text)
+            out.flush()
+            os.chmod(out.name, path.stat().st_mode)
+            os.replace(out.name, path)
+        finally:
+            Path(out.name).unlink(missing_ok=True)
+
+
+if __name__ == '__main__':
+    update(PLAY)
+    print('Review security fixes, deprecations and removals before committing the pins.')
