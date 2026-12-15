@@ -25,6 +25,7 @@ import socket
 import subprocess
 import sys
 import time
+import tempfile
 from contextlib import redirect_stdout, suppress
 
 from mininet.clean import cleanup, labs as leftLabs
@@ -43,11 +44,6 @@ def labName( lab ):
 def sockPath( lab ):
     "Return the path of the socket of a lab"
     return '%s/%s.sock' % ( RUNDIR, labName( lab ) )
-
-
-def envPath( lab ):
-    "Return the path of the file with the environment of a detached lab"
-    return '%s/%s.env' % ( RUNDIR, labName( lab ) )
 
 
 def unitName( lab ):
@@ -309,9 +305,9 @@ def detach( lab, argv, timeout=600 ):
     os.chmod( RUNDIR, 0o700 )
     env = dict( os.environ, CONTAINERNET_SERVE='1', CONTAINERNET_LAB=lab,
                 PYTHONUNBUFFERED='1' )
-    with open( os.open( envPath( lab ), os.O_WRONLY | os.O_CREAT |
-                        os.O_TRUNC, 0o600 ), 'w',
-               errors='surrogateescape' ) as f:
+    with tempfile.NamedTemporaryFile(
+            'w', dir=RUNDIR, prefix=labName( lab ) + '.', suffix='.env',
+            delete=False, errors='surrogateescape' ) as f:
         for name in sorted( env ):
             if re.fullmatch( '[A-Za-z_][A-Za-z0-9_]*', name ) and \
                name not in SYSTEMD_ENV:
@@ -320,15 +316,15 @@ def detach( lab, argv, timeout=600 ):
     # -P: not the package mininet of the working directory
     cmd = [ 'systemd-run', '--quiet', '--collect', '--unit=' + unit,
             '--service-type=notify', '--same-dir',
-            '-p', 'EnvironmentFile=-' + envPath( lab ),
+            '-p', 'EnvironmentFile=-' + f.name,
             '-p', 'KillMode=mixed', '-p', 'TimeoutStartSec=%g' % timeout,
             '-p', 'TasksMax=infinity', '-p', 'ExecStopPost="%s" -P -c '
-            '"from mininet.control import stopPost; stopPost()"' %
-            sys.executable ] + argv
+            '"from mininet.control import stopPost; stopPost(\'%s\', \'%s\')"' %
+            ( sys.executable, lab, f.name ) ] + argv
     start = int( time.time() )
     if subprocess.call( cmd ):
         with suppress( FileNotFoundError ):
-            os.unlink( envPath( lab ) )
+            os.unlink( f.name )
         output( '*** The lab did not start. The end of its log:\n' )
         subprocess.call( [ 'journalctl', '-u', unit, '--since=@%d' % start,
                            '-n', '30', '--no-pager', '-o', 'cat' ],
@@ -342,14 +338,13 @@ def detach( lab, argv, timeout=600 ):
     return 0
 
 
-def stopPost():
+def stopPost( lab, path ):
     """The ExecStopPost step of a detached lab: remove the file of its
-       environment, and clean up the lab of CONTAINERNET_LAB unless its
+       environment, and clean up the requested lab unless its
        process exited with 0 and left nothing, or another process holds the
        lab"""
-    lab = os.environ.get( 'CONTAINERNET_LAB', '' )
     with suppress( FileNotFoundError ):
-        os.unlink( envPath( lab ) )
+        os.unlink( path )
     end = os.environ.get( 'EXIT_CODE' ), os.environ.get( 'EXIT_STATUS' )
     # A script can end with 0 without net.stop(). The marks show only a
     # lab with an id.

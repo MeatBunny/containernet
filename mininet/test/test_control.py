@@ -504,6 +504,29 @@ class testServe( unittest.TestCase ):
         self.ended( unit )
         self.assertNotIn( 'ab', labs() )
 
+    def testOverlappingStarts( self ):
+        "A failed second start leaves the first environment intact"
+        from unittest.mock import patch
+        from mininet.control import detach
+        paths = []
+
+        def launch( cmd, **_kwargs ):
+            if cmd[ 0 ] == 'systemd-run':
+                path = next( a.split( '=', 1 )[ 1 ].lstrip( '-' )
+                             for a in cmd if a.startswith( 'EnvironmentFile=' ) )
+                paths.append( path )
+                if len( paths ) == 1:
+                    with patch.dict( os.environ, CN_TEST='second' ):
+                        detach( 'ab', [ 'true' ] )
+                    with open( path ) as env:
+                        self.assertIn( 'CN_TEST="first"', env.read() )
+            return 1
+        with patch.dict( os.environ, CN_TEST='first' ), \
+             patch( 'mininet.control.subprocess.call', launch ):
+            detach( 'ab', [ 'true' ] )
+        self.assertEqual( len( set( paths ) ), 2 )
+        self.assertFalse( any( os.path.exists( p ) for p in paths ) )
+
     def testDetachEnv( self ):
         """A detached lab gets the environment of the caller, also odd
            values, and other users cannot read it in the unit"""
