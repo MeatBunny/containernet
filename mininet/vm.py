@@ -17,6 +17,7 @@ from time import monotonic, sleep
 import uuid
 
 from mininet.node import Node
+from mininet.link import TCIntf
 
 
 def _diskType( path ):
@@ -162,6 +163,23 @@ def _connect( path, timeout ):
         raise
 
 
+class VMIntf( TCIntf ):
+    "Keep the guest address in the topology and off the namespace veth."
+
+    def setIP( self, ipstr, prefixLen=8, overwrite=True ):
+        address = ipstr if '/' in ipstr else '%s/%s' % ( ipstr, prefixLen )
+        interface = ipaddress.ip_interface( address )
+        self.ip = str( interface.ip )
+        self.prefixLen = interface.network.prefixlen
+        return ''
+
+    def updateIP( self ):
+        return self.ip
+
+    def updateAddr( self ):
+        return self.ip, self.mac
+
+
 class CloudHypervisor( Node ):
     """A KVM guest. The private shell holds the namespaces, while the
        guest and the host side of the link use separate command paths."""
@@ -185,6 +203,7 @@ class CloudHypervisor( Node ):
         self.username, self.sshKeys, self.windows = username, sshKeys, windows
         self.directory = self.process = self.disk = None
         self.apiSocket = self.serialSocket = self.vsockSocket = None
+        self.taps = {}
         self.state = 'created'
         super().__init__( name, inNamespace=True, privatePids=True, **params )
 
@@ -252,8 +271,41 @@ class CloudHypervisor( Node ):
             sleep( min( .1, max( 0, deadline - monotonic() ) ) )
         raise TimeoutError( '%s timed out waiting for %s. %s' % ( self.name, description, reason ) )
 
+    def config( self, **params ):
+        "Guest addresses are set in the seed. Only bring up loopback here."
+        self._net( 'ip', 'link', 'set', 'lo', 'up' )
+        return {}
+
+    def _net( self, *cmd ):
+        out, err, code = self.netPexec( list( cmd ) )
+        if code:
+            raise RuntimeError( '%s: %s' % ( ' '.join( cmd ), err ) )
+        return out
+
+    def _tap( self, intf ):
+        port = self.ports[ intf ]
+        tap = 'tap%d' % port
+        dev = intf.name
+        if 'mtu' in intf.params:
+            self._net( 'ip', 'link', 'set', dev, 'mtu', str( intf.params[ 'mtu' ] ) )
+        mtu = json.loads( self._net( 'ip', '-j', 'link', 'show', dev ) )[ 0 ][ 'mtu' ]
+        self._net( 'ip', 'tuntap', 'add', tap, 'mode', 'tap' )
+        self.taps[ intf ] = tap
+        self._net( 'ip', 'link', 'set', tap, 'mtu', str( mtu ), 'up' )
+        for src, dst in ( ( dev, tap ), ( tap, dev ) ):
+            self._net( 'tc', 'qdisc', 'add', 'dev', src, 'clsact' )
+            self._net( 'tc', 'filter', 'add', 'dev', src, 'ingress', 'matchall',
+                       'action', 'mirred', 'egress', 'redirect', 'dev', dst )
+        return dict( id='nic%d' % port, tap=tap, mac=intf.mac, mtu=mtu )
+
     def _interfaces( self ):
-        return []
+        nics = []
+        for intf in self.intfList():
+            nic = self._tap( intf )
+            if intf.ip:
+                nic[ 'ip' ] = '%s/%s' % ( intf.ip, intf.prefixLen )
+            nics.append( nic )
+        return nics
 
     def _command( self, deadline ):
         directory = self.directory

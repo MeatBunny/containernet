@@ -134,3 +134,24 @@ def testShutdownRetry( tmp_path, monkeypatch ):
     vm.shutdown()
     vm.shutdown()
     assert not tmp_path.exists()
+
+
+def testForwarding( tmp_path ):
+    from mininet.net import Containernet
+    from mininet.link import TCLink
+    image = tmp_path / 'image'
+    image.touch()
+    net = Containernet( controller=None )
+    try:
+        vm = net.addVM( 'vm1', image, firmware=image, executable='/bin/false', ip='10.0.0.1/24' )
+        link = net.addLink( net.addHost( 'h1' ), vm, cls=TCLink, params2=dict( mtu=1400 ) )
+        net.build()
+        assert vm.IP() == '10.0.0.1' and '10.0.0.1' not in link.intf2.ipAddr()
+        nic, = vm._interfaces()
+        assert nic == dict( id='nic0', tap='tap0', mac=vm.MAC(), mtu=1400, ip='10.0.0.1/24' )
+        for delay in ( '10ms', '20ms' ):
+            link.intf2.config( delay=delay )
+            for dev in ( 'tap0', link.intf2.name ):
+                assert 'mirred' in vm.netCmd( 'tc filter show dev', dev, 'ingress' )
+    finally:
+        net.stop()

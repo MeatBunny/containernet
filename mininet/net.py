@@ -89,7 +89,7 @@ from mininet.log import info, error, debug, output, warn
 from mininet.node import ( Node, Docker, Host, OVSKernelSwitch,
                            DefaultController, Controller, OVSSwitch )
 from mininet.nodelib import NAT
-from mininet.vm import CloudHypervisor
+from mininet.vm import CloudHypervisor, VMIntf
 from mininet.link import Link, Intf
 from mininet.util import ( quietRun, errRun, errFail, fixLimits, numCores,
                            ensureRoot, macColonHex, netParse,
@@ -463,6 +463,15 @@ class Mininet:
             options.setdefault( 'port2', port2 )
         if self.intf is not None:
             options.setdefault( 'intf', self.intf )
+        for side, node in ( ( '1', node1 ), ( '2', node2 ) ):
+            if isinstance( node, CloudHypervisor ):
+                options[ 'cls' + side ] = VMIntf
+                if not node.intfs:
+                    if node.params.get( 'mac' ):
+                        options.setdefault( 'addr' + side, node.params[ 'mac' ] )
+                    end = dict( options.get( 'params' + side ) or {} )
+                    end.setdefault( 'ip', node.params.get( 'ip' ) )
+                    options[ 'params' + side ] = end
         # Set default MAC - this should probably be in Link
         options.setdefault( 'addr1', self.randMac() )
         options.setdefault( 'addr2', self.randMac() )
