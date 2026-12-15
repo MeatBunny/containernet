@@ -1,5 +1,5 @@
 #!/bin/bash
-# util/m finds and enters a Docker host as a user without the docker group: a command gives clean output (no CR, stderr apart), a loop over hosts with stdin from a file reaches every host, and the shell reads its input from a pipe and from a terminal; a variable input or cgexec of the environment does not reach docker exec or mnexec; a command for a CPULimitedHost runs in its cgroup; a user in the docker group without sudo and a user without sudo who reaches the engine by DOCKER_HOST also enter the Docker host (Docker only, Podman has no docker group)
+# util/m finds and enters a Docker host as a user without the docker group: a command gives clean output (no CR, stderr apart), a loop over hosts with stdin from a file reaches every host, and the shell reads its input from a pipe and from a terminal; a variable input or cgexec of the environment does not reach docker exec or mnexec; a command for a CPULimitedHost runs in its cgroup; a background subshell in a host, a fork with the command line of the node shell, does not hide the host; a user in the docker group without sudo and a user without sudo who reaches the engine by DOCKER_HOST also enter the Docker host (Docker only, Podman has no docker group)
 . "$CHECKS/lib.sh"
 up=$CHECK_DIR/up stop=$CHECK_DIR/stop u=mndgu v=mndhu sock=$CHECK_DIR/v.sock
 trap 'touch "$stop"; sudo pkill -f "[U]NIX-LISTEN:$sock"; wait; clean_mn; sudo userdel -r $u > /dev/null 2>&1; sudo userdel -r $v > /dev/null 2>&1' EXIT
@@ -20,7 +20,10 @@ h1 = net.addHost( 'h1', ip='10.0.0.2' )
 h2 = net.addHost( 'h2', ip='10.0.0.3', cls=CPULimitedHost, cpu=0.5 )
 s1 = net.addSwitch( 's1' )
 net.addLink( d1, s1 ); net.addLink( h1, s1 ); net.addLink( h2, s1 )
+net.addHost( 'abxh1' )
+net.addDocker( 'abxd1', dimage='containernet_example:debian13' )
 net.start()
+h1.cmd( '( sleep 600; : ) &' )
 open( '$up', 'w' ).close()
 while not os.path.exists( '$stop' ):
     time.sleep( 1 )
@@ -30,6 +33,10 @@ root python3 "$CHECK_DIR/topo.py" > "$CHECK_DIR/topo.log" 2>&1 &
 for _ in $(seq 120); do [ -e "$up" ] && break; sleep 1; done
 [ -e "$up" ] || { tail -n 5 "$CHECK_DIR/topo.log"; fail "the topology did not start"; }
 
+for absent in ab.h1 ab.d1; do
+    util/m "$absent" hostname
+    [ "$?" = 3 ] || fail "util/m matched another node for $absent"
+done
 x=$(util/m d1 hostname); echo "util/m d1 hostname: $(printf %s "$x" | od -An -c | tr -s ' ')"
 [ "$x" = d1 ] || fail "util/m d1 hostname did not give exactly 'd1'"
 o=$(util/m d1 'echo out; echo err >&2' 2> "$CHECK_DIR/err"); echo "stdout '$o', stderr '$(tail -n 1 "$CHECK_DIR/err")'"
