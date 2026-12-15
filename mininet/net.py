@@ -75,7 +75,6 @@ method may be called to shut down the network.
 import os
 import re
 import select
-import signal
 import random
 
 from sys import exit  # pylint: disable=redefined-builtin
@@ -169,6 +168,7 @@ class Mininet:
 
         self.terms = []  # list of spawned xterm processes
         self.stopped = False
+        self._finished = set()
 
         Mininet.init()  # Initialize Mininet if necessary
 
@@ -275,12 +275,10 @@ class Mininet:
         for link in list( self.links ):
             if node in ( link.intf1.node, link.intf2.node ):
                 self.delLink( link )
-        node.stop( deleteIntfs=True )
+        if node.stop( deleteIntfs=True ) is False:
+            return
         if node in self.switches:
             node.terminate()
-        if node.shell:
-            # A failed container removal stays registered for a retry.
-            return
         nodes.remove( node )
         del self.nameToNode[ node.name ]
 
@@ -614,7 +612,7 @@ class Mininet:
     def stopXterms( self ):
         "Kill each xterm, then the X11 tunnels and cookie files of the lab"
         for term in self.terms:
-            os.kill( term.pid, signal.SIGKILL )
+            term.kill()
         cleanUpScreens( self.lab )
 
     def staticArp( self ):
@@ -654,41 +652,66 @@ class Mininet:
         # The nodes and links of a stopped network are gone
         if self.stopped:
             return
-        self.stopped = True
+        failures = []
+        finished = self._finished
+
+        def finish( item, action ):
+            "Leave failed work pending while independent cleanup continues"
+            if item in finished:
+                return
+            try:
+                if action() is False:
+                    raise RuntimeError( 'Could not stop %s' % item )
+                finished.add( item )
+            except Exception as exc:
+                failures.append( exc )
+
         info( '*** Stopping %i controllers\n' % len( self.controllers ) )
         for controller in self.controllers:
             info( controller.name + ' ' )
-            controller.stop()
+            finish( controller, controller.stop )
         info( '\n' )
         if self.terms:
             info( '*** Stopping %i terms\n' % len( self.terms ) )
-            self.stopXterms()
+            finish( self.stopXterms, self.stopXterms )
         info( '*** Stopping %i links\n' % len( self.links ) )
+        pending = set()
         for link in self.links:
             info( '.' )
-            link.stop()
+            finish( link, link.stop )
+            if link not in finished:
+                # A retry still needs the shells at the two ends.
+                pending.update( i.node for i in ( link.intf1, link.intf2 ) if i )
         info( '\n' )
         info( '*** Stopping %i switches\n' % len( self.switches ) )
-        stopped = {}
-        for swclass, switches in groupby(
-                sorted( self.switches,
-                        key=lambda s: str( type( s ) ) ), type ):
+        ready = [ s for s in self.switches
+                  if s not in finished and s not in pending ]
+        ready.sort( key=lambda s: str( type( s ) ) )
+        for swclass, switches in groupby( ready, type ):
             switches = tuple( switches )
             if hasattr( swclass, 'batchShutdown' ):
-                success = swclass.batchShutdown( switches )
-                stopped.update( { s: s for s in success } )
-        for switch in self.switches:
-            info( switch.name + ' ' )
-            if switch not in stopped:
-                switch.stop()
-            switch.terminate()
+                try:
+                    finished.update( swclass.batchShutdown( switches ) )
+                except Exception as exc:
+                    failures.append( exc )
+                    continue
+            for switch in switches:
+                if switch not in finished:
+                    finish( switch.stop, switch.stop )
+                    if switch.stop in finished:
+                        finish( switch, switch.terminate )
         info( '\n' )
         info( '*** Stopping %i hosts\n' % len( self.hosts ) )
         # A container that shares a namespace of another one comes later.
         # Podman refuses to remove the other one first.
         for host in reversed( self.hosts ):
             info( host.name + ' ' )
-            host.terminate()
+            if host not in pending:
+                finish( host, host.terminate )
+        if failures:
+            raise failures[ 0 ]
+        self.stopped = True
+        finished.clear()
         if self.labLock:
             self.labLock.close()
         info( '\n*** Done\n' )
@@ -1345,10 +1368,10 @@ class Containernet( Mininet ):
         return state
 
     def stop(self):
-        super(Containernet, self).stop()
-        # One delete removes both ends of a veth pair of addExternal()
+        # Release the pairs before the base class releases the lab id.
         for dev, ( _index, intf ) in list( self.externals.items() ):
             if intf.name != dev:
                 quietRun( 'ip link del ' + intf.name )
         self.externals.clear()
         self._externalNames.clear()
+        super(Containernet, self).stop()

@@ -745,6 +745,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - `mn -c` keeps the `.log` and `.out` files in `/tmp` and the `ping` and `controller` processes of other programs. Version 3 deleted these files and killed these processes.
 - Removing a host also removes its links and the corresponding switch ports. Scripts that remove the links first still work.
 - `Controller` and the default controller of `mn` run `ovs-testcontroller` of Open vSwitch. Version 3 ran `controller` of the OpenFlow reference code.
+- If a cleanup step fails, `net.stop()` still stops independent nodes and raises the error. After correcting the cause, call `net.stop()` again to finish the remaining work.
 - The controllers write their logs to `/var/log/mininet`, for example `c0.log`. Version 3 wrote them to `/tmp`.
 - `mn` ends with exit code 1 after an error in the lab. Version 3 ended with exit code 0.
 - `addDocker( ..., rm=True )` replaces an existing container only when the name and the Containernet labels match this lab.

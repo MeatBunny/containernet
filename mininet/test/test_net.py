@@ -77,6 +77,24 @@ class testNet( unittest.TestCase ):
         net.stop()
         net.stop()
 
+    def testRetryStop( self ):
+        "A failure leaves only unfinished work for the next stop"
+        net = self.lab()
+        link = net.links[ 0 ]
+        stop = link.stop
+
+        def fail():
+            raise RuntimeError( 'link failed' )
+        link.stop = fail
+        try:
+            with self.assertRaisesRegex( RuntimeError, 'link failed' ):
+                net.stop()
+            self.assertIsNone( net[ 'h2' ].shell )
+        finally:
+            link.stop = stop
+            net.stop()
+        self.assertIsNone( link.intf1 )
+
     def testNatBeforeStart( self ):
         "addNAT() before start() gives the hosts the NAT as default route"
         # The NAT gives the host an address in ipBase. The test range

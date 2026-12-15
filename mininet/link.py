@@ -544,10 +544,12 @@ class Link:
 
     def delete( self ):
         "Delete this link"
-        self.intf1.delete()
-        self.intf1 = None
-        self.intf2.delete()
-        self.intf2 = None
+        if self.intf1:
+            self.intf1.delete()
+            self.intf1 = None
+        if self.intf2:
+            self.intf2.delete()
+            self.intf2 = None
 
     def stop( self ):
         "Override to stop and clean up link as needed"

@@ -57,6 +57,21 @@ class testDockerImage( unittest.TestCase ):
         with self.assertRaises( docker.errors.APIError ):
             d._check_image_exists( 'localhost:1/cn-missing:none', True )
 
+    def testRetryContainerStop( self ):
+        "A failed removal keeps the lab id until the next stop"
+        net = Containernet( controller=None, lab='ab' )
+        host = net.addDocker( 'd1', dimage=IMAGE )
+        try:
+            with mock.patch.object( host.dcli, 'remove_container',
+                                    side_effect=docker.errors.APIError( 'busy' ) ):
+                with self.assertRaisesRegex( RuntimeError, 'd1' ):
+                    net.stop()
+                self.assertGreaterEqual( net.labLock.fileno(), 0 )
+        finally:
+            net.stop()
+        with self.assertRaises( docker.errors.NotFound ):
+            host.dcli.inspect_container( host.dc )
+
     def testNoUpdateWithoutLimits( self ):
         "A host without limits gets no update call and no cgroup parent"
         net = Containernet( controller=None )
