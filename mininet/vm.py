@@ -391,7 +391,10 @@ class CloudHypervisor( Node ):
         return {}
 
     def _net( self, *cmd ):
-        out, err, code = self.netPexec( list( cmd ) )
+        timeout = 10
+        if self.state == 'starting':
+            timeout = min( timeout, _remaining( self.bootDeadline ) )
+        out, err, code = self.netPexec( list( cmd ), timeout=timeout )
         if code:
             raise RuntimeError( '%s: %s' % ( ' '.join( cmd ), err ) )
         return out
@@ -483,7 +486,7 @@ class CloudHypervisor( Node ):
         if self.process:
             self._checkProcess()
             return
-        deadline = monotonic() + self.bootTimeout
+        self.bootDeadline = deadline = monotonic() + self.bootTimeout
         if not os.access( self.executable, os.X_OK ) or not os.access( self.firmware, os.R_OK ):
             raise PermissionError( 'Check Cloud Hypervisor and firmware permissions' )
         if not os.access( '/dev/kvm', os.R_OK | os.W_OK ) or not Path( '/dev/kvm' ).is_char_device():
@@ -501,6 +504,7 @@ class CloudHypervisor( Node ):
                 marker.write( 'containernet-vm %s %s' % ( directory.name, self.lab ) )
                 marker.flush()
                 cmd = self._command( deadline )
+                _remaining( deadline )
                 self.process = Node.popen( self, cmd, stdin=subprocess.DEVNULL,
                                            pass_fds=( marker.fileno(), ), stdout=log, stderr=log )
             self._wait( lambda t: self._api( 'info', timeout=t )[ 'state' ] == 'Running',

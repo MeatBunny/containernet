@@ -264,3 +264,13 @@ def testPartialBoot( tmp_path, monkeypatch ):
         assert all( g.process is None and g.shell is None for g in guests )
     finally:
         net.stop()
+
+
+def testTapDeadline():
+    from unittest.mock import Mock
+    from mininet.vm import CloudHypervisor
+    vm = object.__new__( CloudHypervisor )
+    vm.state, vm.bootDeadline, vm.netPexec = 'starting', 0, Mock()
+    with pytest.raises( TimeoutError ):
+        vm._net( 'ip', 'link' )
+    vm.netPexec.assert_not_called()
