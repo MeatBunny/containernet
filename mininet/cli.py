@@ -73,14 +73,13 @@ class CLI( Cmd ):
         # Attempt to handle input
         self.inPoller = poll()
         self.inPoller.register( stdin )
-        self.inputFile = script
         Cmd.__init__( self, stdin=stdin, **kwargs )
         # Containernet allows '.' in host identifiers to build human readable hierarchical name spaces:
         self.identchars = string.ascii_letters + string.digits + '_' + '.'
         info( '*** Starting CLI:\n' )
 
-        if self.inputFile:
-            self.do_source( self.inputFile )
+        if script:
+            self.do_source( script )
             return
 
         if SERVE:
@@ -400,17 +399,11 @@ class CLI( Cmd ):
             error( 'usage: source <file>\n' )
             return
         try:
-            self.inputFile = open( args[ 0 ] )
-            while True:
-                line = self.inputFile.readline()
-                if len( line ) > 0:
+            with open( args[ 0 ] ) as script:
+                for line in script:
                     self.onecmd( line )
-                else:
-                    break
         except IOError:
             error( 'error reading file %s\n' % args[ 0 ] )
-        self.inputFile.close()
-        self.inputFile = None
 
     def do_dpctl( self, line ):
         """Run the dpctl() command of each switch: ovs-ofctl for OVS.
@@ -515,13 +508,6 @@ class CLI( Cmd ):
         while node.shell:
             try:
                 bothPoller.poll()
-                # XXX BL: this doesn't quite do what we want.
-                if False and self.inputFile:
-                    key = self.inputFile.read( 1 )
-                    if key != '':
-                        node.write( key )
-                    else:
-                        self.inputFile = None
                 if isReadable( self.inPoller ):
                     key = self.stdin.read( 1 )
                     node.write( key )

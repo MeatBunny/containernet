@@ -106,6 +106,17 @@ class testState( unittest.TestCase ):
             lg.removeHandler( handler )
         return out.getvalue()
 
+    def testSource( self ):
+        "A missing file reports an error and a nested file returns"
+        with tempfile.NamedTemporaryFile( 'w' ) as inner:
+            inner.write( 'py 42\n' )
+            inner.flush()
+            out = self.cli( Containernet( controller=None ),
+                            'source %s.missing\nsource %s\npy 43\n' %
+                            ( inner.name, inner.name ) )
+        self.assertIn( 'error reading file', out )
+        self.assertIn( '42\n43\n', out )
+
     def testState( self ):
         """state gives the nodes, their kinds, the live address and state
            of each interface, the links and the peers"""
