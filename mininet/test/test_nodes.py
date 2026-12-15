@@ -194,6 +194,14 @@ class testNodes( unittest.TestCase ):
         # is_connected of ovs-vswitchd can be up to 5 s old
         self.assertLess( max( waits ), 1, waits )
 
+    def testConnectedAtTimeout( self ):
+        "Both switches connect on the last poll"
+        net = Mininet( controller=None )
+        net.switches = [ mock.Mock() for _ in range( 2 ) ]
+        for switch in net.switches:
+            switch.connected.side_effect = [ False, True ]
+        self.assertTrue( net.waitConnected( timeout=0 ) )
+
     def testWaitConnectedTimeout( self ):
         "waitConnected() without a controller is False after its timeout"
         net = Mininet( topo=LinearTopo( 2 ), controller=lambda name:

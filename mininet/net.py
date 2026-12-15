@@ -210,7 +210,7 @@ class Mininet:
                 break
             sleep( delay )
         warn( 'Timed out after %d seconds\n' % ( monotonic() - start ) )
-        for switch in remaining:
+        for switch in tuple( remaining ):
             if not switch.connected():
                 warn( 'Warning: %s is not connected to a controller\n'
                       % switch.name )
