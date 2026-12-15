@@ -2262,9 +2262,9 @@ class RemoteController( Controller ):
         return None
 
     # pylint: disable=arguments-differ
-    def stop( self ):
-        "Overridden to do nothing."
-        return
+    def stop( self, deleteIntfs=False ):
+        "Close the local shell without signaling the remote controller"
+        Node.stop( self, deleteIntfs )
 
     def checkListening( self ):
         "Warn if remote controller is not accessible"

@@ -159,6 +159,18 @@ class testNodes( unittest.TestCase ):
         self.assertEqual( [ o for o in outs if 'ovs-vsctl:' in ( o or '' ) ],
                           [] )
 
+    def testRemoteStop( self ):
+        "Deleting or stopping a remote controller closes its local shell"
+        net = Mininet( controller=RemoteController )
+        try:
+            c0 = net.addController( 'c0', port=6699 )
+            c1 = net.addController( 'c1', port=6699 )
+            net.delController( c0 )
+            self.assertIsNone( c0.shell )
+        finally:
+            net.stop()
+        self.assertIsNone( c1.shell )
+
     def testConnectedAtOnce( self ):
         """waitConnected() returns as soon as ovs-vswitchd has the TCP
            connections to the controller, and a ping works at once"""
