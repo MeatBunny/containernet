@@ -30,10 +30,9 @@ c='sudo env PATH="$PATH" mn -h'
 echo "$c: exit code $rc"; [ "$rc" = 0 ] && grep -q '^Usage: mn' "$CHECK_DIR/space.log" || fail "the quoted form failed with a space in PATH: $(tail -n 2 "$CHECK_DIR/space.log")"
 ( PATH="/nonexistent/a b:$PATH"; eval "${c//\"/}" ) > "$CHECK_DIR/space.log" 2>&1; rc=$?
 echo "${c//\"/}: exit code $rc, $(tail -n 1 "$CHECK_DIR/space.log")"; [ "$rc" != 0 ] || fail "control: the unquoted form worked with a space in PATH"
-# No file of the tree may show the unquoted form. README.md is the text
-# of the master branch below its note.
+# No file of the tree may show the unquoted form.
 l=$(grep -rIlE --exclude-dir=venv --exclude-dir=build --exclude-dir=dist --exclude-dir='*.egg-info' --exclude-dir=.git \
-    'PATH=[$]PATH|SSH_AUTH_SOCK=[$]SSH_AUTH_SOCK' "$D" | grep -vxF "$D/README.md")
+    'PATH=[$]PATH|SSH_AUTH_SOCK=[$]SSH_AUTH_SOCK' "$D")
 [ -z "$l" ] || fail "files with an unquoted PATH or SSH_AUTH_SOCK: $(echo $l)"
 
 echo "== example names in examples/README.md"
