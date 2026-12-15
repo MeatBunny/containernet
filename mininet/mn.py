@@ -82,13 +82,11 @@ CLI = None  # Set below if needed
 # Locally defined tests
 def allTest( net ):
     "Run ping and iperf tests"
-    net.waitConnected()
     net.ping()
     net.iperf()
 
 def iperfUdpTest( net, udpBw='10M' ):
     "Run a UDP iperf test"
-    net.waitConnected()
     net.iperf( l4Type='UDP', udpBw=udpBw )
 
 def nullTest( _net ):
@@ -116,7 +114,6 @@ def runTests( mn, options ):
             if callable( testfn ):
                 testfn( mn, *args, **kwargs )
             elif hasattr( mn, test ):
-                mn.waitConnected()
                 getattr( mn, test )( *args, **kwargs )
             else:
                 raise Exception( 'Test %s is unknown - please specify one of '
@@ -415,17 +412,14 @@ class MininetRunner:
             # A second lab would ask Open vSwitch for open ports
             opts.listenport = 6654
 
-        # Wait for controllers to connect unless we're running null test
-        if ( opts.test and opts.test != [ 'none' ] and
-             isinstance( opts.wait, bool ) ):
-            opts.wait = True
+        tested = opts.test and opts.test != [ 'none' ]
 
         mn = Mininet( topo=topo,
                       switch=switch, host=host, controller=controller,
                       link=link, ipBase=opts.ipbase,
                       xterms=opts.xterms, autoSetMacs=opts.mac,
                       autoStaticArp=opts.arp, autoPinCpus=opts.pin,
-                      waitConnected=opts.wait,
+                      waitConnected=False if tested else opts.wait,
                       listenPort=opts.listenport, lab=opts.lab )
 
         if opts.ensure_value( 'nat', False ):
@@ -443,18 +437,22 @@ class MininetRunner:
 
         mn.start()
 
-        if opts.test:
-            runTests( mn, opts.test )
-        else:
-            CLI( mn )
-
-        if opts.post:
-            CLI( mn, script=opts.post )
-
-        mn.stop()
+        try:
+            connected = not tested or mn.waitConnected( True if opts.wait is False else opts.wait )
+            if opts.test:
+                runTests( mn, opts.test )
+            else:
+                CLI( mn )
+            if opts.post:
+                CLI( mn, script=opts.post )
+        finally:
+            mn.stop()
 
         elapsed = float( time.time() - start )
         info( 'completed in %0.3f seconds\n' % elapsed )
+        if not connected:
+            error( 'Switches failed to connect before the test\n' )
+            exit( 1 )
 
 def main():
     try:

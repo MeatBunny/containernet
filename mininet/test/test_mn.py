@@ -102,6 +102,22 @@ class testMn( unittest.TestCase ):
                        'on port 6653', out )
         self.assertIn( 'pid=%d,' % os.getpid(), out )
 
+    def testTimedWait( self ):
+        """Without a controller, a test starts after the time of --twait,
+           shows its result, and mn ends with 1"""
+        p = subprocess.run( [ 'mn', '--controller', 'remote,port=1',
+                              '--twait', '1', '--test', 'pingall' ],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            timeout=60, text=True )
+        self.assertEqual( p.returncode, 1, p.stdout )
+        self.assertEqual( p.stdout.count( 'Waiting for switches' ), 1, p.stdout )
+        self.assertIn( 'Timed out', p.stdout )
+        self.assertIn( 's1 is not connected', p.stdout )
+        self.assertIn( '*** Results: 100% dropped', p.stdout )
+        self.assertIn( '*** Done', p.stdout )
+        self.assertIn( 'Switches failed to connect before the test', p.stdout )
+        self.assertNotIn( 'Caught exception', p.stdout )
+
     def testAll( self ):
         "mn --test all starts the network one time"
         out = mn( '--test', 'all' )

@@ -748,6 +748,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - If a cleanup step fails, `net.stop()` still stops independent nodes and raises the error. After correcting the cause, call `net.stop()` again to finish the remaining work.
 - The controllers write their logs to `/var/log/mininet`, for example `c0.log`. Version 3 wrote them to `/tmp`.
 - `mn` ends with exit code 1 after an error in the lab. Version 3 ended with exit code 0.
+- When the switches do not connect to the controller within the time of `--twait`, `mn --test` says so, runs the test and ends with exit code 1. Version 3 then waited without a limit.
 - `addDocker( ..., rm=True )` replaces an existing container only when the name and the Containernet labels match this lab.
 - A Docker host publishes no port on the machine by default. Give `publish_all_ports=True` for the old behavior. The section [New options of addDocker()](#new-options-of-adddocker) has an example.
 - A Docker host uses the parent cgroup of Docker. Version 3 used the fixed parent `mininetcgroup.slice`. The parameter `cgroup_parent` of `addDocker()` sets another parent.
