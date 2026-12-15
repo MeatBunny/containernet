@@ -137,7 +137,7 @@ def _longName( name, alias ):
     for index in reversed( range( count ) ):
         part = raw[ 26 * index:26 * ( index + 1 ) ].ljust( 26, b'\xff' )
         order = index + 1 | ( 0x40 if index == count - 1 else 0 )
-        yield struct.pack( '<B10sBBBx12sxx4s', order, part[ :10 ], 15, 0, checksum,
+        yield struct.pack( '<B10sBBB12sxx4s', order, part[ :10 ], 15, 0, checksum,
                            part[ 10:22 ], part[ 22: ] )
 
 
@@ -232,7 +232,7 @@ def seedFiles( hostname, interfaces, username=None, sshKeys=(), agent=True ):
     user = { 'hostname': hostname }
     if agent:
         user[ 'write_files' ] = [ dict( path='/etc/systemd/system/containernet-agent.service',
-                                       content=_AGENT ) ]
+                                        content=_AGENT ) ]
         user[ 'runcmd' ] = [ [ 'systemctl', 'daemon-reload' ],
                              [ 'systemctl', 'enable', '--now', 'containernet-agent.service' ] ]
     if username:

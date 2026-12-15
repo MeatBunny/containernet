@@ -85,7 +85,14 @@ def testSeed( tmp_path ):
     image = seed.read_bytes()
     assert image[ 43:54 ].strip() == b'cidata'
     assert image[ 512:5120 ] == image[ 5120:9728 ]
-    assert all( data in image for data in files.values() )
+    import subprocess
+    mount = tmp_path / 'mnt'
+    mount.mkdir()
+    subprocess.run( [ 'mount', '-t', 'vfat', '-o', 'ro,loop', seed, mount ], check=True )
+    try:
+        assert { f.name: f.read_bytes() for f in mount.iterdir() } == files
+    finally:
+        subprocess.run( [ 'umount', mount ], check=True )
     with pytest.raises( ValueError ):
         _fat( seed, { 'user-data': bytes( 1500000 ) } )
 
