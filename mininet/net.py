@@ -252,43 +252,40 @@ class Mininet:
         self.nameToNode[ name ] = h
         return h
 
-    def removeHost( self, name, **params):
-        """
-        Remove a host from the network at runtime.
-        """
-        if not isinstance( name, str ) and name is not None:
-            name = name.name  # if we get a host object
-        try:
-            h = self.get(name)
-        except Exception:
-            error("Host: %s not found. Cannot remove it.\n" % name)
+    def removeHost( self, name, **params ):
+        "Remove a host by name or by its original object."
+        h = self.nameToNode.get( name ) if isinstance( name, str ) else name
+        if h is None:
+            error( "Host: %s not found. Cannot remove it.\n" % name )
             return False
-        if h is not None:
-            h.stop( deleteIntfs=True )
-            if h.shell:
-                # The host did not stop. It stays, so stop() tries again.
-                return False
-            if h in self.hosts:
-                self.hosts.remove(h)
-            if name in self.nameToNode:
-                del self.nameToNode[name]
-            debug("Removed: %s\n" % name)
-            return True
-        return False
+        if not any( h is host for host in self.hosts ):
+            return False
+        self.delHost( h )
+        return h not in self.hosts
 
     def delNode( self, node, nodes=None):
         """Delete node
            node: node to delete
            nodes: optional list to delete from (e.g. self.hosts)"""
-        if nodes is None:
-            nodes = ( self.hosts if node in self.hosts else
-                      ( self.switches if node in self.switches else
-                        ( self.controllers if node in self.controllers else
-                          [] ) ) )
+        for group in self.hosts, self.switches, self.controllers:
+            if ( ( nodes is None or nodes is group ) and
+                 self.nameToNode.get( node.name ) is node and node in group ):
+                nodes = group
+                break
+        else:
+            raise ValueError( 'Node does not belong to this network' )
+        for link in list( self.links ):
+            if node is link.intf1.node or node is link.intf2.node:
+                self.delLink( link )
         node.stop( deleteIntfs=True )
-        node.terminate()
+        if nodes is self.switches:
+            node.terminate()
+        if node.shell:
+            # A failed container removal stays registered for a retry.
+            return
         nodes.remove( node )
         del self.nameToNode[ node.name ]
+        debug( 'Removed: %s\n' % node.name )
 
     def delHost( self, host ):
         "Delete a host"
@@ -358,7 +355,7 @@ class Mininet:
         """Delete a controller
            Warning - does not reconfigure switches, so they
            may still attempt to connect to it!"""
-        self.delNode( controller )
+        self.delNode( controller, nodes=self.controllers )
 
     def addNAT( self, name='nat0', connect=True, inNamespace=False,
                 **params):
@@ -487,12 +484,12 @@ class Mininet:
         or the nodes the link connects.
         """
         if link is None:
-            if (isinstance( node1, str )
-                    and isinstance( node2, str )):
+            if isinstance( node1, str ):
                 try:
                     node1 = self.get(node1)
                 except Exception:
                     error("Host: %s not found.\n" % node1)
+            if isinstance( node2, str ):
                 try:
                     node2 = self.get(node2)
                 except Exception:
@@ -508,12 +505,12 @@ class Mininet:
         if link is None:
             error("Couldn't find link to be removed.\n")
             return
-        # tear down the link
-        link.delete()
-        self.links.remove(link)
+        self.delLink( link )
 
     def delLink( self, link ):
         "Remove a link from this network"
+        if not any( link is current for current in self.links ):
+            raise ValueError( 'Link does not belong to this network' )
         link.delete()
         self.links.remove( link )
 

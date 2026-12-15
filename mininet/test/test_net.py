@@ -58,6 +58,61 @@ class testNet( unittest.TestCase ):
         net.start()
         return net
 
+    def testRemoveLinkedHost( self ):
+        "Both removal methods forget the links and peer ports"
+        net = self.lab()
+        try:
+            self.assertTrue( net.removeHost( 'h1' ) )
+            self.assertEqual( len( net.state()[ 'links' ] ), 1 )
+            net.delHost( net[ 'h2' ] )
+            self.assertEqual( net.links, [] )
+            self.assertEqual( net[ 's1' ].intfNames(), [ 'lo' ] )
+            net.addLink( net.addHost( 'h1' ), net[ 's1' ] )
+        finally:
+            net.stop()
+
+    def testRemoveLinkByNameAndObject( self ):
+        "removeLink() takes a name and a node object, as addLink() does"
+        net = self.lab()
+        try:
+            net.removeLink( node1='h1', node2=net[ 's1' ] )
+            net.removeLink( node1=net[ 's1' ], node2='h2' )
+            self.assertEqual( net.links, [] )
+        finally:
+            net.stop()
+
+    def testForeignRemoval( self ):
+        "A node or link of another lab stays intact, even with the same names."
+        left = Mininet( lab='ab', controller=None )
+        self.addCleanup( left.stop )
+        right = Mininet( lab='cd', controller=None )
+        self.addCleanup( right.stop )
+        local = left.addHost( 'h1' )
+        other = right.addHost( 'h1' )
+        link = right.addLink( other, right.addHost( 'h2' ) )
+        with self.subTest( method='removeHost' ):
+            self.assertFalse( left.removeHost( other ) )
+            self.assertIs( left[ 'h1' ], local )
+        with self.subTest( method='delLink' ):
+            with self.assertRaises( ValueError ):
+                left.delLink( link )
+            self.assertIs( link.intf1.node, other )
+        with self.subTest( method='delHost' ):
+            with self.assertRaises( ValueError ):
+                left.delHost( other )
+            self.assertIsNone( other.shell.poll() )
+
+    def testStaleHostRemoval( self ):
+        "An old host reference cannot remove its replacement."
+        net = Mininet( lab='ab', controller=None )
+        self.addCleanup( net.stop )
+        old = net.addHost( 'h1' )
+        self.assertTrue( net.removeHost( old ) )
+        new = net.addHost( 'h1' )
+        self.assertFalse( net.removeHost( old ) )
+        self.assertIs( net[ 'h1' ], new )
+        self.assertIsNone( new.shell.poll() )
+
     def testStopTwice( self ):
         "A second stop() does nothing"
         net = self.lab()
