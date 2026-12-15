@@ -1,12 +1,12 @@
 #!/bin/bash
 # 'sudo env PATH="$PATH" make test' runs pytest on mininet/test/ and on the example tests without the mark slow, and passes
 . "$CHECKS/lib.sh"
-# Expected run time: about 7 min.
+# Expected run time: about 13 min.
 had_cache=no; [ -e .pytest_cache ] && had_cache=yes
 images_note
 trap '[ $had_cache = no ] && sudo rm -rf .pytest_cache; clean_mn; images_restore' EXIT
 command -v make > /dev/null || apt_helper make
-root timeout 800 make test > "$CHECK_DIR/make.log" 2>&1; rc=$?
+root make test > "$CHECK_DIR/make.log" 2>&1; rc=$?
 grep -E '^(pytest|mininet/test/|examples/test/)|passed|failed|^FAILED' "$CHECK_DIR/make.log"
 [ $rc = 0 ] || { tail -n 30 "$CHECK_DIR/make.log"; fail "make test exit code $rc"; }
 grep -qE '^=+ .*[0-9]+ passed' "$CHECK_DIR/make.log" || fail "no pytest summary with passed tests"

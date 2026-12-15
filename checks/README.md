@@ -30,7 +30,7 @@ The checks change the system. They install helper packages, pull Docker images a
 - The check runs as the user of pytest, with the venv of pytest first on `PATH`.
 - These variables are set: `D` (the project directory), `CHECKS` (this directory), `CHECK_DIR` (an empty work directory), `CHECK_LIMIT` (the end of the downloads of the check, in seconds from its start: 30 seconds before its time limit) and `OWNER`. When the user can write the project directory, `OWNER` is `user`. When root owns the project directory, for example a clone in `/opt`, it is `root`. Then `root` runs its command in a login shell of root.
 - Each check has a time limit of 600 seconds. `LONG` in `test_checks.py` gives a longer limit to some checks. After a time-out, `test_checks.py` will kill each process of the check that lives on, also behind `sudo`, and name it in the output.
-- After the check, `test_checks.py` removes `CHECK_DIR`. After a time-out, the output first gets the last 30 lines of each file in `CHECK_DIR`.
+- After the check, `test_checks.py` removes `CHECK_DIR`. After a time-out, the output first gets the last 30 lines of each text file in `CHECK_DIR` that is not empty.
 
 The exit code of the check gives the result:
 

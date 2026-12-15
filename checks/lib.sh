@@ -13,7 +13,7 @@ set -u
 # "== <text>" starts a phase.
 # The time stamp loop reads a FIFO and is no job of the check: a "wait" of
 # the check does not wait for it (bash 5.2 waits for a process substitution).
-if [ -n "${CHECK_TS:-}" ] && _ts=$(mktemp -u /tmp/check-ts.XXXXXX) && mkfifo "$_ts"; then
+if [ -n "${CHECK_TS:-}" ] && _ts=$CHECK_DIR/ts && mkfifo "$_ts"; then
     (trap '' INT TERM HUP
         f=$CHECK_TS/$(basename "$0" .sh).ts
         printf '%s\t=== start\n' "$EPOCHREALTIME" > "$f"

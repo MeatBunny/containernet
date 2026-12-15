@@ -6,6 +6,7 @@ INFRA (a download failed after its tries). Each other code fails.
 
 import glob
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -71,6 +72,19 @@ def collect( known, root=None ):
     return live
 
 
+def holders( proc, work ):
+    """The processes that keep the output of proc open: { pid: start time }.
+       With CHECK_TS, it goes through a FIFO in work, see lib.sh."""
+    links = subprocess.run( [ 'sudo', 'find', '/proc', '-maxdepth', '3',
+                              '-lname', 'pipe:\\[%d\\]' % os.fstat( proc.stdout.fileno() ).st_ino,
+                              '-o', '-lname', work + '/*' ],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            universal_newlines=True, check=False ).stdout
+    table = processes()
+    pids = { int( path.split( '/' )[ 2 ] ) for path in links.splitlines() }
+    return { p: table[ p ][ 1 ] for p in pids - { os.getpid() } if p in table }
+
+
 def killLeft( known ):
     "Kill the live processes of known and their descendants: 'pid command' lines"
     killed = {}
@@ -109,13 +123,21 @@ def run( script, limit, env ):
             try:
                 out = proc.communicate( timeout=max( end - time.monotonic(), 1 ) )[ 0 ]
                 break
-            except subprocess.TimeoutExpired:
+            except subprocess.TimeoutExpired as exc:
                 if proc.poll() is None:
                     collect( known, proc.pid )
-                elif left is None and proc.returncode in ( 124, 137 ):
-                    # A process that lives on can hold the output open
-                    left = killLeft( known )
-        rc = proc.returncode
+                    continue
+                # The wrapper ended but a descendant still has the pipe.
+                known.update( holders( proc, work ) )
+                left = killLeft( known )
+                proc.stdout.close()
+                out = ( exc.output or b'' ).decode( errors='replace' )
+                out += '\n== check exited with its output still open\n'
+                break
+        rc = proc.returncode if left is None else 124
+        if rc == -signal.SIGKILL:
+            # timeout sends its KILL to its own process group, also to itself
+            rc = 137
         if rc in ( 124, 137 ):
             if left is None:
                 left = killLeft( known )
@@ -123,10 +145,11 @@ def run( script, limit, env ):
                 out += ( '\n== the processes of the check after the time limit, killed\n' +
                          '\n'.join( left ) + '\n' )
             # The time limit ended the check: show the end of its work files,
-            # for example a build log, before they are removed
+            # for example a build log, before they are removed. grep -I leaves
+            # out binary files such as a disk image.
             tails = subprocess.run( [ 'sudo', 'find', work, '-maxdepth', '1', '-type', 'f',
-                                      '-size', '-10M', '-exec', 'tail', '-v', '-n', '30',
-                                      '{}', '+' ],
+                                      '-size', '-10M', '-exec', 'grep', '-Iq', '.', '{}', ';',
+                                      '-exec', 'tail', '-v', '-n', '30', '{}', '+' ],
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     universal_newlines=True, errors='replace',
                                     check=False )
