@@ -36,6 +36,17 @@ class testDockerImage( unittest.TestCase ):
     def tearDown():
         cleanup()
 
+    def testDebugEnvironment( self ):
+        "Debug logging leaves out command and environment values"
+        net = Containernet( controller=None )
+        try:
+            with self.assertLogs( 'mininet', level='DEBUG' ) as logs:
+                net.addDocker( 'd1', dimage=IMAGE,
+                               environment={ 'TOKEN': 'dummy-secret' } )
+            self.assertNotIn( 'dummy-secret', ''.join( logs.output ) )
+        finally:
+            net.stop()
+
     def testPullFails( self ):
         "A failed pull of a missing image raises an error"
         # Only the image code runs: no container, no network

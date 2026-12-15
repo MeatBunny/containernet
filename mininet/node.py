@@ -961,8 +961,6 @@ class Docker ( Host ):
         # for DEBUG
         debug("Created docker container object %s\n" % name)
         debug("image: %s\n" % str(self.dimage))
-        debug("dcmd: %s\n" % str(self.dcmd))
-        debug("%s: kwargs %s\n" % (name, str(kwargs)))
 
         # creats host config for container
         # see: https://docker-py.readthedocs.io/en/stable/api.html#docker.api.container.ContainerApiMixin.create_host_config
