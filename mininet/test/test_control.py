@@ -363,6 +363,14 @@ class testServe( unittest.TestCase ):
         self.assertEqual( send( 'ab', 'nodes' ),
                           ( 'available nodes are: \nh1 h2 s1\n', 0 ) )
 
+    def testOutputBytes( self ):
+        "The last MiB ends on complete characters"
+        self.start()
+        out, code = send( 'ab', "py 'é' * 524289" )
+        self.assertEqual( code, 0 )
+        self.assertEqual( out, '*** 2 characters dropped\n' +
+                          'é' * 524287 + '\n' )
+
     def testBigOutput( self ):
         "A reply keeps the end of a long output, and the next line works"
         self.start()

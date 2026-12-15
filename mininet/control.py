@@ -34,7 +34,7 @@ from mininet.log import lg, info, output, OUTPUT
 from mininet.util import lockLab, LabInUse
 
 RUNDIR = '/run/containernet'
-TAIL = 1 << 20  # the characters of output that a reply keeps
+TAIL = 1 << 20  # the bytes of output that a reply keeps
 
 
 def labName( lab ):
@@ -144,6 +144,11 @@ def run( cli, line, timeout ):
     if marks and cli.exitCode is not None:
         code = int( marks[ -1 ] )
         text = re.sub( r'\x04\d+\n', '', text )
+    data = text.encode( 'utf-8', errors='replace' )
+    if len( data ) > TAIL:
+        last = data[ -TAIL: ].decode( 'utf-8', errors='ignore' )
+        tail.dropped += len( text ) - len( last )
+        text = last
     if tail.dropped:
         text = '*** %d characters dropped\n' % tail.dropped + text
     return text, 124 if timedOut else code, bool( timedOut ), stop
