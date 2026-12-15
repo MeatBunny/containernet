@@ -20,6 +20,8 @@ h1 = net.addHost( 'h1', ip='10.0.0.2' )
 h2 = net.addHost( 'h2', ip='10.0.0.3', cls=CPULimitedHost, cpu=0.5 )
 s1 = net.addSwitch( 's1' )
 net.addLink( d1, s1 ); net.addLink( h1, s1 ); net.addLink( h2, s1 )
+net.addHost( 'abxh1' )
+net.addDocker( 'abxd1', dimage='containernet_example:debian13' )
 net.start()
 open( '$up', 'w' ).close()
 while not os.path.exists( '$stop' ):
@@ -30,6 +32,10 @@ root python3 "$CHECK_DIR/topo.py" > "$CHECK_DIR/topo.log" 2>&1 &
 for _ in $(seq 120); do [ -e "$up" ] && break; sleep 1; done
 [ -e "$up" ] || { tail -n 5 "$CHECK_DIR/topo.log"; fail "the topology did not start"; }
 
+for absent in ab.h1 ab.d1; do
+    util/m "$absent" hostname
+    [ "$?" = 3 ] || fail "util/m matched another node for $absent"
+done
 x=$(util/m d1 hostname); echo "util/m d1 hostname: $(printf %s "$x" | od -An -c | tr -s ' ')"
 [ "$x" = d1 ] || fail "util/m d1 hostname did not give exactly 'd1'"
 o=$(util/m d1 'echo out; echo err >&2' 2> "$CHECK_DIR/err"); echo "stdout '$o', stderr '$(tail -n 1 "$CHECK_DIR/err")'"

@@ -13,13 +13,13 @@ fi
 # no access (no docker group), or another engine, such as rootless Podman.
 # DOCKER_HOST and a docker context of the user count, sudo drops them.
 docker=docker
-docker ps --format '{{.Names}}' 2> /dev/null | grep -qx "mn.$host" || docker="sudo docker"
-container=`$docker ps --format '{{.Names}}' | grep -x "mn.$host"`
-pid=`ps ax | grep "mininet:$host$" | grep bash | grep -v mnexec | awk '{print $1};'`
+docker ps --format '{{.Names}}' 2> /dev/null | grep -Fqx "mn.$host" || docker="sudo docker"
+container=`$docker ps --format '{{.Names}}' | grep -Fx "mn.$host"`
+pid=$(ps -eo pid=,args= | awk -v tag="mininet:$host" '$2 == "bash" && $(NF-1) == "-is" && $NF == tag {print $1}')
 # The shell of a Docker host: the program of its node shell, else bash
 shell=bash
 if [ "$container" != "" ]; then
-  shell=`ps -eo args= | grep -- "-is mininet:$host$" | awk '{print $1; exit}'`
+  shell=$(ps -eo args= | awk -v tag="mininet:$host" '$1 != "mnexec" && $(NF-1) == "-is" && $NF == tag {print $1; exit}')
   shell=${shell:-bash}
 fi
 
