@@ -1,5 +1,8 @@
 """Cloud Hypervisor guests and NoCloud disks for Containernet."""
 
+import base64
+from concurrent.futures import Future
+from contextlib import contextmanager
 import fcntl
 import http.client
 import ipaddress
@@ -7,12 +10,15 @@ import json
 import math
 import os
 from pathlib import Path
+import select
+import shlex
 import shutil
 import socket
 import stat
 import struct
 import subprocess
 import tempfile
+import threading
 from time import monotonic, sleep
 import uuid
 
@@ -117,10 +123,65 @@ def _fat( path, files ):
     path.write_bytes( image )
 
 
-def seedFiles( hostname, interfaces, username=None, sshKeys=() ):
+_AGENT = """[Unit]
+Description=Containernet guest command service
+ConditionPathIsExecutable=/usr/sbin/qemu-ga
+
+[Service]
+ExecStart=/usr/sbin/qemu-ga -m vsock-listen -p 3:9000
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def _shell( args ):
+    if len( args ) == 1 and isinstance( args[ 0 ], ( list, tuple ) ):
+        return shlex.join( [ str( arg ) for arg in args[ 0 ] ] )
+    return ' '.join( str( arg ) for arg in args )
+
+
+def _exchange( sock, deadline, request ):
+    sock.settimeout( _remaining( deadline ) )
+    sock.sendall( request + b'\n' )
+    data = bytearray()
+    while not data.endswith( b'\n' ):
+        sock.settimeout( _remaining( deadline ) )
+        chunk = sock.recv( 65536 )
+        if not chunk:
+            raise ConnectionError( 'Guest agent disconnected' )
+        data.extend( chunk )
+        if len( data ) > 64 * 1024 * 1024:
+            raise ValueError( 'Oversized guest agent reply' )
+    return data
+
+
+@contextmanager
+def _agent( path, deadline ):
+    with _connect( path, _remaining( deadline ) ) as sock:
+        if not _exchange( sock, deadline, b'CONNECT 9000' ).startswith( b'OK ' ):
+            raise ConnectionError( 'No qemu-ga listener on vsock port 9000' )
+        yield sock
+
+
+def _rpc( sock, deadline, operation, arguments=None ):
+    request = json.dumps( dict( execute=operation, arguments=arguments or {} ) )
+    reply = json.loads( _exchange( sock, deadline, request.encode() ) )
+    if 'error' in reply:
+        raise RuntimeError( '%s: %s' % ( operation, reply[ 'error' ] ) )
+    return reply[ 'return' ]
+
+
+def seedFiles( hostname, interfaces, username=None, sshKeys=(), agent=True ):
     "Build JSON (a YAML subset) for NoCloud, with addresses matched by MAC."
     meta = { 'instance-id': str( uuid.uuid4() ), 'local-hostname': hostname }
     user = { 'hostname': hostname }
+    if agent:
+        user[ 'write_files' ] = [ dict( path='/etc/systemd/system/containernet-agent.service',
+                                       content=_AGENT ) ]
+        user[ 'runcmd' ] = [ [ 'systemctl', 'daemon-reload' ],
+                             [ 'systemctl', 'enable', '--now', 'containernet-agent.service' ] ]
     if username:
         user[ 'user' ] = { 'name': username }
     if sshKeys:
@@ -188,7 +249,7 @@ class CloudHypervisor( Node ):
                   firmware='/usr/local/share/cloud-hypervisor/CLOUDHV.fd',
                   executable='/usr/local/bin/cloud-hypervisor', seed=True,
                   username=None, sshKeys=(), bootTimeout=120, windows=False,
-                  inNamespace=True, privatePids=True, **params ):
+                  agent=None, commandTimeout=30, inNamespace=True, privatePids=True, **params ):
         if not inNamespace or not privatePids or params.get( 'privateDirs' ):
             raise ValueError( 'VMs need isolated namespaces and no privateDirs' )
         if type( cpus ) is not int or not 1 <= cpus <= 255:
@@ -203,6 +264,9 @@ class CloudHypervisor( Node ):
         self.username, self.sshKeys, self.windows = username, sshKeys, windows
         self.directory = self.process = self.disk = None
         self.apiSocket = self.serialSocket = self.vsockSocket = None
+        self.agent = seed is True and not windows if agent is None else agent
+        self.commandTimeout = _timeout( commandTimeout )
+        self.lastExitCode = None
         self.taps = {}
         self.state = 'created'
         super().__init__( name, inNamespace=True, privatePids=True, **params )
@@ -228,11 +292,6 @@ class CloudHypervisor( Node ):
 
     def popen( self, *args, **kwargs ):
         raise NotImplementedError( 'Guest popen is unavailable' )
-
-    def cmd( self, *args, **kwargs ):
-        raise RuntimeError( 'Guest commands unavailable' )
-
-    sendCmd = pexec = cmd
 
     def _api( self, operation, body=None, timeout=3 ):
         client = http.client.HTTPConnection( 'localhost' )
@@ -324,7 +383,7 @@ class CloudHypervisor( Node ):
         seed = self.seed
         if seed is True:
             seed = directory / 'seed.img'
-            _fat( seed, seedFiles( self.name, nics, self.username, self.sshKeys ) )
+            _fat( seed, seedFiles( self.name, nics, self.username, self.sshKeys, self.agent ) )
         if seed:
             cmd.append( 'path=%s,image_type=raw,readonly=on' % seed )
         if nics:
@@ -357,8 +416,96 @@ class CloudHypervisor( Node ):
             self.shutdown( graceful=False )
             raise
 
+    def serial( self, timeout=None ):
+        "Connect to the serial port even when no guest agent is available."
+        self._checkProcess()
+        return _connect( self.serialSocket, timeout )
+
     def _ready( self, deadline ):
-        "Optional guest readiness probe."
+        if self.agent:
+            def ping( timeout ):
+                end = monotonic() + timeout
+                with _agent( self.vsockSocket, end ) as sock:
+                    _rpc( sock, end, 'guest-ping' )
+                return True
+            self._wait( ping, deadline, 'qemu-ga on vsock 3:9000' )
+            self.state = 'ready'
+
+    def _requireAgent( self ):
+        self._checkProcess()
+        if self.state != 'ready':
+            raise RuntimeError( 'Guest commands require qemu-ga. Use serial() for this guest.' )
+
+    def pexec( self, *args, timeout=None, **_kwargs ):
+        "Run a bounded guest command and return stdout, stderr and status."
+        self._requireAgent()
+        seconds = self.commandTimeout if timeout is None else _timeout( timeout )
+        deadline = monotonic() + seconds
+        cmd = _shell( args )
+        with _agent( self.vsockSocket, deadline ) as sock:
+            result = _rpc( sock, deadline, 'guest-exec', {
+                'path': '/usr/bin/timeout', 'arg': [ '-k', '1', str( seconds ), '/bin/sh', '-c', cmd ],
+                'capture-output': True } )
+            while True:
+                status = _rpc( sock, deadline, 'guest-exec-status', { 'pid': result[ 'pid' ] } )
+                if status[ 'exited' ]:
+                    break
+                sleep( min( .05, _remaining( deadline ) ) )
+        if status.get( 'out-truncated' ) or status.get( 'err-truncated' ):
+            raise RuntimeError( 'Guest agent truncated command output' )
+
+        def output( key ):
+            return base64.b64decode( status.get( key, '' ) ).decode( errors='replace' )
+
+        code = status.get( 'exitcode', 128 + status.get( 'signal', 0 ) )
+        self.lastExitCode = code
+        return output( 'out-data' ), output( 'err-data' ), code
+
+    def cmd( self, *args, **kwargs ):
+        out, err, _ = self.pexec( *args, **kwargs )
+        return out + err
+
+    def sendCmd( self, *args, **kwargs ):
+        "Wake the CLI poller when guest-exec-status has the entire output."
+        self._requireAgent()
+        if self.waiting:
+            raise RuntimeError( 'A guest command is already pending' )
+        self.lastCmd = _shell( args )
+        self.waiting = True
+        self.stdout, wake = socket.socketpair()
+        self.outToNode[ self.stdout.fileno() ] = self
+        result = self._result = Future()
+
+        def execute():
+            with wake:
+                try:
+                    result.set_result( self.cmd( *args, **kwargs ) )
+                except BaseException as exc:
+                    result.set_exception( exc )
+                # Closing the socket wakes poll() even for empty output.
+
+        threading.Thread( target=execute, daemon=True ).start()
+
+    def _finishCommand( self ):
+        if self.waiting:
+            self.waiting = False
+            self.outToNode.pop( self.stdout.fileno(), None )
+            self.stdout.close()
+            self.stdout = self.stdin
+
+    def monitor( self, timeoutms=None, findPid=True ):
+        if not self.waiting:
+            return ''
+        timeout = None if timeoutms is None or timeoutms < 0 else timeoutms / 1000
+        if not select.select( [ self.stdout ], [], [], timeout )[ 0 ]:
+            return ''
+        self._finishCommand()
+        return self._result.result()
+
+    def write( self, data ):
+        "Never send CLI input to the namespace holder."
+        if data == chr( 3 ):
+            self._finishCommand()
 
     def shutdown( self, graceful=True ):
         "Release disks only after the namespace-aware launcher exits."
@@ -387,5 +534,6 @@ class CloudHypervisor( Node ):
         self.state = 'stopped'
 
     def terminate( self ):
+        self._finishCommand()
         self.shutdown()
         super().terminate()

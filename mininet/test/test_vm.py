@@ -155,3 +155,33 @@ def testForwarding( tmp_path ):
                 assert 'mirred' in vm.netCmd( 'tc filter show dev', dev, 'ingress' )
     finally:
         net.stop()
+
+
+def testAgentCommand( monkeypatch ):
+    from unittest.mock import Mock
+    from mininet.vm import CloudHypervisor
+    vm = object.__new__( CloudHypervisor )
+    vm.process, vm.state, vm.commandTimeout = Mock(), 'ready', 3
+    vm.process.poll.return_value = None
+    vm.stdin = vm.stdout = vm.vsockSocket = None
+    vm.waiting = False
+    sock = Mock()
+    sock.recv.side_effect = [ b'OK 1\n', b'{"return":{"pid":7}}\n',
+                              b'{"return":{"exited":true,"exitcode":23,',
+                              b'"out-data":"YQpiCg==","err-data":"Yw=="}}\n' ]
+    monkeypatch.setattr( 'mininet.vm._connect', lambda *_: __import__( 'contextlib' ).nullcontext( sock ) )
+    vm.sendCmd( 'example' )
+    assert vm.waitOutput() == 'a\nb\nc' and vm.lastExitCode == 23
+    assert not vm.waiting
+    vm.state = 'booted'
+    with pytest.raises( RuntimeError, match='qemu-ga' ):
+        vm.cmd( 'hostname' )
+
+
+def testAgentDeadline():
+    import socket
+    from time import monotonic
+    from mininet.vm import _exchange
+    first, second = socket.socketpair()
+    with first, second, pytest.raises( TimeoutError ):
+        _exchange( first, monotonic() + .05, b'probe' )
