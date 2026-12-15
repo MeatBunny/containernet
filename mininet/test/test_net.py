@@ -58,6 +58,19 @@ class testNet( unittest.TestCase ):
         net.start()
         return net
 
+    def testRemoveLinkedHost( self ):
+        "Both removal methods forget the links and peer ports"
+        net = self.lab()
+        try:
+            self.assertTrue( net.removeHost( 'h1' ) )
+            self.assertEqual( len( net.state()[ 'links' ] ), 1 )
+            net.delHost( net[ 'h2' ] )
+            self.assertEqual( net.links, [] )
+            self.assertEqual( net[ 's1' ].intfNames(), [ 'lo' ] )
+            net.addLink( net.addHost( 'h1' ), net[ 's1' ] )
+        finally:
+            net.stop()
+
     def testStopTwice( self ):
         "A second stop() does nothing"
         net = self.lab()

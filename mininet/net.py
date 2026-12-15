@@ -258,18 +258,10 @@ class Mininet:
         except Exception:
             error("Host: %s not found. Cannot remove it.\n" % name)
             return False
-        if h is not None:
-            h.stop( deleteIntfs=True )
-            if h.shell:
-                # The host did not stop. It stays, so stop() tries again.
-                return False
-            if h in self.hosts:
-                self.hosts.remove(h)
-            if name in self.nameToNode:
-                del self.nameToNode[name]
-            debug("Removed: %s\n" % name)
-            return True
-        return False
+        if h not in self.hosts:
+            return False
+        self.delHost( h )
+        return h not in self.hosts
 
     def delNode( self, node, nodes=None):
         """Delete node
@@ -280,8 +272,15 @@ class Mininet:
                       ( self.switches if node in self.switches else
                         ( self.controllers if node in self.controllers else
                           [] ) ) )
+        for link in list( self.links ):
+            if node in ( link.intf1.node, link.intf2.node ):
+                self.delLink( link )
         node.stop( deleteIntfs=True )
-        node.terminate()
+        if node in self.switches:
+            node.terminate()
+        if node.shell:
+            # A failed container removal stays registered for a retry.
+            return
         nodes.remove( node )
         del self.nameToNode[ node.name ]
 
@@ -503,9 +502,7 @@ class Mininet:
         if link is None:
             error("Couldn't find link to be removed.\n")
             return
-        # tear down the link
-        link.delete()
-        self.links.remove(link)
+        self.delLink( link )
 
     def delLink( self, link ):
         "Remove a link from this network"
