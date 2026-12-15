@@ -12,7 +12,7 @@ import unittest
 
 from mininet.clean import cleanup
 from mininet.net import Containernet
-from mininet.node import OVSBridge, OVSSwitch, CPULimitedHost, Controller
+from mininet.node import Docker, OVSBridge, OVSSwitch, CPULimitedHost, Controller
 from mininet.nodelib import LinuxBridge
 from mininet.topo import Topo
 from mininet.util import LabInUse, labGroup, quietRun
@@ -150,6 +150,7 @@ class testLabs( unittest.TestCase ):
             "A switch class that fails"
             raise Exception( 'broken switch' )
         topo = Topo()
+        topo.addHost( 'd1', cls=Docker, dimage=IMAGE )
         topo.addSwitch( 's1' )
         failed = None
         try:
@@ -159,6 +160,7 @@ class testLabs( unittest.TestCase ):
             # The traceback keeps the object, as in a caller that logs it
             failed = e
         self.assertIn( 'broken switch', str( failed ) )
+        self.assertNotIn( 'mn.ab.d1', containers() )
         Containernet( controller=None, lab='ab' ).stop()
 
     def testIds( self ):

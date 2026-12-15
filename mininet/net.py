@@ -177,9 +177,14 @@ class Mininet:
             try:
                 self.build()
             except BaseException:
-                # The caller gets no object to stop: free the id
-                if self.labLock:
-                    self.labLock.close()
+                # The caller gets no object to stop.
+                try:
+                    self.stop()
+                except Exception as exc:
+                    error( 'Cleanup after failed build: %s\n' % exc )
+                finally:
+                    if self.labLock:
+                        self.labLock.close()
                 raise
 
     def waitConnected( self, timeout=None, delay=.1 ):
@@ -1191,13 +1196,11 @@ class Containernet( Mininet ):
         """dockerNetMode: network_mode of each addDocker() that gives
            none, for example 'none' (None: the default of the engine)"""
         self.dockerNetMode = dockerNetMode
-        # call original Mininet.__init__ with build=False
-        # still provide any topo objects and init node lists
-        Mininet.__init__(self, *args, **params)
         # addExternal(): attached device -> ( its ifindex, switch port )
         self.externals = {}
         # addExternal(): caller name (e.g. Docker network) -> key in externals
         self._externalNames = {}
+        Mininet.__init__(self, *args, **params)
 
     def addDocker( self, name, cls=Docker, **params ):
         """
