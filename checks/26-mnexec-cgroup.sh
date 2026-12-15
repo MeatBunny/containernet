@@ -15,4 +15,6 @@ echo "mnexec -g nogroup$$ true: exit code $rc, '$o'"
 o=$(root mnexec -r 1 true 2>&1); rc=$?
 echo "mnexec -r 1 true: exit code $rc, $(head -n 1 <<< "$o")"
 [ "$rc" != 0 ] || fail "mnexec still accepts -r"
+# Even a descriptor above a subsequently lowered soft limit must close.
+root bash -c 'exec 200</dev/null; ulimit -Sn 100; exec mnexec -c test ! -e /proc/self/fd/200' || fail "mnexec -c leaked descriptor 200"
 pass "mnexec -g puts the command into the cgroup v2 group, an unknown group fails, -r is gone"

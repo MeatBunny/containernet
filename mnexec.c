@@ -189,8 +189,9 @@ int main(int argc, char *argv[])
         switch(c) {
         case 'c':
             /* close file descriptors except stdin/out/error */
-            for (fd = getdtablesize(); fd > 2; fd--)
-                close(fd);
+            if (close_range(3, UINT_MAX, 0) == -1)
+                for (fd = getdtablesize(); fd > 2; fd--)
+                    close(fd);
             break;
         case 'd':
             /* detach from tty */
