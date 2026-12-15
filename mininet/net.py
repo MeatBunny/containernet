@@ -576,12 +576,7 @@ class Mininet:
 
         info( '\n*** Adding switches:\n' )
         for switchName in topo.switches():
-            # A bit ugly: add batch parameter if appropriate
-            params = topo.nodeInfo( switchName)
-            cls = params.get( 'cls', self.switch )
-            # if hasattr( cls, 'batchStartup' ):
-            #    params.setdefault( 'batch', True )
-            self.addSwitch( switchName, **params )
+            self.addSwitch( switchName, **topo.nodeInfo( switchName ) )
             info( switchName + ' ' )
 
         info( '\n*** Adding links:\n' )
@@ -640,14 +635,12 @@ class Mininet:
         for switch in self.switches:
             info( switch.name + ' ')
             switch.start( self.controllers )
-        started = {}
         for swclass, switches in groupby(
                 sorted( self.switches,
                         key=lambda s: str( type( s ) ) ), type ):
             switches = tuple( switches )
             if hasattr( swclass, 'batchStartup' ):
-                success = swclass.batchStartup( switches )
-                started.update( { s: s for s in success } )
+                swclass.batchStartup( switches )
         info( '\n' )
         if self.waitConn:
             self.waitConnected( self.waitConn )

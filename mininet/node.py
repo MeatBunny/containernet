@@ -2053,7 +2053,8 @@ class OVSSwitch( Switch ):
            run: function to run commands (errRun)"""
         info( '...' )
         cmds = 'ovs-vsctl'
-        for switch in switches:
+        queued = [ switch for switch in switches if switch.commands ]
+        for switch in queued:
             for cmd in switch.commands:
                 cmd = cmd.strip()
                 # Don't exceed ARG_MAX
@@ -2065,11 +2066,9 @@ class OVSSwitch( Switch ):
             switch.batch = False
         if cmds != 'ovs-vsctl':
             run( cmds, shell=True )
-        # Reapply link config if necessary...
-        for switch in switches:
+        for switch in queued:
             for intf in switch.intfs.values():
-                if isinstance( intf, TCIntf ):
-                    intf.config( **intf.params )
+                switch.TCReapply( intf )
         return switches
 
     def stop( self, deleteIntfs=True ):
