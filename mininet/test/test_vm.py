@@ -204,3 +204,20 @@ def testRemovalRetry():
     vm.detachNIC( 'a' )
     vm._api.assert_called_once_with( 'remove-device', { 'id': 'nic1' } )
     assert not vm.taps and not vm.removing
+
+
+def testCleanupOwnership( tmp_path, monkeypatch ):
+    from mininet import vm
+    monkeypatch.setattr( vm, '_VM_ROOT', tmp_path )
+    tmp_path.chmod( 0o700 )
+    own, foreign, other, link = [ tmp_path / ( 'vm-' + c * 32 ) for c in 'abcd' ]
+    for path in ( own, foreign, other ):
+        path.mkdir( mode=0o700 )
+    link.symlink_to( foreign )
+    ( foreign / 'owner' ).write_text( 'unrelated' )
+    for path, lab in ( ( own, '' ), ( other, 'aa' ) ):
+        ( path / 'owner' ).write_text( 'containernet-vm %s %s' % ( path.name, lab ) )
+    assert vm.vmLabs() == { '', 'aa' }
+    vm.cleanVMs( '' )
+    assert not own.exists() and foreign.exists() and link.is_symlink()
+    assert vm.vmLabs() == { 'aa' }

@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import select
 import shlex
 import shutil
@@ -17,13 +18,65 @@ import socket
 import stat
 import struct
 import subprocess
-import tempfile
 import threading
 from time import monotonic, sleep
 import uuid
 
 from mininet.node import Node
 from mininet.link import TCIntf
+
+
+_VM_ROOT = Path( '/var/tmp/containernet-vms' )
+
+
+def _private( path ):
+    attrs = path.lstat()
+    return attrs.st_uid == 0 and attrs.st_mode == stat.S_IFDIR | 0o700
+
+
+def _ownedVMs():
+    "Only accept our exact marker in a root-only directory with no symlinks."
+    if not _VM_ROOT.exists() or not _private( _VM_ROOT ):
+        return
+    for path in _VM_ROOT.iterdir():
+        if not re.fullmatch( r'vm-[0-9a-f]{32}', path.name ):
+            continue
+        try:
+            marker = path / 'owner'
+            if not _private( path ) or not stat.S_ISREG( marker.lstat().st_mode ):
+                continue
+            match = re.fullmatch( 'containernet-vm ' + path.name + ' ([a-z0-9]{2}|)',
+                                  marker.read_text( errors='replace' ) )
+            if match:
+                yield path, match.group( 1 )
+        except FileNotFoundError:
+            continue
+
+
+def vmLabs():
+    return { lab for _, lab in _ownedVMs() }
+
+
+def cleanVMs( lab ):
+    """Killing the node's PID 1 ends the guest. The launcher holds the
+       marker locked until exit. Never look for processes by binary name."""
+    for path, owner in _ownedVMs():
+        if owner != lab:
+            continue
+        try:
+            with ( path / 'owner' ).open() as lock:
+                deadline = monotonic() + 3
+                while True:
+                    try:
+                        fcntl.flock( lock, fcntl.LOCK_EX | fcntl.LOCK_NB )
+                        shutil.rmtree( path )
+                        break
+                    except BlockingIOError:
+                        if monotonic() >= deadline:
+                            break
+                        sleep( .05 )
+        except FileNotFoundError:
+            continue
 
 
 def _diskType( path ):
@@ -429,13 +482,21 @@ class CloudHypervisor( Node ):
             raise PermissionError( 'Check Cloud Hypervisor and firmware permissions' )
         if not os.access( '/dev/kvm', os.R_OK | os.W_OK ) or not Path( '/dev/kvm' ).is_char_device():
             raise RuntimeError( 'VM nodes need /dev/kvm and nested KVM in a VM' )
-        self.directory = Path( tempfile.mkdtemp( prefix='cn-vm-', dir='/var/tmp' ) )
+        _VM_ROOT.mkdir( mode=0o700, exist_ok=True )
+        if not _private( _VM_ROOT ):
+            raise PermissionError( 'Unsafe Containernet VM directory' )
+        directory = _VM_ROOT / ( 'vm-' + uuid.uuid4().hex )
+        directory.mkdir( mode=0o700 )
+        self.directory = directory
         try:
             self.state = 'starting'
-            cmd = self._command( deadline )
-            with ( self.directory / 'log' ).open( 'wb' ) as log:
+            with ( directory / 'owner' ).open( 'x' ) as marker, ( directory / 'log' ).open( 'wb' ) as log:
+                fcntl.flock( marker, fcntl.LOCK_EX )
+                marker.write( 'containernet-vm %s %s' % ( directory.name, self.lab ) )
+                marker.flush()
+                cmd = self._command( deadline )
                 self.process = Node.popen( self, cmd, stdin=subprocess.DEVNULL,
-                                           stdout=log, stderr=log )
+                                           pass_fds=( marker.fileno(), ), stdout=log, stderr=log )
             self._wait( lambda t: self._api( 'info', timeout=t )[ 'state' ] == 'Running',
                         deadline, 'guest boot' )
             self.state = 'booted'
