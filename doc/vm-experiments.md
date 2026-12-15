@@ -1,0 +1,49 @@
+# Native VM design experiments
+
+The experiments used fresh x86-64 VMs with CPU passthrough and nested
+KVM. Each ran Cloud Hypervisor v55.0 with CLOUDHV.fd ch-1e1b96f126,
+two vCPUs and 1024 MiB per guest. The guest disk was an independent
+copy of the Debian 13 generic amd64 cloud image (20261209-2687).
+The separate serial check used the Ubuntu 24.04 server cloud image.
+
+| Outer system | Kernel | Guest boot | Forwarding | Guest agent | NIC removal |
+| --- | --- | --- | --- | --- | --- |
+| Ubuntu 24.04 | 6.8 | pass | pass | pass | pass |
+| Ubuntu 26.04 | 7.0 | pass | pass | pass | pass |
+| Debian 13 | 6.12 | pass | pass | pass | pass |
+| Kali Linux | 7.2 | pass | pass | pass | pass |
+
+## Procedure and observations
+
+1. Check access to KVM in each outer VM. Boot two copies concurrently
+   in separate network namespaces. Verify the process with
+   `ip netns identify` and inspect both tap devices with `ip link`.
+   A multiqueue tap failed with the default virtio queue count.
+   Use a single queue pair and a regular tap.
+2. Put the veth peer in a Docker network namespace. On the VM end and
+   its tap set MTU 1400, add clsact and redirect all ingress frames
+   with matchall and mirred to the other device's egress. Ping worked
+   both ways. A guest client sent a payload to a container echo server
+   and received the same bytes over both TCP and UDP.
+3. Apply netem on the VM veth root with 100 ms delay and 1 Mbit/s
+   rate. The mean round trip for a 1300-byte ping rose from under
+   1 ms to 111–112 ms. A burst of 40 replies took about 0.41 s.
+   Replacing the root with 100% loss stopped replies. After deleting
+   the root, taking the veth down and up stopped and restored replies
+   with the same filters.
+4. Connect to the serial socket and send a carriage return. Debian
+   presented a login prompt. Ubuntu with a configured NIC accepted a
+   login name and prompted for a password. The Ubuntu run without
+   a NIC timed out after 100 seconds. On Debian, use cloud-init to start
+   qemu-ga 10.0.13 with vsock-listen on 3:9000. Send CONNECT 9000
+   on the host socket, then guest-ping, guest-exec and guest-exec-status.
+   Both guests returned kernel and address output and exit code 23.
+   The agent can answer before the login prompt appears.
+5. Write a marker to the first disk. The second guest could not see
+   it. Use vm.add-net with a second tap and a known MAC, then
+   vm.remove-device with its id. The address appeared and disappeared
+   in the guest's link list. The device also left the API device tree.
+6. Write and read a nonvolatile UEFI test variable. Send the ACPI power
+   button request and start a fresh hypervisor with the same writable
+   disk and a new NoCloud instance id. The disk marker survived and the
+   variable disappeared. The original image retained its SHA-512.
