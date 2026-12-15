@@ -124,7 +124,7 @@ def testVMRegistration( tmp_path, monkeypatch ):
         net.stop()
 
 
-def testShutdownRetry( tmp_path, monkeypatch ):
+def testShutdownRetry( tmp_path ):
     from unittest.mock import Mock
     import subprocess
     from mininet.vm import CloudHypervisor
@@ -228,3 +228,35 @@ def testCleanupOwnership( tmp_path, monkeypatch ):
     vm.cleanVMs( '' )
     assert not own.exists() and foreign.exists() and link.is_symlink()
     assert vm.vmLabs() == { 'aa' }
+
+
+def testPartialBoot( tmp_path, monkeypatch ):
+    "The second guest misses the deadline. Both launches must unwind."
+    from mininet.net import Containernet
+    from mininet import vm
+    image = tmp_path / 'base'
+    image.write_bytes( bytes( 512 ) )
+    net = Containernet( controller=None )
+    guests = []
+    monkeypatch.setattr( vm, '_VM_ROOT', tmp_path / 'vms' )
+    monkeypatch.setattr( vm.Path, 'is_char_device', lambda path: True )
+    monkeypatch.setattr( vm.os, 'access', lambda path, mode: True )
+    try:
+        for name in ( 'vm1', 'vm2' ):
+            guest = net.addVM( name, image, seed=False, executable='/bin/sleep',
+                               firmware=image, bootTimeout=1 )
+            guests.append( guest )
+            monkeypatch.setattr( guest, '_command', lambda deadline: [ '/bin/sleep', '20' ] )
+
+        def running( operation, **kwargs ):
+            if operation == 'power-button':
+                guests[ 0 ].process.terminate()
+            return { 'state': 'Running' }
+
+        monkeypatch.setattr( guests[ 0 ], '_api', running )
+        with pytest.raises( TimeoutError, match='vm2' ):
+            net.start()
+        assert not vm.vmLabs()
+        assert all( g.process is None and g.shell is None for g in guests )
+    finally:
+        net.stop()
