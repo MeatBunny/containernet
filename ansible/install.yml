@@ -571,21 +571,59 @@
             - /usr/local/bin
             - /usr/local/share/cloud-hypervisor
 
-        - name: Download the static Cloud Hypervisor binary
-          ansible.builtin.get_url:
-            url: "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/{{ cloud_hypervisor_version }}/cloud-hypervisor-static"
-            dest: /usr/local/bin/cloud-hypervisor
-            checksum: "sha256:{{ cloud_hypervisor_sha256 }}"
-            mode: "0755"
-            timeout: 60
+        - name: Check the installed VM assets
+          ansible.builtin.stat:
+            path: "{{ item }}"
+            checksum_algorithm: sha256
+          loop:
+            - /usr/local/bin/cloud-hypervisor
+            - /usr/local/share/cloud-hypervisor/CLOUDHV.fd
+          register: vm_assets
 
-        - name: Download the firmware tested by this release
-          ansible.builtin.get_url:
-            url: "https://github.com/cloud-hypervisor/edk2/releases/download/{{ cloudhv_version }}/CLOUDHV.fd"
-            dest: /usr/local/share/cloud-hypervisor/CLOUDHV.fd
-            checksum: "sha256:{{ cloudhv_sha256 }}"
-            mode: "0644"
-            timeout: 60
+        # Older get_url can delete its destination on a checksum mismatch.
+        - name: Verify both downloads before replacing either installed file
+          when: >-
+            vm_assets.results[0].stat.checksum | default('') != cloud_hypervisor_sha256 or
+            vm_assets.results[1].stat.checksum | default('') != cloudhv_sha256 or
+            vm_assets.results[0].stat.mode | default('') != '0755' or
+            vm_assets.results[1].stat.mode | default('') != '0644'
+          block:
+            - name: Make a private download directory
+              ansible.builtin.tempfile:
+                state: directory
+              register: vm_download
+
+            - name: Download the static Cloud Hypervisor binary
+              ansible.builtin.get_url:
+                url: "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/{{ cloud_hypervisor_version }}/cloud-hypervisor-static"
+                dest: "{{ vm_download.path }}/cloud-hypervisor"
+                checksum: "sha256:{{ cloud_hypervisor_sha256 }}"
+                mode: "0755"
+                timeout: 60
+
+            - name: Download the firmware tested by this release
+              ansible.builtin.get_url:
+                url: "https://github.com/cloud-hypervisor/edk2/releases/download/{{ cloudhv_version }}/CLOUDHV.fd"
+                dest: "{{ vm_download.path }}/CLOUDHV.fd"
+                checksum: "sha256:{{ cloudhv_sha256 }}"
+                mode: "0644"
+                timeout: 60
+
+            - name: Install the verified files
+              ansible.builtin.copy:
+                remote_src: true
+                src: "{{ vm_download.path }}/{{ item.item | basename }}"
+                dest: "{{ item.item }}"
+                mode: preserve
+              loop: "{{ vm_assets.results }}"
+              loop_control:
+                label: "{{ item.item }}"
+          always:
+            - name: Remove the VM download directory
+              ansible.builtin.file:
+                path: "{{ vm_download.path }}"
+                state: absent
+              when: vm_download.path is defined
 
         - name: Check for KVM
           ansible.builtin.stat:
