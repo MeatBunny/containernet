@@ -101,27 +101,7 @@ For running Mininet or Containernet distributed in a cluster, checkout [Maxinet]
 
 You can also find an alternative/teaching-focused approach for Container-based Network Emulation by TU Dresden in [their repository](https://git.comnets.net/public-repo/comnetsemu).
 
-## Contact
+## Support and contributions
 
-### Support
-
-If you have any questions, please use GitHub's [issue system](https://github.com/containernet/containernet/issues).
-
-### Contribute
-
-Your contributions are very welcome! Please fork the GitHub repository and create a pull request.
-
-Please make sure to test your code using
-
-```bash
-sudo env PATH=$PATH make test
-```
-
-### Lead developer
-
-Manuel Peuster
-
-- Mail: <manuel (at) peuster (dot) de>
-- Twitter: [@ManuelPeuster](https://twitter.com/ManuelPeuster)
-- GitHub: [@mpeuster](https://github.com/mpeuster)
-- Website: [https://peuster.de](https://peuster.de)
+Use [this fork’s issue tracker](https://github.com/MeatBunny/containernet/issues) for questions and bug reports.
+Before opening a pull request, follow the [testing instructions](README-beta.md#tests) in a disposable VM and read the [contribution guide](README-beta.md#contributing).
