@@ -33,6 +33,11 @@
     # match the signed tag v3.5.3. doc/podman.md says how to update both values.
     ovs_source_version: 3.5.3
     ovs_source_sha256: b57109dc3cdb41586371e20dfc610c49c26305c39e170e010a7ddf7e1b567ce8
+    # Update together with util/update-cloud-hypervisor-pins
+    cloud_hypervisor_version: v55.0
+    cloud_hypervisor_sha256: ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59
+    cloudhv_version: ch-1e1b96f126
+    cloudhv_sha256: 9fb511fc0dd423d90a79615a90a8ace9b9e078b4a115ea2c459e0ac2f4e60218
     # The release directory of Open vSwitch, or a mirror of it
     ovs_source_mirror: https://www.openvswitch.org/releases
     # The release of podman-compose from PyPI, the Compose of Podman, and
@@ -552,6 +557,45 @@
       changed_when: true
       tags:
         - notindocker
+
+    - name: Install Cloud Hypervisor and its UEFI firmware
+      when: ansible_facts['architecture'] == 'x86_64'
+      tags: [cloud-hypervisor]
+      block:
+        - name: Create the directories for Cloud Hypervisor
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: directory
+            mode: "0755"
+          loop:
+            - /usr/local/bin
+            - /usr/local/share/cloud-hypervisor
+
+        - name: Download the static Cloud Hypervisor binary
+          ansible.builtin.get_url:
+            url: "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/{{ cloud_hypervisor_version }}/cloud-hypervisor-static"
+            dest: /usr/local/bin/cloud-hypervisor
+            checksum: "sha256:{{ cloud_hypervisor_sha256 }}"
+            mode: "0755"
+            timeout: 60
+
+        - name: Download the firmware tested by this release
+          ansible.builtin.get_url:
+            url: "https://github.com/cloud-hypervisor/edk2/releases/download/{{ cloudhv_version }}/CLOUDHV.fd"
+            dest: /usr/local/share/cloud-hypervisor/CLOUDHV.fd
+            checksum: "sha256:{{ cloudhv_sha256 }}"
+            mode: "0644"
+            timeout: 60
+
+        - name: Check for KVM
+          ansible.builtin.stat:
+            path: /dev/kvm
+          register: kvm
+
+        - name: Warn when VM nodes are unavailable
+          ansible.builtin.debug:
+            msg: "WARNING: addVM needs access to /dev/kvm. Other nodes still work."
+          when: not (kvm.stat.ischr | default(false) and kvm.stat.readable and kvm.stat.writeable)
 
     # The man page of mn needs the venv, which the user creates later
     - name: Build and install mnexec and its man page
