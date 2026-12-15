@@ -684,21 +684,23 @@ class Mininet:
         info( '\n' )
         info( '*** Stopping %i switches\n' % len( self.switches ) )
         ready = [ s for s in self.switches
-                  if s not in finished and s not in pending ]
+                  if s.stop not in finished and s not in pending ]
         ready.sort( key=lambda s: str( type( s ) ) )
         for swclass, switches in groupby( ready, type ):
             switches = tuple( switches )
             if hasattr( swclass, 'batchShutdown' ):
                 try:
-                    finished.update( swclass.batchShutdown( switches ) )
+                    stopped = swclass.batchShutdown( switches )
+                    finished.update( s.stop for s in stopped )
                 except Exception as exc:
                     failures.append( exc )
                     continue
             for switch in switches:
-                if switch not in finished:
-                    finish( switch.stop, switch.stop )
-                    if switch.stop in finished:
-                        finish( switch, switch.terminate )
+                finish( switch.stop, switch.stop )
+        # A batch can stop the bridges without closing their local shells.
+        for switch in self.switches:
+            if switch.stop in finished and switch.shell is not None:
+                finish( switch, switch.terminate )
         info( '\n' )
         info( '*** Stopping %i hosts\n' % len( self.hosts ) )
         # A container that shares a namespace of another one comes later.
