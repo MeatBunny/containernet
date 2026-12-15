@@ -79,6 +79,22 @@ class testNodes( unittest.TestCase ):
         OVSSwitch.batchStartup( [ sw ], run=run )
         self.assertEqual( calls, [] )
 
+    def testBatchShutdownShell( self ):
+        "A batch that stops the switches can leave their shells to the network"
+        class BatchBridge( OVSBridge ):
+            @classmethod
+            def batchShutdown( cls, switches ):
+                for switch in switches:
+                    switch.stop()
+                return switches
+
+        net = Mininet( controller=None )
+        sw = net.addSwitch( 's1', cls=BatchBridge )
+        self.addCleanup( sw.terminate )
+        net.start()
+        net.stop()
+        self.assertIsNone( sw.shell )
+
     def testDebugLines( self ):
         "Each debug line of _popen ends with the process ID"
         out = subprocess.run( [ 'mn', '-v', 'debug', '--test', 'none' ],

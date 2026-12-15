@@ -35,7 +35,6 @@ RemoteController: a remote controller node, which may use any
     arbitrary OpenFlow-compatible controller, and which is not
     created or managed by Mininet.
 """
-import errno
 import hashlib
 import json
 import os
@@ -334,7 +333,7 @@ class Node:
            deleteIntfs: delete interfaces? (False)"""
         if deleteIntfs:
             self.deleteIntfs()
-        self.terminate()
+        return self.terminate()
 
     def waitReadable( self, timeoutms=None ):
         """Wait until node's output is readable.
@@ -1295,7 +1294,7 @@ class Docker ( Host ):
             # this one. Its shell can still run, so do not wait for it.
             error("%s: cannot remove the container %s.%s: %s\n"
                   % (self.name, self.dnameprefix, self.name, e.explanation or e))
-            return
+            return False
         self.cleanup()
 
     def sendCmd( self, *args, **kwargs ):
@@ -2085,7 +2084,7 @@ class OVSSwitch( Switch ):
         super( OVSSwitch, self ).stop( deleteIntfs )
 
     @classmethod
-    def batchShutdown( cls, switches, run=errRun ):
+    def batchShutdown( cls, switches, run=errFail ):
         "Shut down a list of OVS switches"
         delcmd = '--if-exists del-br %s'
         owners = cls.bridgeOwners()
@@ -2093,18 +2092,6 @@ class OVSSwitch( Switch ):
                      if owners.get( s.deployed_name ) == ( s.name, s.lab ) ]
         if commands:
             run( 'ovs-vsctl ' + ' -- '.join( commands ), shell=True )
-        # Next, shut down all of the processes
-        pids = ' '.join( str( switch.pid ) for switch in switches )
-
-        success = False
-        while not success:
-            try:
-                run( 'kill -HUP ' + pids )
-                success = True
-            except select.error as e:
-                # retry on interrupt
-                if e[0] != errno.EINTR:
-                    raise
         for switch in switches:
             switch.started = False
             switch.terminate()
