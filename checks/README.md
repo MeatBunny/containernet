@@ -76,3 +76,17 @@ A failed download is not a fault of the product. `download-errors.txt` holds the
 `download <log> <command...>` runs the command. If the command fails and its output has a download error, the function waits and tries again. It makes 3 tries in all. It prints one line for each try with the exit code and the error line. After 3 tries with a download error, the check ends with `INFRA: download failed after 3 tries: <line>` and exit code 75. Before each new try, the function checks the time limit of the check: if the wait and a try as long as the longest try so far do not fit in `CHECK_LIMIT`, the check ends with `INFRA` and exit code 75 after fewer tries, not with a time-out.
 
 A failure without a download error gets no second try. A host name that does not exist (NXDOMAIN) is a fault of the product. It also gets no second try.
+
+## Native VM checks
+
+On a fresh x86-64 test VM with nested KVM, run
+`make testall SUITE=checks PYTEST_ARGS='-k "67-cloud-hypervisor-install or 68-vm-node"'`
+as the normal user in the venv after the beta playbook install.
+Check 67 verifies the pinned assets, repeats the installation and
+rejects invalid checksums. Check 68 downloads a pinned Debian cloud
+image and guest-agent package, verifies their digests and prepares
+the guest offline. Allow several GiB of free disk and RAM for two
+1 GiB guests. It checks agent commands, disk isolation, network
+traffic, shaping, hotplug, shutdown and recovery. A skip for missing
+KVM provides no evidence of guest functionality. Enable nested KVM
+and repeat the check before accepting a release.

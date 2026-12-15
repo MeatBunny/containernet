@@ -4,7 +4,140 @@ This guide connects VMs to a Containernet lab.
 The method `net.addExternal( name, switch )` makes a device of the host a port of a lab switch.
 The example `examples/vmnet.py` uses it.
 
-This guide is a draft.
+## Native VM nodes
+
+Use `net.addVM()` when the lab should own the guest. Use
+[`net.addExternal()`](#the-method-addexternal) for a VM that libvirt,
+VMware or another system already manages. Both kinds can use the same
+lab switch.
+
+### Prepare a disk
+
+The [beta installation](../README-beta.md#option-1-direct-installation)
+installs Cloud Hypervisor and its matching UEFI firmware on x86-64.
+The machine running the lab needs Linux 6.8 or newer, read and write
+access to KVM, and the tun driver. Inside a VM, enable nested virtualization
+on the outer hypervisor and expose the CPU virtualization extensions.
+A missing KVM device leaves plain hosts, containers and external links usable.
+
+Choose a trusted 64-bit UEFI image with virtio block and network drivers.
+Use a standalone raw or qcow2 file. Flatten backing chains before use.
+For guest commands, prepare Ubuntu or Debian with cloud-init, systemd,
+the virtio-vsock driver, GNU timeout and the `qemu-guest-agent` package.
+Many stock images lack the package. Install it **inside the guest**
+while building the image, run `cloud-init clean --logs` there, then
+shut down and copy the disk. The lab itself needs no Internet route.
+Keep a bootloader on the default UEFI boot path. Firmware variables
+did not survive a fresh hypervisor process in the
+[design experiments](vm-experiments.md).
+
+From the repository root, with the venv active, run the example on
+a disposable lab machine with the prepared image.
+
+```bash
+sudo env PATH="$PATH" python3 examples/chvm.py /path/to/guest.qcow2
+```
+
+The example pings between a VM and the Docker image built by the
+playbook. At the CLI try `vm1 uname -a`, `vm1 ping -c2 d1`, then `exit`.
+
+### Own the guest from Python
+
+```python
+from mininet.net import Containernet
+from mininet.node import OVSBridge
+
+net = Containernet(controller=None, switch=OVSBridge, dockerNetMode='none')
+try:
+    vm = net.addVM('vm1', image='/path/to/guest.qcow2',
+                   cpus=2, memory=1024, ip='10.0.0.10/24')
+    peer = net.addDocker('d1', dimage='containernet_example:debian13',
+                         ip='10.0.0.20/24')
+    switch = net.addSwitch('s1')
+    net.addLink(vm, switch)
+    net.addLink(peer, switch)
+    net.start()
+    print(vm.cmd('uname -a'))
+    out, err, status = vm.pexec('ping -c2 10.0.0.20', timeout=10)
+    print(status, out, err)
+finally:
+    net.stop()
+```
+
+The node holds private network and PID namespaces. `net.start()` boots
+the VMs after the switch ports are ready. For a guest added while the
+lab is running, add its links and call `vm.start()`. Use
+`net.removeVM(vm)` to stop just that guest and remove its links.
+
+| Option | Behavior |
+| --- | --- |
+| `cpus=2`, `memory=1024` | vCPUs and RAM in MiB per guest. |
+| `persistent=False` | Make a private writable copy with a reflink or sparse copy. Allow space under `/var/tmp` for each copy and guest writes. With `True`, take an exclusive lock and write directly to the supplied image. Keep a backup. |
+| `seed=True` | Generate a NoCloud FAT disk labelled `cidata`. Pass a path for an existing raw seed disk, or `False` for none. |
+| `username`, `sshKeys` | Optional cloud-init user name and list of SSH public key strings. The node name becomes the guest hostname. |
+| `agent` | Defaults to enabled with a generated Linux seed. A supplied seed or prepared guest can opt in with `agent=True` if it starts qemu-ga itself. |
+| `bootTimeout=120` | Overall deadline in seconds per VM. The VMM must report Running. With the agent enabled the guest must also answer guest-ping. |
+| `commandTimeout=30` | Default command deadline in seconds. Override per call with `timeout=`. |
+| `windows=True` | Enable Hyper-V CPU features. Use `seed=False` with a compatible prepared UEFI guest with virtio drivers and a serial console. Installation and TPM management are outside this API. |
+
+### Networking and access
+
+The first NIC uses the host address from `addVM`. Choose `ip=None`
+for DHCP. Set more addresses with `params1={'ip': '10.1.0.2/24'}`
+on the VM side of `addLink(vm, switch, ...)`, or `params2` when the VM
+is second. Set `mtu` in the same dictionary before boot. Use `addr1`
+or `addr2` to specify a fixed MAC. Cloud-init matches NICs by MAC.
+Each veth redirects ingress to its tap and vice versa. The namespace
+veth never needs the guest IP. Root queue disciplines remain available
+for `TCLink`, including later changes. `configLinkStatus()` interrupts
+and restores traffic. The guest may still report carrier while down.
+
+Use `net.addLink()` and `net.removeLink(link)` at runtime with a guest
+that supports ACPI hotplug. Configure a new address inside the guest.
+The boot seed only covers links present at startup. If removal times
+out, let the guest release the device and retry the same call.
+
+`vm.cmd()` returns stdout followed by stderr. `vm.pexec()` returns
+the streams separately with the exit code. Commands run in a new guest
+shell each time. The CLI collects output on completion. Interactive
+terminal programs, shell state across calls and guest `popen()` are
+unsupported. Namespace administration uses `vm.netCmd()` and
+`vm.netPexec()` explicitly.
+
+For a serial-only guest, set `agent=False`. The state `booted` means
+that the hypervisor started the guest, which may still be booting.
+Connect with `with vm.serial(timeout=10) as port:` and use
+`port.sendall(b'\r')` and `port.recv(4096)`, or connect a Unix socket
+terminal to `vm.serialSocket`. This needs a guest console on ttyS0.
+Cloud images often lock password login. A managed guest reaches
+`ready` when its agent responds.
+
+### Troubleshooting and cleanup
+
+- For KVM errors check `/dev/kvm` on the lab machine. For a missing
+  binary or firmware, rerun the beta playbook.
+- If startup times out, retry with `agent=False` and inspect the
+  serial console. Check the NoCloud datasource, assigned MACs and
+  `systemctl status containernet-agent.service` inside the guest.
+  The service runs `qemu-ga -m vsock-listen -p 3:9000`. It requires
+  the package already in the image. A guest waiting for DHCP can
+  delay cloud-init.
+- Always call `net.stop()` in a finally block. It requests ACPI power
+  off, then terminates a guest that fails to exit. A forced stop may
+  require filesystem recovery on a persistent image. After interruption
+  run `sudo env PATH="$PATH" mn -c`, adding `--lab` and the id for a
+  named lab. Cleanup uses node namespaces and private ownership markers.
+  It leaves the supplied source and seed disks in place.
+
+Maintainers should review upstream security fixes, deprecations and
+removals before running `util/update-cloud-hypervisor-pins`. The updater
+selects the firmware from the tagged test manifest and checks both
+release digests before replacing the four pins. Review the diff and
+repeat the fresh installs and VM checks on every supported system.
+
+## Externally managed VMs
+
+The external attachment guide is a draft.
 Each command block has the mark "tested" or "not tested".
 A test ran each block with the mark "tested" in the same form, with other names and addresses.
 
