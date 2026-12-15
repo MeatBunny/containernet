@@ -1976,6 +1976,21 @@ class OVSSwitch( Switch ):
             opts += ' external-ids:containernet-lab=%s' % self.lab
         return opts
 
+    @staticmethod
+    def bridgeOwners( name=None ):
+        "Return bridge names and their Containernet marks from one OVS query"
+        cmd = [ 'ovs-vsctl', '--timeout=5', '--format=json',
+                '--columns=name,external_ids', 'find', 'Bridge' ]
+        if name:
+            cmd.append( 'name=' + name )
+        rows = json.loads( errFail( cmd )[ 0 ] )[ 'data' ]
+        owners = {}
+        for name, ( _kind, entries ) in rows:
+            ids = dict( entries )
+            owners[ name ] = ( ids.get( 'containernet' ),
+                               ids.get( 'containernet-lab', '' ) )
+        return owners
+
     def start( self, controllers ):
         "Start up a new OVS OpenFlow switch using ovs-vsctl"
         if self.inNamespace:
@@ -2003,8 +2018,12 @@ class OVSSwitch( Switch ):
         cids = ','.join( '@%s' % name for name, _target in clist )
         # The new controller records get new UUIDs
         self._uuids = []
-        # Try to delete any existing bridges with the same name
-        cargs += ' -- --if-exists del-br %s' % self.deployed_name
+        br = self.deployed_name
+        owners = self.bridgeOwners( br )
+        if br in owners or os.path.exists( '/sys/class/net/' + br ):
+            if owners.get( br ) != ( self.name, self.lab ):
+                raise Exception( 'Device %s belongs to another network' % br )
+            cargs += ' -- --if-exists del-br %s' % br
         # One ovs-vsctl command to rule them all!
         self.vsctl( cargs +
                     ' -- add-br %s' % self.deployed_name +
@@ -2051,18 +2070,22 @@ class OVSSwitch( Switch ):
         """Terminate OVS switch.
            deleteIntfs: delete interfaces? (True)"""
         self.started = False
-        self.cmd( 'ovs-vsctl del-br', self.deployed_name )
-        if self.datapath == 'user':
-            self.cmd( 'ip link del', self.deployed_name )
+        br = self.deployed_name
+        if self.bridgeOwners( br ).get( br ) == ( self.name, self.lab ):
+            self.cmd( 'ovs-vsctl del-br', br )
+            if self.datapath == 'user':
+                self.cmd( 'ip link del', br )
         super( OVSSwitch, self ).stop( deleteIntfs )
 
     @classmethod
     def batchShutdown( cls, switches, run=errRun ):
         "Shut down a list of OVS switches"
         delcmd = '--if-exists del-br %s'
-        # First, delete them all from ovsdb
-        run( 'ovs-vsctl ' +
-             ' -- '.join( delcmd % s.deployed_name for s in switches ), shell=True )
+        owners = cls.bridgeOwners()
+        commands = [ delcmd % s.deployed_name for s in switches
+                     if owners.get( s.deployed_name ) == ( s.name, s.lab ) ]
+        if commands:
+            run( 'ovs-vsctl ' + ' -- '.join( commands ), shell=True )
         # Next, shut down all of the processes
         pids = ' '.join( str( switch.pid ) for switch in switches )
 

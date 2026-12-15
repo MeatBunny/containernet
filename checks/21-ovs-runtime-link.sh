@@ -27,7 +27,7 @@ class OwnStartSwitch( OVSSwitch ):
     "An OVS switch with its own start(), as code outside the tree may have"
     def start( self, controllers ):
         self.cmd( 'ovs-vsctl --if-exists del-br', self, '-- add-br', self,
-                  '-- set bridge', self, 'fail_mode=standalone' )
+                  '-- set bridge', self, 'fail_mode=standalone', 'external-ids:containernet=' + self.name )
         for intf in self.intfList():
             if self.ports[ intf ] and not intf.IP():
                 self.cmd( 'ovs-vsctl add-port', self, intf )

@@ -45,6 +45,28 @@ class testNodes( unittest.TestCase ):
     def tearDown():
         cleanup()
 
+    def testForeignBridge( self ):
+        "Neither start nor stop replaces a foreign bridge"
+        for cls, create, delete in (
+                ( LinuxBridge, 'ip link add cnbr1 type bridge',
+                  'ip link del cnbr1' ),
+                ( OVSBridge, 'ovs-vsctl add-br cnbr1',
+                  'ovs-vsctl del-br cnbr1' ) ):
+            with self.subTest( cls=cls ):
+                subprocess.check_call( create.split() )
+                try:
+                    index = socket.if_nametoindex( 'cnbr1' )
+                    net = Mininet( controller=None )
+                    net.addSwitch( 'cnbr1', cls=cls )
+                    try:
+                        with self.assertRaisesRegex( Exception, 'cnbr1' ):
+                            net.start()
+                    finally:
+                        net.stop()
+                    self.assertEqual( socket.if_nametoindex( 'cnbr1' ), index )
+                finally:
+                    subprocess.call( delete.split() )
+
     def testBatchStartup( self ):
         "batchStartup() runs each queued command once and nothing else"
         sw = SimpleNamespace( commands=[ 'add-br x' ], batch=True, intfs={} )
@@ -181,8 +203,11 @@ class testNodes( unittest.TestCase ):
         try:
             with open( '/sys/class/net/s1/bridge/priority' ) as f:
                 prio = f.read().strip()
+            with open( '/sys/class/net/s1/ifalias' ) as f:
+                self.assertEqual( f.read().strip(), 'containernet' )
         finally:
             net.stop()
+        self.assertFalse( os.path.exists( '/sys/class/net/s1' ) )
         self.assertEqual( prio, '0' )
 
     def testLinuxRouter( self ):
