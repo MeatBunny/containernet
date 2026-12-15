@@ -174,6 +174,7 @@ def testAgentCommand( monkeypatch ):
     vm = object.__new__( CloudHypervisor )
     vm.process, vm.state, vm.commandTimeout = Mock(), 'ready', 3
     vm.process.poll.return_value = None
+    vm.windows = False
     vm.stdin = vm.stdout = vm.vsockSocket = None
     vm.waiting = False
     sock = Mock()
@@ -187,6 +188,45 @@ def testAgentCommand( monkeypatch ):
     vm.state = 'booted'
     with pytest.raises( RuntimeError, match='qemu-ga' ):
         vm.cmd( 'hostname' )
+
+
+def testWindowsAgent( monkeypatch ):
+    import base64
+    from contextlib import nullcontext
+    from threading import Lock
+    from time import monotonic
+    from unittest.mock import Mock
+    from mininet.vm import CloudHypervisor
+    vm = object.__new__( CloudHypervisor )
+    vm.windows = vm.agent = True
+    vm._serialLock = Lock()
+    vm.process, vm.state, vm.commandTimeout = Mock(), 'booted', 3
+    vm.process.poll.return_value = None
+    vm.serialSocket, vm.vsockSocket = 'serial', 'vsock'
+    sock = Mock()
+
+    connect = Mock( return_value=nullcontext( sock ) )
+    monkeypatch.setattr( 'mininet.vm._connect', connect )
+    monkeypatch.setattr( 'mininet.vm.monotonic_ns', Mock( side_effect=[ 11, 12, 13 ] ) )
+    sock.recv.side_effect = [ b'boot\n\xff{"return":-1}\n', b'partial\xff{"return":', b'11}\n',
+                              b'{"return":{}}\n', b'\xff{"return":12}\n',
+                              b'{"return":{"pid":7}}\n', b'{"return":{"exited":true,"exitcode":23}}\n',
+                              b'\xff{"return":13}\n', b'{"return":{"pid":8}}\n',
+                              b'{"return":{"exited":true,"exitcode":0}}\n' ]
+    vm._ready( monotonic() + 3 )
+    assert vm.state == 'ready'
+    assert connect.call_args.args[ 0 ] == vm.serialSocket
+    assert sock.sendall.call_args_list[ 0 ].args[ 0 ].startswith( b'\xff' )
+    with pytest.raises( RuntimeError, match='COM1' ):
+        vm.serial()
+    assert vm.pexec( 'echo "test argument"&exit /b 23' ) == ( '', '', 23 )
+    command = json.loads( sock.sendall.call_args_list[ -2 ].args[ 0 ] )[ 'arguments' ]
+    assert command[ 'path' ].endswith( 'cmd.exe' )
+    assert base64.b64decode( command[ 'input-data' ] ).splitlines()[ 0 ] == b'echo "test argument"&exit /b 23'
+    path = r'C:\Program Files\example.exe'
+    assert vm.pexec( [ path, 'one argument' ] ) == ( '', '', 0 )
+    command = json.loads( sock.sendall.call_args_list[ -2 ].args[ 0 ] )[ 'arguments' ]
+    assert command == { 'path': path, 'arg': [ 'one argument' ], 'capture-output': True }
 
 
 def testAgentDeadline():

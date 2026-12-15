@@ -444,6 +444,8 @@ Use `net.addVM('vm1', image='/path/to/guest.qcow2', ip='10.0.0.10/24')`
 and connect it with `net.addLink()` before `net.start()`. A VM defaults
 to two vCPUs, 1 GiB RAM and a disposable copy of the disk. Managed
 Linux guests need cloud-init and qemu-guest-agent in the image.
+Prepared [Windows guests](doc/vm-integration.md#windows-guest-commands)
+can use the QEMU Guest Agent on COM1.
 See [the VM guide](doc/vm-integration.md#native-vm-nodes) for disk
 preparation, serial access, hotplug and cleanup. The runnable example
 is [examples/chvm.py](examples/chvm.py).

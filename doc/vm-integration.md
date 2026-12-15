@@ -78,7 +78,7 @@ lab is running, add its links and call `vm.start()`. Use
 | `agent` | Defaults to enabled with a generated Linux seed. A supplied seed or prepared guest can opt in with `agent=True` if it starts qemu-ga itself. |
 | `bootTimeout=120` | Overall deadline in seconds per VM. The VMM must report Running. With the agent enabled the guest must also answer guest-ping. |
 | `commandTimeout=30` | Default command deadline in seconds. Override per call with `timeout=`. |
-| `windows=True` | Enable Hyper-V CPU features. Use `seed=False` with a compatible prepared UEFI guest with virtio drivers and a serial console. Installation and TPM management are outside this API. |
+| `windows=True` | Enable Hyper-V CPU features. Use `seed=False` with a prepared UEFI guest with virtio drivers. COM1 defaults to console access. Set `agent=True` to dedicate it to qemu-ga. Installation and TPM management are outside this API. |
 
 ### Networking and access
 
@@ -112,11 +112,50 @@ terminal to `vm.serialSocket`. This needs a guest console on ttyS0.
 Cloud images often lock password login. A managed guest reaches
 `ready` when its agent responds.
 
+### Windows guest commands
+
+Use a prepared image with COM1 free. Windows Emergency Management
+Services (EMS) and its Special Administration Console (SAC) must be
+off on that port. The Windows agent uses ISA serial. It needs no
+SSH service, network adapter or vsock driver.
+
+In the guest, put the x64 QEMU Guest Agent files from the virtio-win
+MSI in `C:\Program Files\QGA`, including the DLLs and both spawn helpers.
+Keep this directory writable only by administrators and SYSTEM. From an
+elevated Command Prompt, configure the stopped `qemu-ga` service. For
+a new service, replace `config` with `create`.
+
+```bat
+sc.exe config qemu-ga start= auto binPath= "\"C:\Program Files\QGA\qemu-ga.exe\" -d -m isa-serial -p COM1 -t \"C:\Program Files\QGA\""
+sc.exe qc qemu-ga
+```
+
+Check that the binary path includes both `-m isa-serial` and `-p COM1`.
+Shut down the image, then start it in a lab.
+
+```python
+try:
+    vm = net.addVM('w1', image='windows.raw', windows=True, seed=False,
+                   agent=True, memory=4096)
+    net.start()
+    print(vm.pexec('echo first&echo second&echo error>&2&exit /b 23'))
+finally:
+    net.stop()
+```
+
+Commands run with the service account's privileges, normally SYSTEM.
+Strings run in a fresh `cmd.exe`. Pass a list with the full executable
+path and arguments to run a program directly. Windows output retains
+CRLF line endings. A timeout stops the caller's wait. The Windows
+process can continue running. COM1 carries one command at a time.
+For console access instead, prepare the image with a serial console
+and the agent disabled, and use `agent=False`.
+
 ### Troubleshooting and cleanup
 
 - For KVM errors check `/dev/kvm` on the lab machine. For a missing
   binary or firmware, rerun the beta playbook.
-- If startup times out, retry with `agent=False` and inspect the
+- If a Linux guest times out at startup, retry with `agent=False` and inspect the
   serial console. Check the NoCloud datasource, assigned MACs and
   `systemctl status containernet-agent.service` inside the guest.
   The service runs `qemu-ga -m vsock-listen -p 3:9000`. It requires

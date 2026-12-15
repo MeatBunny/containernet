@@ -20,7 +20,7 @@ import stat
 import struct
 import subprocess
 import threading
-from time import monotonic, sleep
+from time import monotonic, monotonic_ns, sleep
 import uuid
 
 from mininet.node import Node
@@ -196,11 +196,11 @@ def _shell( args ):
     return ' '.join( str( arg ) for arg in args )
 
 
-def _exchange( sock, deadline, request ):
+def _exchange( sock, deadline, request, sync=None ):
     sock.settimeout( _remaining( deadline ) )
     sock.sendall( request + b'\n' )
     data = bytearray()
-    while not data.endswith( b'\n' ):
+    while True:
         sock.settimeout( _remaining( deadline ) )
         chunk = sock.recv( 65536 )
         if not chunk:
@@ -208,15 +208,19 @@ def _exchange( sock, deadline, request ):
         data.extend( chunk )
         if len( data ) > 64 * 1024 * 1024:
             raise ValueError( 'Oversized guest agent reply' )
-    return data
-
-
-@contextmanager
-def _agent( path, deadline ):
-    with _connect( path, _remaining( deadline ) ) as sock:
-        if not _exchange( sock, deadline, b'CONNECT 9000' ).startswith( b'OK ' ):
-            raise ConnectionError( 'No qemu-ga listener on vsock port 9000' )
-        yield sock
+        if not data.endswith( b'\n' ):
+            continue
+        if sync is None:
+            return data
+        # COM1 can still hold firmware output or a reply to a timed-out request.
+        _, marker, reply = data.rpartition( b'\xff' )
+        if marker:
+            try:
+                if json.loads( reply ) == { 'return': sync }:
+                    return reply
+            except ValueError:
+                pass
+        data.clear()
 
 
 def _rpc( sock, deadline, operation, arguments=None ):
@@ -319,6 +323,7 @@ class CloudHypervisor( Node ):
         self.directory = self.process = self.disk = None
         self.apiSocket = self.serialSocket = self.vsockSocket = None
         self.agent = seed is True and not windows if agent is None else agent
+        self._serialLock = threading.Lock()
         self.commandTimeout = _timeout( commandTimeout )
         self.lastExitCode = None
         self.taps = {}
@@ -518,16 +523,39 @@ class CloudHypervisor( Node ):
     def serial( self, timeout=None ):
         "Connect to the serial port even when no guest agent is available."
         self._checkProcess()
+        if self.windows and self.agent:
+            raise RuntimeError( 'COM1 is reserved for qemu-ga' )
         return _connect( self.serialSocket, timeout )
+
+    @contextmanager
+    def _agent( self, deadline ):
+        if not self.windows:
+            with _connect( self.vsockSocket, _remaining( deadline ) ) as sock:
+                if not _exchange( sock, deadline, b'CONNECT 9000' ).startswith( b'OK ' ):
+                    raise ConnectionError( 'No qemu-ga listener on vsock port 9000' )
+                yield sock
+            return
+        # A second connection to the serial socket displaces the first.
+        if not self._serialLock.acquire( timeout=_remaining( deadline ) ):
+            raise TimeoutError( 'Timed out waiting for COM1' )
+        try:
+            with _connect( self.serialSocket, _remaining( deadline ) ) as sock:
+                token = monotonic_ns()
+                sync = dict( execute='guest-sync-delimited', arguments=dict( id=token ) )
+                _exchange( sock, deadline, b'\xff' + json.dumps( sync ).encode(), sync=token )
+                yield sock
+        finally:
+            self._serialLock.release()
 
     def _ready( self, deadline ):
         if self.agent:
             def ping( timeout ):
                 end = monotonic() + timeout
-                with _agent( self.vsockSocket, end ) as sock:
+                with self._agent( end ) as sock:
                     _rpc( sock, end, 'guest-ping' )
                 return True
-            self._wait( ping, deadline, 'qemu-ga on vsock 3:9000' )
+            transport = 'COM1' if self.windows else 'vsock 3:9000'
+            self._wait( ping, deadline, 'qemu-ga on ' + transport )
             self.state = 'ready'
 
     def _requireAgent( self ):
@@ -540,11 +568,20 @@ class CloudHypervisor( Node ):
         self._requireAgent()
         seconds = self.commandTimeout if timeout is None else _timeout( timeout )
         deadline = monotonic() + seconds
-        cmd = _shell( args )
-        with _agent( self.vsockSocket, deadline ) as sock:
-            result = _rpc( sock, deadline, 'guest-exec', {
-                'path': '/usr/bin/timeout', 'arg': [ '-k', '1', str( seconds ), '/bin/sh', '-c', cmd ],
-                'capture-output': True } )
+        request = { 'capture-output': True }
+        if not self.windows:
+            request.update( path='/usr/bin/timeout',
+                            arg=[ '-k', '1', str( seconds ), '/bin/sh', '-c', _shell( args ) ] )
+        elif len( args ) == 1 and isinstance( args[ 0 ], ( list, tuple ) ):
+            path, *argv = map( str, args[ 0 ] )
+            request.update( path=path, arg=argv )
+        else:
+            # GLib escapes embedded quotes in argv with backslashes that cmd.exe keeps.
+            script = _shell( args ) + '\r\nexit %errorlevel%\r\n'
+            request.update( path=r'C:\Windows\System32\cmd.exe', arg=[ '/d', '/q', '/k', 'echo off' ] )
+            request[ 'input-data' ] = base64.b64encode( script.encode() ).decode()
+        with self._agent( deadline ) as sock:
+            result = _rpc( sock, deadline, 'guest-exec', request )
             while True:
                 status = _rpc( sock, deadline, 'guest-exec-status', { 'pid': result[ 'pid' ] } )
                 if status[ 'exited' ]:

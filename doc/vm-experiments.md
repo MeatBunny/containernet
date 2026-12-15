@@ -47,3 +47,18 @@ The separate serial check used the Ubuntu 24.04 server cloud image.
    button request and start a fresh hypervisor with the same writable
    disk and a new NoCloud instance id. The disk marker survived and the
    variable disappeared. The original image retained its SHA-512.
+
+## Windows guest agent
+
+On Ubuntu 24.04, boot a prepared Windows Server 2025 Standard Evaluation
+Core disk with two vCPUs, 4096 MiB RAM and the default UEFI boot path.
+The virtio-win QEMU Guest Agent 110.2.3 rejected `vsock-listen`.
+With [the service on COM1](vm-integration.md#windows-guest-commands),
+fresh Cloud Hypervisor processes reached `ready` in 11–16 seconds
+without a guest NIC. The service ran as SYSTEM.
+
+The agent returned two stdout lines, separate stderr and status 23.
+A longer command returned 18,000 bytes. After an incomplete request,
+20 consecutive reconnects synchronized and answered guest-ping.
+Three concurrent calls returned their own output. A command that
+timed out on the host wrote a file in the guest afterwards.
