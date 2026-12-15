@@ -268,6 +268,7 @@ class CloudHypervisor( Node ):
         self.commandTimeout = _timeout( commandTimeout )
         self.lastExitCode = None
         self.taps = {}
+        self.removing = set()
         self.state = 'created'
         super().__init__( name, inNamespace=True, privatePids=True, **params )
 
@@ -356,6 +357,33 @@ class CloudHypervisor( Node ):
             self._net( 'tc', 'filter', 'add', 'dev', src, 'ingress', 'matchall',
                        'action', 'mirred', 'egress', 'redirect', 'dev', dst )
         return dict( id='nic%d' % port, tap=tap, mac=intf.mac, mtu=mtu )
+
+    def _present( self, device, timeout ):
+        return device in self._api( 'info', timeout=timeout )[ 'device_tree' ]
+
+    def attachNIC( self, intf ):
+        "Wire the tap before exposing it to the running guest."
+        self._checkProcess()
+        nic = self._tap( intf )
+        device = nic[ 'id' ]
+        self._api( 'add-net', nic )
+        self._wait( lambda t: self._present( device, t ),
+                    monotonic() + 10, 'attachment of ' + device )
+
+    def detachNIC( self, intf ):
+        "ACPI removal is asynchronous. Leave the link intact until it completes."
+        if intf not in self.taps:
+            return
+        device = 'nic%d' % self.ports[ intf ]
+        if self.process and self.process.poll() is None and self._present( device, 3 ):
+            if intf not in self.removing:
+                self._api( 'remove-device', { 'id': device } )
+                self.removing.add( intf )
+            self._wait( lambda t: not self._present( device, t ),
+                        monotonic() + 10, 'removal of ' + device )
+        self._net( 'ip', 'tuntap', 'del', self.taps[ intf ], 'mode', 'tap' )
+        self.removing.discard( intf )
+        del self.taps[ intf ]
 
     def _interfaces( self ):
         nics = []

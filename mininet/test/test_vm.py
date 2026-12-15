@@ -185,3 +185,22 @@ def testAgentDeadline():
     first, second = socket.socketpair()
     with first, second, pytest.raises( TimeoutError ):
         _exchange( first, monotonic() + .05, b'probe' )
+
+
+def testRemovalRetry():
+    from unittest.mock import Mock
+    from mininet.vm import CloudHypervisor
+    vm = object.__new__( CloudHypervisor )
+    vm.process = Mock()
+    vm.process.poll.return_value = None
+    vm.taps, vm.ports, vm.removing = { 'a': 'tap1' }, { 'a': 1 }, set()
+    vm._api, vm._net = Mock(), Mock()
+    vm._present = Mock( return_value=True )
+    vm._wait = Mock( side_effect=[ TimeoutError(), None ] )
+    with pytest.raises( TimeoutError ):
+        vm.detachNIC( 'a' )
+    assert vm.taps == { 'a': 'tap1' }
+    vm._net.assert_not_called()
+    vm.detachNIC( 'a' )
+    vm._api.assert_called_once_with( 'remove-device', { 'id': 'nic1' } )
+    assert not vm.taps and not vm.removing

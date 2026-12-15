@@ -478,15 +478,20 @@ class Mininet:
         cls = self.link if cls is None else cls
         link = cls( node1, node2, **options )
 
-        # Allow to add links at runtime
-        # (needs attach method provided by OVSSwitch)
-        # Before start(), OVSSwitch.start() adds all ports itself
-        if isinstance( node1, OVSSwitch ) and node1.started:
-            node1.attach(link.intf1)
-        if isinstance( node2, OVSSwitch ) and node2.started:
-            node2.attach(link.intf2)
-
         self.links.append( link )
+        try:
+            # A running switch needs its port before the guest sees the NIC.
+            for intf in ( link.intf1, link.intf2 ):
+                node = intf.node
+                if isinstance( node, OVSSwitch ) and node.started:
+                    node.attach( intf )
+            for intf in ( link.intf1, link.intf2 ):
+                node = intf.node
+                if isinstance( node, CloudHypervisor ) and node.process:
+                    node.attachNIC( intf )
+        except BaseException:
+            self.delLink( link )
+            raise
         return link
 
     def removeLink(self, link=None, node1=None, node2=None):
@@ -520,6 +525,9 @@ class Mininet:
 
     def delLink( self, link ):
         "Remove a link from this network"
+        for intf in ( link.intf1, link.intf2 ):
+            if intf and isinstance( intf.node, CloudHypervisor ):
+                intf.node.detachNIC( intf )
         link.delete()
         self.links.remove( link )
 
