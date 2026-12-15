@@ -79,6 +79,19 @@ class testNodes( unittest.TestCase ):
         OVSSwitch.batchStartup( [ sw ], run=run )
         self.assertEqual( calls, [] )
 
+    def testReapplyOnce( self ):
+        "A switch restores traffic control once after startup"
+        for batch in False, True:
+            net = Mininet( controller=None, link=TCLink )
+            try:
+                sw = net.addSwitch( 's1', cls=OVSBridge, batch=batch )
+                port = net.addLink( sw, net.addHost( 'h1' ) ).intf1
+                with mock.patch.object( port, 'config' ) as config:
+                    net.start()
+                config.assert_called_once()
+            finally:
+                net.stop()
+
     def testDebugLines( self ):
         "Each debug line of _popen ends with the process ID"
         out = subprocess.run( [ 'mn', '-v', 'debug', '--test', 'none' ],
