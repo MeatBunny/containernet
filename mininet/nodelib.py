@@ -40,15 +40,24 @@ class LinuxBridge( Switch ):
         else:
             return True
 
+    def ownsBridge( self ):
+        "Only delete a Linux bridge marked for this lab"
+        dev = '/sys/class/net/' + self.deployed_name
+        return self.cmd( 'test -d {0}/bridge && cat {0}/ifalias '
+                         '{0}/netdev_group'.format( dev ) ).split() == [
+                             'containernet', str( labGroup( self.lab ) ) ]
+
     def start( self, _controllers ):
         "Start Linux bridge"
         br = self.deployed_name
-        self.cmd( 'ip link set', br, 'down' )
-        self.cmd( 'ip link del', br )
+        if self.ownsBridge():
+            self.cmd( 'ip link del', br )
         group = 'group %d' % labGroup( self.lab ) if self.lab else ''
-        self.cmd( 'ip link add', br, group, 'type bridge' )
-        # The mark for the cleanup of the lab without an id
-        self.cmd( 'ip link set', br, 'alias containernet' )
+        # Set the alias after creation. Some kernels ignore it on add.
+        result = self.cmd( 'ip link add', br, group, 'type bridge &&',
+                           'ip link set', br, 'alias containernet && echo created' )
+        if result.strip() != 'created':
+            raise Exception( 'Cannot create bridge %s: %s' % ( br, result ) )
         if self.stp:
             self.cmd( 'ip link set', br, 'type bridge priority', self.prio,
                       'stp_state 1' )
@@ -62,8 +71,8 @@ class LinuxBridge( Switch ):
     def stop( self, deleteIntfs=True ):
         """Stop Linux bridge
            deleteIntfs: delete interfaces? (True)"""
-        self.cmd( 'ip link set', self.deployed_name, 'down' )
-        self.cmd( 'ip link del', self.deployed_name )
+        if self.ownsBridge():
+            self.cmd( 'ip link del', self.deployed_name )
         for ipt in 'iptables', 'ip6tables':
             self.cmd( ipt, '-D', self.rule(), '2>/dev/null' )
         super( LinuxBridge, self ).stop( deleteIntfs )
