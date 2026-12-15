@@ -25,4 +25,13 @@ grep -q '^==> .*/build.txt <==$' <<< "$out" || fail "the output has no header fo
 grep -q '^known line 28 of the build$' <<< "$out" || fail "the output has not the known line of build.txt"
 [ -z "$left" ] || fail "a root process of the script lives on after run()"
 grep -q -E '^[0-9]+ sleep 328\.328$' <<< "$out" || fail "the output does not name the killed root process"
+# A successful shell can leave its output open in a child.
+echo 'sleep 8 &' > "$CHECK_DIR/pipe.sh"
+python3 -c 'import os, sys, time
+sys.path.insert(0, os.environ["CHECKS"])
+import test_checks
+start = time.monotonic()
+out, rc = test_checks.run(sys.argv[1], 2, os.environ)
+print(out, rc)
+assert rc != 0 and time.monotonic() - start < 6' "$CHECK_DIR/pipe.sh" || fail "check with inherited output escaped its deadline"
 pass "a check at its time limit shows the end of its work files and kills the processes that live on"

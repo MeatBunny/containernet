@@ -107,13 +107,17 @@ def run( script, limit, env ):
             try:
                 out = proc.communicate( timeout=max( end - time.monotonic(), 1 ) )[ 0 ]
                 break
-            except subprocess.TimeoutExpired:
+            except subprocess.TimeoutExpired as exc:
                 if proc.poll() is None:
                     collect( known, proc.pid )
-                elif left is None and proc.returncode in ( 124, 137 ):
-                    # A process that lives on can hold the output open
-                    left = killLeft( known )
-        rc = proc.returncode
+                    continue
+                # The wrapper ended but a descendant still has the pipe.
+                left = killLeft( known )
+                proc.stdout.close()
+                out = ( exc.output or b'' ).decode( errors='replace' )
+                out += '\n== check exited with its output still open\n'
+                break
+        rc = proc.returncode if left is None else 124
         if rc in ( 124, 137 ):
             if left is None:
                 left = killLeft( known )
