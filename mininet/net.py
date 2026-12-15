@@ -286,6 +286,7 @@ class Mininet:
             node.terminate()
         nodes.remove( node )
         del self.nameToNode[ node.name ]
+        debug( 'Removed: %s\n' % node.name )
 
     def delHost( self, host ):
         "Delete a host"
