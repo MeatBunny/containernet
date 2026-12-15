@@ -738,6 +738,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 
 ### Changed behavior
 
+- `Mininet( cleanup=True )` and `Containernet( cleanup=True )` now raise `ValueError`. This option used to do nothing. To remove a stopped lab before building another, call `mininet.clean.cleanup( lab )` explicitly with its id, or `cleanup()` for the lab without an id.
 - `mn --version` prints the version of Containernet, `4.0.0b2`. Version 3 printed the Mininet version `2.3.1b1`.
 - `mn -c` removes only the Open vSwitch bridges with the key `external-ids:containernet`. Version 3 removed each Open vSwitch bridge. [Clean up a stopped lab](#clean-up-a-stopped-lab) lists what `mn -c` removes and what it keeps.
 - `mn -c` keeps the `.log` and `.out` files in `/tmp` and the `ping` and `controller` processes of other programs. Version 3 deleted these files and killed these processes.

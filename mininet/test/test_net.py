@@ -80,6 +80,11 @@ class testNet( unittest.TestCase ):
         net.stop()
         self.assertIn( 'default via %s ' % natIP, route )
 
+    def testCleanupOption( self ):
+        "Refuse the old no-op before taking the lab lock"
+        with self.assertRaisesRegex( ValueError, 'cleanup' ):
+            Mininet( cleanup=True, lab='ab' )
+
     def testNatDropsInvalid( self ):
         """The NAT drops a packet from the lab that conntrack marks
            INVALID, a TCP reset of an unknown connection, so that it does

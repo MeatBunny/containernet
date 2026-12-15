@@ -120,7 +120,7 @@ class Mininet:
            ipBase: base IP address for hosts,
            build: build now from topo?
            xterms: if build now, spawn xterms?
-           cleanup: if build now, cleanup before creating?
+           cleanup: obsolete, use mininet.clean.cleanup() explicitly
            autoSetMacs: set MAC addrs automatically like IP addresses?
            autoStaticArp: set all-pairs static MAC addrs?
            autoPinCpus: pin hosts to (real) cores (requires CPULimitedHost)?
@@ -132,6 +132,9 @@ class Mininet:
                empty. It goes into each name of the lab that the machine
                sees, so that several labs run on one machine. None: the
                environment variable CONTAINERNET_LAB, else empty"""
+        if cleanup:
+            raise ValueError( 'cleanup=True is obsolete. Call '
+                              'mininet.clean.cleanup( lab ) explicitly.' )
         if lab is None:
             lab = os.environ.get( 'CONTAINERNET_LAB', '' )
         self.lab = checkLab( lab )
@@ -149,7 +152,6 @@ class Mininet:
         # Start for address allocation
         self.nextIP = hostIP if hostIP > 0 else 1
         self.xterms = xterms
-        self.cleanup = cleanup
         self.autoSetMacs = autoSetMacs
         self.autoStaticArp = autoStaticArp
         self.autoPinCpus = autoPinCpus
@@ -551,11 +553,6 @@ class Mininet:
         """Build mininet from a topology object
            At the end of this function, everything should be connected
            and up."""
-
-        # Possibly we should clean up here and/or validate
-        # the topo
-        if self.cleanup:
-            pass
 
         info( '*** Creating network\n' )
 
