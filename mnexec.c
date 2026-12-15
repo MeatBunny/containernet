@@ -43,7 +43,7 @@ void usage(char *name)
            "  -c: close all file descriptors except stdin/out/error\n"
            "  -d: detach from tty by calling setsid()\n"
            "  -n: run in new network and mount namespaces\n"
-           "  -p: print ^A + pid\n"
+           "  -p: print ^A + pid (already included in -i)\n"
            "  -i name: after -n, also new PID, UTS and IPC namespaces: host\n"
            "     name name, cmd runs as PID 1 in a new session with a new\n"
            "     /proc and /dev/mqueue; print ^A + its pid outside; this\n"
@@ -56,11 +56,6 @@ void usage(char *name)
            name);
 }
 
-
-int setns(int fd, int nstype)
-{
-    return syscall(__NR_setns, fd, nstype);
-}
 
 /* Signals that a waiting parent passes on to its child */
 static const int fwdsigs[] = { SIGHUP, SIGINT, SIGQUIT, SIGTERM,
@@ -175,25 +170,50 @@ void cgroup(char *gname)
 
 int main(int argc, char *argv[])
 {
+    const char *options = "+cdnpi:a:g:vh";
     int c;
-    int fd;
+    int private = 0;
     char path[PATH_MAX];
     int nsid, mntns, utsns, ipcns, pidns;
     int pid;
     int netns = 0;
     struct stat ours, theirs, mq;
     char self[32];
-    char *cwd = get_current_dir_name();
+    char *cwd, *end;
+    long target;
 
-    while ((c = getopt(argc, argv, "+cdnpi:a:g:vh")) != -1)
+    /* Close inherited files before any fork. Only -i knows its child's
+       outside PID, even when -p appears first. */
+    while ((c = getopt(argc, argv, options)) != -1)
         switch(c) {
         case 'c':
-            /* close file descriptors except stdin/out/error */
-            for (fd = getdtablesize(); fd > 2; fd--)
-                close(fd);
+            closefrom(3);
             break;
+        case 'i':
+            private = 1;
+            break;
+        case 'v':
+            printf("%s\n", VERSION);
+            return 0;
+        case 'h':
+            usage(argv[0]);
+            return 0;
+        case '?':
+            usage(argv[0]);
+            return 1;
+        }
+    if (optind >= argc) {
+        usage(argv[0]);
+        return 1;
+    }
+
+    optind = 1;
+    while ((c = getopt(argc, argv, options)) != -1)
+        switch(c) {
         case 'd':
             /* detach from tty */
+            if (getsid(0) == getpid())
+                break;
             if (getpgrp() == getpid()) {
                 switch(fork()) {
                     case -1:
@@ -205,7 +225,10 @@ int main(int argc, char *argv[])
                         return 0;
                 }
             }
-            setsid();
+            if (setsid() == -1) {
+                perror("setsid");
+                return 1;
+            }
             break;
         case 'n':
             /* run in network and mount namespaces */
@@ -248,7 +271,10 @@ int main(int argc, char *argv[])
             forkchild();
             /* We are PID 1: lead a session, as the shell of a node
                without -i does with -d */
-            setsid();
+            if (setsid() == -1) {
+                perror("setsid");
+                return 1;
+            }
             /* Our pid outside, from the /proc of the machine */
             memset(self, 0, sizeof(self));
             if (readlink("/proc/self", self, sizeof(self) - 1) == -1) {
@@ -271,13 +297,26 @@ int main(int argc, char *argv[])
             }
             break;
         case 'p':
-            /* print pid */
-            printf("\001%d\n", getpid());
-            fflush(stdout);
+            if (!private) {
+                printf("\001%d\n", getpid());
+                fflush(stdout);
+            }
             break;
         case 'a':
             /* Attach to pid's network namespace and mount namespace */
-            pid = atoi(optarg);
+            errno = 0;
+            target = strtol(optarg, &end, 10);
+            if (errno || *optarg < '0' || *optarg > '9' || *end ||
+                target <= 0 || target > INT_MAX) {
+                fprintf(stderr, "invalid PID: %s\n", optarg);
+                return 1;
+            }
+            pid = (int)target;
+            cwd = get_current_dir_name();
+            if (!cwd) {
+                perror("current working directory");
+                return 1;
+            }
             /* Open each namespace first: the mount namespace of pid
                can have another /proc */
             mntns = nsopen(pid, "mnt");
@@ -308,43 +347,25 @@ int main(int argc, char *argv[])
                 }
                 forkchild();
             }
-            /* Plan A: call setns() to attach to mount namespace */
-            if (mntns < 0 || setns(mntns, 0) != 0) {
-                /* Plan B: chroot/chdir into pid's root file system */
-                sprintf(path, "/proc/%d/root", pid);
-                if (chroot(path) < 0) {
-                    perror(path);
-                    return 1;
-                }
+            /* call setns() to attach to mount namespace */
+            if (setns(mntns, 0) != 0) {
+                perror("setns");
+                return 1;
             }
             /* chdir to correct working directory */
             if (chdir(cwd) != 0) {
                 perror(cwd);
                 return 1;
             }
+            free(cwd);
             break;
         case 'g':
             /* Attach to cgroup */
             cgroup(optarg);
             break;
-        case 'v':
-            printf("%s\n", VERSION);
-            exit(0);
-        case 'h':
-            usage(argv[0]);
-            exit(0);
-        default:
-            usage(argv[0]);
-            exit(1);
         }
 
-    if (optind < argc) {
-        execvp(argv[optind], &argv[optind]);
-        perror(argv[optind]);
-        return 1;
-    }
-
-    usage(argv[0]);
-
-    return 0;
+    execvp(argv[optind], &argv[optind]);
+    perror(argv[optind]);
+    return 1;
 }
