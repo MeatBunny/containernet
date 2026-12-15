@@ -22,7 +22,7 @@ from sys import exit  # pylint: disable=redefined-builtin
 
 from mininet.clean import cleanup
 import mininet.cli
-from mininet.control import send, detach
+from mininet.control import send, detach, validTimeout
 import mininet.mcpserver
 from mininet.log import lg, LEVELS, info, debug, warn, error, output
 from mininet.net import Mininet, VERSION
@@ -355,6 +355,9 @@ class MininetRunner:
             mininet.mcpserver.main()
             exit()
 
+        if opts.timeout is not None and not validTimeout( opts.timeout ):
+            error( 'Invalid timeout\n' )
+            exit( 125 )
         if opts.cmd is not None:
             out, code = send( opts.lab, opts.cmd, opts.timeout or 60 )
             sys.stdout.write( out )

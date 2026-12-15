@@ -283,6 +283,21 @@ class testServe( unittest.TestCase ):
                     self.assertEqual( got, code, out )
             self.assertEqual( send( 'ab', d + ' echo hi' ), ( 'hi\n', 0 ) )
 
+    def testInvalidTimeout( self ):
+        "Rejected timeouts leave the lab available"
+        self.start()
+        for limit in ( float( 'inf' ), float( 'nan' ), 1e100, -11, 0 ):
+            self.assertEqual( send( 'ab', 'nodes', limit )[ 1 ], 125 )
+            with socket.socket( socket.AF_UNIX ) as sock:
+                sock.connect( sockPath( 'ab' ) )
+                req = json.dumps( { 'line': 'nodes', 'timeout': limit } )
+                sock.sendall( req.encode() + b'\n' )
+                with sock.makefile( 'rb' ) as reply:
+                    reply.readline()
+                    self.assertEqual( json.loads( reply.readline() )[ 'exit' ],
+                                      125 )
+            self.assertEqual( send( 'ab', 'nodes' )[ 1 ], 0 )
+
     def testTimeout( self ):
         """A line that does not end within its time limit is interrupted
            and gives 124, and the lab goes on"""

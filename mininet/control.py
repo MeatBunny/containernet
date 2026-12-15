@@ -25,6 +25,7 @@ import socket
 import subprocess
 import sys
 import time
+from threading import TIMEOUT_MAX
 import tempfile
 from contextlib import redirect_stdout, suppress
 
@@ -115,8 +116,11 @@ def run( cli, line, timeout ):
         raise KeyboardInterrupt()
 
     old = signal.signal( signal.SIGALRM, alarm )
-    signal.setitimer( signal.ITIMER_REAL, timeout )
     try:
+        try:
+            signal.setitimer( signal.ITIMER_REAL, timeout )
+        except ( ValueError, OverflowError, OSError ):
+            return 'bad request: invalid timeout\n', 125, False, False
         try:
             with redirect_stdout( tail ):
                 stop = bool( cli.onecmd( cli.precmd( line ) ) )
@@ -145,6 +149,13 @@ def run( cli, line, timeout ):
     return text, 124 if timedOut else code, bool( timedOut ), stop
 
 
+def validTimeout( seconds ):
+    "The client allows ten extra seconds for a reply"
+    return ( isinstance( seconds, ( int, float ) ) and
+             not isinstance( seconds, bool ) and
+             0 < seconds <= TIMEOUT_MAX - 10 )
+
+
 def request( cli, conn ):
     """Tell the client that its turn came, read its request, run its line
        and send the reply
@@ -164,8 +175,8 @@ def request( cli, conn ):
         line, timeout = req[ 'line' ], req.get( 'timeout', 60 )
         if not isinstance( line, str ) or '\n' in line:
             raise ValueError( 'the line is not one line of text' )
-        if not isinstance( timeout, ( int, float ) ) or timeout <= 0:
-            raise ValueError( 'the timeout is not a positive number' )
+        if not validTimeout( timeout ):
+            raise ValueError( 'invalid timeout' )
     except ( OSError, ValueError, KeyError, TypeError ) as e:
         reply = { 'output': 'bad request: %s\n' % e, 'exit': 125,
                   'timedOut': False }
@@ -249,6 +260,8 @@ def send( lab, line, timeout=60 ):
     """Send one line to the CLI of a lab
        timeout: the time limit of the line in seconds
        returns: its output and exit code"""
+    if not validTimeout( timeout ):
+        return 'bad request: invalid timeout\n', 125
     with socket.socket( socket.AF_UNIX ) as sock:
         try:
             sock.connect( sockPath( lab ) )
