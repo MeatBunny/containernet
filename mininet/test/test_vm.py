@@ -154,6 +154,10 @@ def testForwarding( tmp_path ):
         link = net.addLink( net.addHost( 'h1' ), vm, cls=TCLink, params2=dict( mtu=1400 ) )
         net.build()
         assert vm.IP() == '10.0.0.1' and '10.0.0.1' not in link.intf2.ipAddr()
+        mac = vm.MAC()
+        net.delLink( link )
+        link = net.addLink( 'h1', vm, cls=TCLink, params2=dict( mtu=1400 ) )
+        assert vm.MAC() == mac
         nic, = vm._interfaces()
         assert nic == dict( id='nic0', tap='tap0', mac=vm.MAC(), mtu=1400, ip='10.0.0.1/24' )
         for delay in ( '10ms', '20ms' ):

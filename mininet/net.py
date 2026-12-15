@@ -466,12 +466,14 @@ class Mininet:
         for side, node in ( ( '1', node1 ), ( '2', node2 ) ):
             if isinstance( node, CloudHypervisor ):
                 options[ 'cls' + side ] = VMIntf
+                end = dict( options.get( 'params' + side ) or {} )
+                port = options.get( 'port' + side, end.get( 'port', node.newPort() ) )
                 if not node.intfs:
                     if node.params.get( 'mac' ):
                         options.setdefault( 'addr' + side, node.params[ 'mac' ] )
-                    end = dict( options.get( 'params' + side ) or {} )
                     end.setdefault( 'ip', node.params.get( 'ip' ) )
                     options[ 'params' + side ] = end
+                options.setdefault( 'addr' + side, node.guestMac( port ) )
         # Set default MAC - this should probably be in Link
         options.setdefault( 'addr1', self.randMac() )
         options.setdefault( 'addr2', self.randMac() )

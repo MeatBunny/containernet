@@ -4,6 +4,7 @@ import base64
 from concurrent.futures import Future
 from contextlib import contextmanager
 import fcntl
+import hashlib
 import http.client
 import ipaddress
 import json
@@ -394,6 +395,11 @@ class CloudHypervisor( Node ):
         if code:
             raise RuntimeError( '%s: %s' % ( ' '.join( cmd ), err ) )
         return out
+
+    def guestMac( self, port ):
+        "Use a stable locally administered address for each lab, node and port."
+        key = ( '%s:%d' % ( self.labName, port ) ).encode()
+        return '02:' + hashlib.blake2s( key, digest_size=5 ).digest().hex( ':' )
 
     def _tap( self, intf ):
         port = self.ports[ intf ]
