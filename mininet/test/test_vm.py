@@ -88,3 +88,49 @@ def testSeed( tmp_path ):
     assert all( data in image for data in files.values() )
     with pytest.raises( ValueError ):
         _fat( seed, { 'user-data': bytes( 1500000 ) } )
+
+
+def testVMRegistration( tmp_path, monkeypatch ):
+    from mininet.net import Containernet
+    from mininet.vm import CloudHypervisor
+    net = Containernet( controller=None )
+    image = tmp_path / 'image'
+    options = dict( image=image, executable='/bin/false', firmware=image )
+    with pytest.raises( FileNotFoundError ):
+        net.addVM( 'vm1', **options )
+    image.write_bytes( bytes( 512 ) )
+    for invalid in ( dict( inNamespace=False ), dict( privatePids=False ),
+                     dict( cpus=0 ), dict( memory=-1 ), dict( bootTimeout=float( 'nan' ) ) ):
+        with pytest.raises( ValueError ):
+            net.addVM( 'vm1', **invalid, **options )
+    assert not net.hosts
+    vm = net.addVM( 'vm1', **options )
+    try:
+        assert isinstance( vm, CloudHypervisor ) and vm is net[ 'vm1' ]
+        assert vm.privatePids and vm.inNamespace
+        assert vm.netCmd( 'hostname' ).strip() == 'vm1'
+        monkeypatch.setattr( 'mininet.vm.os.access', lambda path, mode: path != '/dev/kvm' )
+        with pytest.raises( RuntimeError, match='/dev/kvm' ):
+            net.start()
+        assert vm.directory is None and vm.shell is None
+    finally:
+        net.stop()
+
+
+def testShutdownRetry( tmp_path, monkeypatch ):
+    from unittest.mock import Mock
+    import subprocess
+    from mininet.vm import CloudHypervisor
+    vm = object.__new__( CloudHypervisor )
+    vm.directory, vm.disk, vm.process = tmp_path, None, Mock()
+    process = vm.process
+    process.poll.return_value = None
+    process.wait.side_effect = subprocess.TimeoutExpired( 'VMM', 1 )
+    with pytest.raises( subprocess.TimeoutExpired ):
+        vm.shutdown( graceful=False )
+    process.kill.assert_called_once()
+    assert vm.process is process and tmp_path.exists()
+    process.poll.return_value = 1
+    vm.shutdown()
+    vm.shutdown()
+    assert not tmp_path.exists()

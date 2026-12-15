@@ -89,6 +89,7 @@ from mininet.log import info, error, debug, output, warn
 from mininet.node import ( Node, Docker, Host, OVSKernelSwitch,
                            DefaultController, Controller, OVSSwitch )
 from mininet.nodelib import NAT
+from mininet.vm import CloudHypervisor
 from mininet.link import Link, Intf
 from mininet.util import ( quietRun, errRun, errFail, fixLimits, numCores,
                            ensureRoot, macColonHex, netParse,
@@ -1197,6 +1198,35 @@ class Containernet( Mininet ):
         # addExternal(): caller name (e.g. Docker network) -> key in externals
         self._externalNames = {}
         Mininet.__init__(self, *args, **params)
+
+    def addVM( self, name, image, **params ):
+        "Register an isolated guest. Boot it after the switches start."
+        if name in self.nameToNode:
+            raise ValueError( 'Duplicate node ' + name )
+        return self.addHost( name, cls=CloudHypervisor, image=image, **params )
+
+    def removeVM( self, name ):
+        "Remove a guest and its links, accepting the object or its name."
+        vm = self.nameToNode.get( name ) if isinstance( name, str ) else name
+        if not isinstance( vm, CloudHypervisor ) or vm not in self.hosts:
+            return False
+        vm.shutdown()
+        return self.removeHost( vm )
+
+    def start( self ):
+        "Start the switches and their ports before booting guests."
+        guests = [ h for h in self.hosts if isinstance( h, CloudHypervisor ) ]
+        try:
+            super().start()
+            for vm in guests:
+                vm.start()
+        except BaseException:
+            if guests:
+                try:
+                    self.stop()
+                except Exception as exc:
+                    error( 'Cleanup after failed VM startup: %s\n' % exc )
+            raise
 
     def addDocker( self, name, cls=Docker, **params ):
         """

@@ -1,14 +1,22 @@
 """Cloud Hypervisor guests and NoCloud disks for Containernet."""
 
 import fcntl
+import http.client
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
+import shutil
+import socket
 import stat
 import struct
 import subprocess
+import tempfile
+from time import monotonic, sleep
 import uuid
+
+from mininet.node import Node
 
 
 def _diskType( path ):
@@ -128,3 +136,204 @@ def seedFiles( hostname, interfaces, username=None, sshKeys=() ):
     return { 'meta-data': json.dumps( meta ).encode(),
              'user-data': b'#cloud-config\n' + json.dumps( user ).encode(),
              'network-config': json.dumps( dict( version=2, ethernets=ethernets ) ).encode() }
+
+
+def _remaining( deadline ):
+    seconds = deadline - monotonic()
+    if seconds <= 0:
+        raise TimeoutError( 'VM deadline expired' )
+    return seconds
+
+
+def _timeout( seconds ):
+    if not isinstance( seconds, ( int, float ) ) or not math.isfinite( seconds ) or seconds <= 0:
+        raise ValueError( 'Expected a positive finite timeout' )
+    return seconds
+
+
+def _connect( path, timeout ):
+    sock = socket.socket( socket.AF_UNIX )
+    try:
+        sock.settimeout( timeout )
+        sock.connect( str( path ) )
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+class CloudHypervisor( Node ):
+    """A KVM guest. The private shell holds the namespaces, while the
+       guest and the host side of the link use separate command paths."""
+
+    def __init__( self, name, image, cpus=2, memory=1024, persistent=False,
+                  firmware='/usr/local/share/cloud-hypervisor/CLOUDHV.fd',
+                  executable='/usr/local/bin/cloud-hypervisor', seed=True,
+                  username=None, sshKeys=(), bootTimeout=120, windows=False,
+                  inNamespace=True, privatePids=True, **params ):
+        if not inNamespace or not privatePids or params.get( 'privateDirs' ):
+            raise ValueError( 'VMs need isolated namespaces and no privateDirs' )
+        if type( cpus ) is not int or not 1 <= cpus <= 255:
+            raise ValueError( 'cpus must be an integer from 1 to 255' )
+        if type( memory ) is not int or memory <= 0:
+            raise ValueError( 'memory must be a positive integer in MiB' )
+        self.bootTimeout = _timeout( bootTimeout )
+        self.cpus, self.memory = cpus, memory
+        self.image, self.persistent = _file( image ), persistent
+        self.executable, self.firmware = _file( executable ), _file( firmware )
+        self.seed = seed if seed in ( True, False, None ) else _file( seed )
+        self.username, self.sshKeys, self.windows = username, sshKeys, windows
+        self.directory = self.process = self.disk = None
+        self.apiSocket = self.serialSocket = self.vsockSocket = None
+        self.state = 'created'
+        super().__init__( name, inNamespace=True, privatePids=True, **params )
+
+    def _setupShell( self ):
+        "The namespace holder never accepts commands on its terminal."
+
+    def netPexec( self, cmd, timeout=10 ):
+        "Run an argument vector inside the node namespaces."
+        process = Node.popen( self, cmd, stdin=subprocess.DEVNULL, text=True )
+        try:
+            out, err = process.communicate( timeout=timeout )
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
+        return out, err, process.returncode
+
+    def netCmd( self, *args, **kwargs ):
+        cmd = ' '.join( str( arg ) for arg in args )
+        out, err, _code = self.netPexec( [ 'sh', '-c', cmd ], **kwargs )
+        return out + err
+
+    def popen( self, *args, **kwargs ):
+        raise NotImplementedError( 'Guest popen is unavailable' )
+
+    def cmd( self, *args, **kwargs ):
+        raise RuntimeError( 'Guest commands unavailable' )
+
+    sendCmd = pexec = cmd
+
+    def _api( self, operation, body=None, timeout=3 ):
+        client = http.client.HTTPConnection( 'localhost' )
+        try:
+            client.sock = _connect( self.apiSocket, timeout )
+            client.request( 'GET' if operation == 'info' else 'PUT',
+                            '/api/v1/vm.' + operation,
+                            None if body is None else json.dumps( body ),
+                            { 'Content-Type': 'application/json' } )
+            response = client.getresponse()
+            data = response.read()
+            if not 200 <= response.status < 300:
+                raise RuntimeError( '%s: %s' % ( operation, data.decode( errors='replace' ) ) )
+            return json.loads( data ) if data else {}
+        finally:
+            client.close()
+
+    def _checkProcess( self ):
+        if self.process is None:
+            raise RuntimeError( 'VM is not running' )
+        if self.process.poll() is not None:
+            self.state = 'exited'
+            log = ( self.directory / 'log' ).read_text( errors='replace' )
+            raise RuntimeError( 'Cloud Hypervisor exited (%s): %s' %
+                                ( self.process.returncode, log[ -1500: ] ) )
+
+    def _wait( self, ready, deadline, description ):
+        reason = ''
+        while monotonic() < deadline:
+            self._checkProcess()
+            try:
+                if ready( min( 2, _remaining( deadline ) ) ):
+                    return
+            except ( OSError, http.client.HTTPException ) as exc:
+                reason = str( exc )
+            sleep( min( .1, max( 0, deadline - monotonic() ) ) )
+        raise TimeoutError( '%s timed out waiting for %s. %s' % ( self.name, description, reason ) )
+
+    def _interfaces( self ):
+        return []
+
+    def _command( self, deadline ):
+        directory = self.directory
+        self.apiSocket = directory / 'api'
+        self.serialSocket = directory / 'serial'
+        self.vsockSocket = directory / 'vsock'
+        self.disk = Disk( self.image, directory, self.persistent, _remaining( deadline ) )
+        nics = self._interfaces()
+        cpu = 'boot=%d' % self.cpus + ( ',kvm_hyperv=on' if self.windows else '' )
+        cmd = [ str( self.executable ), '--api-socket', 'path=' + str( self.apiSocket ),
+                '--firmware', str( self.firmware ), '--cpus', cpu,
+                '--memory', 'size=%dM' % self.memory, '--console', 'off',
+                '--serial', 'socket=' + str( self.serialSocket ),
+                '--vsock', 'cid=3,socket=' + str( self.vsockSocket ),
+                '--disk', 'path=%s,image_type=%s' % ( self.disk.path, self.disk.kind ) ]
+        seed = self.seed
+        if seed is True:
+            seed = directory / 'seed.img'
+            _fat( seed, seedFiles( self.name, nics, self.username, self.sshKeys ) )
+        if seed:
+            cmd.append( 'path=%s,image_type=raw,readonly=on' % seed )
+        if nics:
+            cmd.append( '--net' )
+            cmd.extend( 'tap={tap},mac={mac},id={id},mtu={mtu}'.format( **nic ) for nic in nics )
+        return cmd
+
+    def start( self ):
+        "Apply one deadline to disk preparation, VMM startup and guest readiness."
+        if self.process:
+            self._checkProcess()
+            return
+        deadline = monotonic() + self.bootTimeout
+        if not os.access( self.executable, os.X_OK ) or not os.access( self.firmware, os.R_OK ):
+            raise PermissionError( 'Check Cloud Hypervisor and firmware permissions' )
+        if not os.access( '/dev/kvm', os.R_OK | os.W_OK ) or not Path( '/dev/kvm' ).is_char_device():
+            raise RuntimeError( 'VM nodes need /dev/kvm and nested KVM in a VM' )
+        self.directory = Path( tempfile.mkdtemp( prefix='cn-vm-', dir='/var/tmp' ) )
+        try:
+            self.state = 'starting'
+            cmd = self._command( deadline )
+            with ( self.directory / 'log' ).open( 'wb' ) as log:
+                self.process = Node.popen( self, cmd, stdin=subprocess.DEVNULL,
+                                           stdout=log, stderr=log )
+            self._wait( lambda t: self._api( 'info', timeout=t )[ 'state' ] == 'Running',
+                        deadline, 'guest boot' )
+            self.state = 'booted'
+            self._ready( deadline )
+        except BaseException:
+            self.shutdown( graceful=False )
+            raise
+
+    def _ready( self, deadline ):
+        "Optional guest readiness probe."
+
+    def shutdown( self, graceful=True ):
+        "Release disks only after the namespace-aware launcher exits."
+        process = self.process
+        if process and process.poll() is None:
+            if graceful:
+                try:
+                    self._api( 'power-button', timeout=2 )
+                    process.wait( timeout=8 )
+                except ( OSError, RuntimeError, http.client.HTTPException, subprocess.TimeoutExpired ):
+                    pass
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait( timeout=2 )
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait( timeout=3 )
+        self.process = None
+        if self.disk:
+            self.disk.close()
+            self.disk = None
+        if self.directory:
+            shutil.rmtree( self.directory )
+            self.directory = None
+        self.state = 'stopped'
+
+    def terminate( self ):
+        self.shutdown()
+        super().terminate()

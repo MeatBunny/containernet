@@ -212,6 +212,9 @@ class Node:
             # mnexec -i: it holds the namespaces of the node
             self.pid = int( re.search( chr( 1 ) + r'(\d+)', out ).group( 1 ) )
         self.waiting = False
+        self._setupShell()
+
+    def _setupShell( self ):
         # +m: disable job control notification
         self.cmd( 'unset HISTFILE; stty -echo; set +m' )
 
