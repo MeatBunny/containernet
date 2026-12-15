@@ -78,3 +78,17 @@ A failed download is not a fault of the product. `download-errors.txt` holds the
 `CHECK_LIMIT` also ends a try of a `sudo` command that is still running. The function prints the last lines of the log. If the last line shows that apt was in a download, the check ends with `INFRA`. Else the function returns the exit code 124, or 137 after a KILL. No try starts after `CHECK_LIMIT`: the check fails. The 30 seconds between `CHECK_LIMIT` and the time limit are for the report and the trap of the check. A check that needs more time to clean up lowers `CHECK_LIMIT` first, as check 40 does.
 
 A failure without a download error gets no second try. A host name that does not exist (NXDOMAIN) is a fault of the product. It also gets no second try.
+
+## Native VM checks
+
+On a fresh x86-64 test VM with nested KVM, run
+`make testall SUITE=checks PYTEST_ARGS='-k "67-cloud-hypervisor-install or 68-vm-node"'`
+as the normal user in the venv after the beta playbook install.
+Check 67 verifies the pinned assets, repeats the installation and
+rejects invalid checksums. Check 68 downloads a pinned Debian cloud
+image and guest-agent package, verifies their digests and prepares
+the guest offline. Allow several GiB of free disk and RAM for two
+1 GiB guests. It checks agent commands, disk isolation, network
+traffic, shaping, hotplug, shutdown and recovery. A skip for missing
+KVM provides no evidence of guest functionality. Enable nested KVM
+and repeat the check before accepting a release.

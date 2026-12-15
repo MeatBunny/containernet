@@ -22,6 +22,7 @@ from glob import glob
 from mininet.log import info
 from mininet.term import cleanUpScreens
 from mininet.node import LOGDIR
+from mininet.vm import cleanVMs, vmLabs
 from mininet.util import checkLab, labGroup
 
 def sh( cmd ):
@@ -115,6 +116,7 @@ def labs():
        tunnel or a cookie file"""
     found = { nameLab( args.rsplit( 'mininet:', 1 )[ 1 ] )
               for _pid, args in procs( SHELL ) }
+    found |= vmLabs()
     found |= { lab for _br, lab in bridges() }
     found |= { nameLab( node ) for _ipt, _table, _rule, node in fwRules() }
     for group in re.findall( r' group (\d+) ', co(
@@ -184,6 +186,8 @@ class Cleanup:
             sh( 'kill %s 2> /dev/null' % pids )
             time.sleep( 1 )
             sh( 'kill -9 %s 2> /dev/null' % pids )
+
+        cleanVMs( lab )
 
         # And kill off the sudo mnexec of util/m into these shells
         for pid, args in procs( r'^sudo (cgexec -g \S+ )?mnexec -a [0-9]+' ):

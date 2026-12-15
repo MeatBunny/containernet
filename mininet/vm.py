@@ -1,0 +1,638 @@
+"""Cloud Hypervisor guests and NoCloud disks for Containernet."""
+
+import base64
+from concurrent.futures import Future
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import http.client
+import ipaddress
+import json
+import math
+import os
+from pathlib import Path
+import re
+import select
+import shlex
+import shutil
+import socket
+import stat
+import struct
+import subprocess
+import threading
+from time import monotonic, sleep
+import uuid
+
+from mininet.node import Node
+from mininet.link import TCIntf
+
+
+_VM_ROOT = Path( '/var/tmp/containernet-vms' )
+
+
+def _private( path ):
+    attrs = path.lstat()
+    return attrs.st_uid == 0 and attrs.st_mode == stat.S_IFDIR | 0o700
+
+
+def _ownedVMs():
+    "Only accept our exact marker in a root-only directory with no symlinks."
+    if not _VM_ROOT.exists() or not _private( _VM_ROOT ):
+        return
+    for path in _VM_ROOT.iterdir():
+        if not re.fullmatch( r'vm-[0-9a-f]{32}', path.name ):
+            continue
+        try:
+            marker = path / 'owner'
+            if not _private( path ) or not stat.S_ISREG( marker.lstat().st_mode ):
+                continue
+            match = re.fullmatch( 'containernet-vm ' + path.name + ' ([a-z0-9]{2}|)',
+                                  marker.read_text( errors='replace' ) )
+            if match:
+                yield path, match.group( 1 )
+        except FileNotFoundError:
+            continue
+
+
+def vmLabs():
+    return { lab for _, lab in _ownedVMs() }
+
+
+def cleanVMs( lab ):
+    """Killing the node's PID 1 ends the guest. The launcher holds the
+       marker locked until exit. Never look for processes by binary name."""
+    for path, owner in _ownedVMs():
+        if owner != lab:
+            continue
+        try:
+            with ( path / 'owner' ).open() as lock:
+                deadline = monotonic() + 3
+                while True:
+                    try:
+                        fcntl.flock( lock, fcntl.LOCK_EX | fcntl.LOCK_NB )
+                        shutil.rmtree( path )
+                        break
+                    except BlockingIOError:
+                        if monotonic() >= deadline:
+                            break
+                        sleep( .05 )
+        except FileNotFoundError:
+            continue
+
+
+def _diskType( path ):
+    "Recognize a standalone qcow2 image, or a sector-aligned raw disk."
+    with open( path, 'rb' ) as stream:
+        header = stream.read( 104 )
+        size = os.fstat( stream.fileno() ).st_size
+    if header.startswith( b'QFI\xfb' ):
+        if len( header ) < 72 or int.from_bytes( header[ 4:8 ], 'big' ) not in ( 2, 3 ):
+            raise ValueError( 'Invalid qcow2 header' )
+        if any( header[ 8:20 ] ):
+            raise ValueError( 'A qcow2 backing file is not supported' )
+        return 'qcow2'
+    if size < 512 or size % 512:
+        raise ValueError( 'Expected a raw or qcow2 disk' )
+    return 'raw'
+
+
+def _file( path ):
+    path = Path( path ).resolve( strict=True )
+    if not stat.S_ISREG( path.stat().st_mode ) or ',' in str( path ):
+        raise ValueError( 'Expected a regular file with no comma in its path' )
+    return path
+
+
+class Disk:
+    "Hold a shared lock during copy or an exclusive lock throughout persistent use."
+
+    def __init__( self, image, directory, persistent=False, timeout=120 ):
+        image = _file( image )
+        self.path = image if persistent else directory / 'guest.img'
+        self.lock = image.open( 'r+b' if persistent else 'rb' )
+        try:
+            mode = fcntl.LOCK_EX if persistent else fcntl.LOCK_SH
+            fcntl.flock( self.lock, mode | fcntl.LOCK_NB )
+            self.kind = _diskType( image )
+            if not persistent:
+                subprocess.run( [ 'cp', '--reflink=auto', '--sparse=always', '--',
+                                  image, self.path ], check=True, timeout=timeout )
+                self.lock.close()
+        except BaseException:
+            self.lock.close()
+            if not persistent:
+                self.path.unlink( missing_ok=True )
+            raise
+
+    def close( self ):
+        self.lock.close()
+
+
+def _longName( name, alias ):
+    "VFAT entries precede the 8.3 name, last group of 13 characters first."
+    checksum = 0
+    for byte in alias:
+        checksum = ( ( checksum >> 1 ) + ( ( checksum & 1 ) << 7 ) + byte ) & 255
+    raw = name.encode( 'utf-16-le' ) + b'\0\0'
+    count = ( len( raw ) + 25 ) // 26
+    for index in reversed( range( count ) ):
+        part = raw[ 26 * index:26 * ( index + 1 ) ].ljust( 26, b'\xff' )
+        order = index + 1 | ( 0x40 if index == count - 1 else 0 )
+        yield struct.pack( '<B10sBBB12sxx4s', order, part[ :10 ], 15, 0, checksum,
+                           part[ 10:22 ], part[ 22: ] )
+
+
+def _fat( path, files ):
+    """A 1.44 MiB FAT12 volume. One reserved sector, two nine-sector
+       FATs, 224 root entries and one sector per data cluster."""
+    image = bytearray( 2880 * 512 )
+    label = b'cidata     '
+    struct.pack_into( '<3s8sHBHBHHBHHHII3BI11s8s', image, 0,
+                      b'\xeb\x3c\x90', b'MSDOS5.0', 512, 1, 1, 2, 224, 2880,
+                      0xf0, 9, 18, 2, 0, 0, 0, 0, 0x29, 1, label, b'FAT12   ' )
+    image[ 510:512 ] = b'\x55\xaa'
+    root = bytearray( struct.pack( '<11sB20x', label, 8 ) )
+    fat = bytearray( 9 * 512 )
+    fat[ :3 ] = b'\xf0\xff\xff'
+    cluster = 2
+    for number, ( name, data ) in enumerate( files.items(), 1 ):
+        alias = ( 'FILE%04dDAT' % number ).encode()
+        for entry in _longName( name, alias ):
+            root.extend( entry )
+        root.extend( struct.pack( '<11sB14xHI', alias, 32, cluster, len( data ) ) )
+        offset = ( 33 + cluster - 2 ) * 512
+        if not data or offset + len( data ) > len( image ) or len( root ) > 224 * 32:
+            raise ValueError( 'Invalid NoCloud seed size' )
+        image[ offset:offset + len( data ) ] = data
+        end = cluster + ( len( data ) + 511 ) // 512
+        while cluster < end:
+            value = cluster + 1 if cluster + 1 < end else 0xfff
+            pos = cluster * 3 // 2
+            value <<= 4 * ( cluster % 2 )
+            fat[ pos ] |= value & 255
+            fat[ pos + 1 ] |= value >> 8
+            cluster += 1
+    image[ 512:10 * 512 ] = image[ 10 * 512:19 * 512 ] = fat
+    image[ 19 * 512:19 * 512 + len( root ) ] = root
+    path.write_bytes( image )
+
+
+_AGENT = """[Unit]
+Description=Containernet guest command service
+ConditionPathIsExecutable=/usr/sbin/qemu-ga
+
+[Service]
+ExecStart=/usr/sbin/qemu-ga -m vsock-listen -p 3:9000
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def _shell( args ):
+    if len( args ) == 1 and isinstance( args[ 0 ], ( list, tuple ) ):
+        return shlex.join( [ str( arg ) for arg in args[ 0 ] ] )
+    return ' '.join( str( arg ) for arg in args )
+
+
+def _exchange( sock, deadline, request ):
+    sock.settimeout( _remaining( deadline ) )
+    sock.sendall( request + b'\n' )
+    data = bytearray()
+    while not data.endswith( b'\n' ):
+        sock.settimeout( _remaining( deadline ) )
+        chunk = sock.recv( 65536 )
+        if not chunk:
+            raise ConnectionError( 'Guest agent disconnected' )
+        data.extend( chunk )
+        if len( data ) > 64 * 1024 * 1024:
+            raise ValueError( 'Oversized guest agent reply' )
+    return data
+
+
+@contextmanager
+def _agent( path, deadline ):
+    with _connect( path, _remaining( deadline ) ) as sock:
+        if not _exchange( sock, deadline, b'CONNECT 9000' ).startswith( b'OK ' ):
+            raise ConnectionError( 'No qemu-ga listener on vsock port 9000' )
+        yield sock
+
+
+def _rpc( sock, deadline, operation, arguments=None ):
+    request = json.dumps( dict( execute=operation, arguments=arguments or {} ) )
+    reply = json.loads( _exchange( sock, deadline, request.encode() ) )
+    if 'error' in reply:
+        raise RuntimeError( '%s: %s' % ( operation, reply[ 'error' ] ) )
+    return reply[ 'return' ]
+
+
+def seedFiles( hostname, interfaces, username=None, sshKeys=(), agent=True ):
+    "Build JSON (a YAML subset) for NoCloud, with addresses matched by MAC."
+    meta = { 'instance-id': str( uuid.uuid4() ), 'local-hostname': hostname }
+    user = { 'hostname': hostname }
+    if agent:
+        user[ 'write_files' ] = [ dict( path='/etc/systemd/system/containernet-agent.service',
+                                        content=_AGENT ) ]
+        user[ 'runcmd' ] = [ [ 'systemctl', 'daemon-reload' ],
+                             [ 'systemctl', 'enable', '--now', 'containernet-agent.service' ] ]
+    if username:
+        user[ 'user' ] = { 'name': username }
+    if sshKeys:
+        user[ 'ssh_authorized_keys' ] = [ sshKeys ] if isinstance( sshKeys, str ) else list( sshKeys )
+    ethernets = {}
+    for nic in interfaces:
+        config = { 'match': { 'macaddress': nic[ 'mac' ] }, 'mtu': nic[ 'mtu' ] }
+        if nic.get( 'ip' ):
+            config[ 'addresses' ] = [ str( ipaddress.ip_interface( nic[ 'ip' ] ) ) ]
+        else:
+            config[ 'dhcp4' ] = True
+            config[ 'optional' ] = True
+        ethernets[ nic[ 'id' ] ] = config
+    return { 'meta-data': json.dumps( meta ).encode(),
+             'user-data': b'#cloud-config\n' + json.dumps( user ).encode(),
+             'network-config': json.dumps( dict( version=2, ethernets=ethernets ) ).encode() }
+
+
+def _remaining( deadline ):
+    seconds = deadline - monotonic()
+    if seconds <= 0:
+        raise TimeoutError( 'VM deadline expired' )
+    return seconds
+
+
+def _timeout( seconds ):
+    if not isinstance( seconds, ( int, float ) ) or not math.isfinite( seconds ) or seconds <= 0:
+        raise ValueError( 'Expected a positive finite timeout' )
+    return seconds
+
+
+def _connect( path, timeout ):
+    sock = socket.socket( socket.AF_UNIX )
+    try:
+        sock.settimeout( timeout )
+        sock.connect( str( path ) )
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+class VMIntf( TCIntf ):
+    "Keep the guest address in the topology and off the namespace veth."
+
+    def setIP( self, ipstr, prefixLen=8, overwrite=True ):
+        address = ipstr if '/' in ipstr else '%s/%s' % ( ipstr, prefixLen )
+        interface = ipaddress.ip_interface( address )
+        self.ip = str( interface.ip )
+        self.prefixLen = interface.network.prefixlen
+        return ''
+
+    def updateIP( self ):
+        return self.ip
+
+    def updateAddr( self ):
+        return self.ip, self.mac
+
+
+class CloudHypervisor( Node ):
+    """A KVM guest. The private shell holds the namespaces, while the
+       guest and the host side of the link use separate command paths."""
+
+    def __init__( self, name, image, cpus=2, memory=1024, persistent=False,
+                  firmware='/usr/local/share/cloud-hypervisor/CLOUDHV.fd',
+                  executable='/usr/local/bin/cloud-hypervisor', seed=True,
+                  username=None, sshKeys=(), bootTimeout=120, windows=False,
+                  agent=None, commandTimeout=30, inNamespace=True, privatePids=True, **params ):
+        if not inNamespace or not privatePids or params.get( 'privateDirs' ):
+            raise ValueError( 'VMs need isolated namespaces and no privateDirs' )
+        if type( cpus ) is not int or not 1 <= cpus <= 255:
+            raise ValueError( 'cpus must be an integer from 1 to 255' )
+        if type( memory ) is not int or memory <= 0:
+            raise ValueError( 'memory must be a positive integer in MiB' )
+        self.bootTimeout = _timeout( bootTimeout )
+        self.cpus, self.memory = cpus, memory
+        self.image, self.persistent = _file( image ), persistent
+        self.executable, self.firmware = _file( executable ), _file( firmware )
+        self.seed = seed if seed in ( True, False, None ) else _file( seed )
+        self.username, self.sshKeys, self.windows = username, sshKeys, windows
+        self.directory = self.process = self.disk = None
+        self.apiSocket = self.serialSocket = self.vsockSocket = None
+        self.agent = seed is True and not windows if agent is None else agent
+        self.commandTimeout = _timeout( commandTimeout )
+        self.lastExitCode = None
+        self.taps = {}
+        self.removing = set()
+        self.state = 'created'
+        super().__init__( name, inNamespace=True, privatePids=True, **params )
+
+    def _setupShell( self ):
+        "The namespace holder never accepts commands on its terminal."
+
+    def netPexec( self, cmd, timeout=10 ):
+        "Run an argument vector inside the node namespaces."
+        process = Node.popen( self, cmd, stdin=subprocess.DEVNULL, text=True )
+        try:
+            out, err = process.communicate( timeout=timeout )
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
+        return out, err, process.returncode
+
+    def netCmd( self, *args, **kwargs ):
+        cmd = ' '.join( str( arg ) for arg in args )
+        out, err, _code = self.netPexec( [ 'sh', '-c', cmd ], **kwargs )
+        return out + err
+
+    def popen( self, *args, **kwargs ):
+        raise NotImplementedError( 'Guest popen is unavailable' )
+
+    def _api( self, operation, body=None, timeout=3 ):
+        client = http.client.HTTPConnection( 'localhost' )
+        try:
+            client.sock = _connect( self.apiSocket, timeout )
+            client.request( 'GET' if operation == 'info' else 'PUT',
+                            '/api/v1/vm.' + operation,
+                            None if body is None else json.dumps( body ),
+                            { 'Content-Type': 'application/json' } )
+            response = client.getresponse()
+            data = response.read()
+            if not 200 <= response.status < 300:
+                raise RuntimeError( '%s: %s' % ( operation, data.decode( errors='replace' ) ) )
+            return json.loads( data ) if data else {}
+        finally:
+            client.close()
+
+    def _checkProcess( self ):
+        if self.process is None:
+            raise RuntimeError( 'VM is not running' )
+        if self.process.poll() is not None:
+            self.state = 'exited'
+            log = ( self.directory / 'log' ).read_text( errors='replace' )
+            raise RuntimeError( 'Cloud Hypervisor exited (%s): %s' %
+                                ( self.process.returncode, log[ -1500: ] ) )
+
+    def _wait( self, ready, deadline, description ):
+        reason = ''
+        while monotonic() < deadline:
+            self._checkProcess()
+            try:
+                if ready( min( 2, _remaining( deadline ) ) ):
+                    return
+            except ( OSError, http.client.HTTPException ) as exc:
+                reason = str( exc )
+            sleep( min( .1, max( 0, deadline - monotonic() ) ) )
+        raise TimeoutError( '%s timed out waiting for %s. %s' % ( self.name, description, reason ) )
+
+    def config( self, **params ):
+        "Guest addresses are set in the seed. Only bring up loopback here."
+        self._net( 'ip', 'link', 'set', 'lo', 'up' )
+        return {}
+
+    def _net( self, *cmd ):
+        timeout = 10
+        if self.state == 'starting':
+            timeout = min( timeout, _remaining( self.bootDeadline ) )
+        out, err, code = self.netPexec( list( cmd ), timeout=timeout )
+        if code:
+            raise RuntimeError( '%s: %s' % ( ' '.join( cmd ), err ) )
+        return out
+
+    def guestMac( self, port ):
+        "Use a stable locally administered address for each lab, node and port."
+        key = ( '%s:%d' % ( self.labName, port ) ).encode()
+        return '02:' + hashlib.blake2s( key, digest_size=5 ).digest().hex( ':' )
+
+    def _tap( self, intf ):
+        port = self.ports[ intf ]
+        tap = 'tap%d' % port
+        dev = intf.name
+        if 'mtu' in intf.params:
+            self._net( 'ip', 'link', 'set', dev, 'mtu', str( intf.params[ 'mtu' ] ) )
+        mtu = json.loads( self._net( 'ip', '-j', 'link', 'show', dev ) )[ 0 ][ 'mtu' ]
+        self._net( 'ip', 'tuntap', 'add', tap, 'mode', 'tap' )
+        self.taps[ intf ] = tap
+        self._net( 'ip', 'link', 'set', tap, 'mtu', str( mtu ), 'up' )
+        for src, dst in ( ( dev, tap ), ( tap, dev ) ):
+            self._net( 'tc', 'qdisc', 'add', 'dev', src, 'clsact' )
+            self._net( 'tc', 'filter', 'add', 'dev', src, 'ingress', 'matchall',
+                       'action', 'mirred', 'egress', 'redirect', 'dev', dst )
+        return dict( id='nic%d' % port, tap=tap, mac=intf.mac, mtu=mtu )
+
+    def _present( self, device, timeout ):
+        return device in self._api( 'info', timeout=timeout )[ 'device_tree' ]
+
+    def attachNIC( self, intf ):
+        "Wire the tap before exposing it to the running guest."
+        self._checkProcess()
+        nic = self._tap( intf )
+        device = nic[ 'id' ]
+        self._api( 'add-net', nic )
+        self._wait( lambda t: self._present( device, t ),
+                    monotonic() + 10, 'attachment of ' + device )
+
+    def detachNIC( self, intf ):
+        "ACPI removal is asynchronous. Leave the link intact until it completes."
+        if intf not in self.taps:
+            return
+        device = 'nic%d' % self.ports[ intf ]
+        if self.process and self.process.poll() is None and self._present( device, 3 ):
+            if intf not in self.removing:
+                self._api( 'remove-device', { 'id': device } )
+                self.removing.add( intf )
+            self._wait( lambda t: not self._present( device, t ),
+                        monotonic() + 10, 'removal of ' + device )
+        self._net( 'ip', 'tuntap', 'del', self.taps[ intf ], 'mode', 'tap' )
+        self.removing.discard( intf )
+        del self.taps[ intf ]
+
+    def _interfaces( self ):
+        nics = []
+        for intf in self.intfList():
+            nic = self._tap( intf )
+            if intf.ip:
+                nic[ 'ip' ] = '%s/%s' % ( intf.ip, intf.prefixLen )
+            nics.append( nic )
+        return nics
+
+    def _command( self, deadline ):
+        directory = self.directory
+        self.apiSocket = directory / 'api'
+        self.serialSocket = directory / 'serial'
+        self.vsockSocket = directory / 'vsock'
+        self.disk = Disk( self.image, directory, self.persistent, _remaining( deadline ) )
+        nics = self._interfaces()
+        cpu = 'boot=%d' % self.cpus + ( ',kvm_hyperv=on' if self.windows else '' )
+        cmd = [ str( self.executable ), '--api-socket', 'path=' + str( self.apiSocket ),
+                '--firmware', str( self.firmware ), '--cpus', cpu,
+                '--memory', 'size=%dM' % self.memory, '--console', 'off',
+                '--serial', 'socket=' + str( self.serialSocket ),
+                '--vsock', 'cid=3,socket=' + str( self.vsockSocket ),
+                '--disk', 'path=%s,image_type=%s' % ( self.disk.path, self.disk.kind ) ]
+        seed = self.seed
+        if seed is True:
+            seed = directory / 'seed.img'
+            _fat( seed, seedFiles( self.name, nics, self.username, self.sshKeys, self.agent ) )
+        if seed:
+            cmd.append( 'path=%s,image_type=raw,readonly=on' % seed )
+        if nics:
+            cmd.append( '--net' )
+            cmd.extend( 'tap={tap},mac={mac},id={id},mtu={mtu}'.format( **nic ) for nic in nics )
+        return cmd
+
+    def start( self ):
+        "Apply one deadline to disk preparation, VMM startup and guest readiness."
+        if self.process:
+            self._checkProcess()
+            return
+        self.bootDeadline = deadline = monotonic() + self.bootTimeout
+        if not os.access( self.executable, os.X_OK ) or not os.access( self.firmware, os.R_OK ):
+            raise PermissionError( 'Check Cloud Hypervisor and firmware permissions' )
+        if not os.access( '/dev/kvm', os.R_OK | os.W_OK ) or not Path( '/dev/kvm' ).is_char_device():
+            raise RuntimeError( 'VM nodes need /dev/kvm and nested KVM in a VM' )
+        _VM_ROOT.mkdir( mode=0o700, exist_ok=True )
+        if not _private( _VM_ROOT ):
+            raise PermissionError( 'Unsafe Containernet VM directory' )
+        directory = _VM_ROOT / ( 'vm-' + uuid.uuid4().hex )
+        directory.mkdir( mode=0o700 )
+        self.directory = directory
+        try:
+            self.state = 'starting'
+            with ( directory / 'owner' ).open( 'x' ) as marker, ( directory / 'log' ).open( 'wb' ) as log:
+                fcntl.flock( marker, fcntl.LOCK_EX )
+                marker.write( 'containernet-vm %s %s' % ( directory.name, self.lab ) )
+                marker.flush()
+                cmd = self._command( deadline )
+                _remaining( deadline )
+                self.process = Node.popen( self, cmd, stdin=subprocess.DEVNULL,
+                                           pass_fds=( marker.fileno(), ), stdout=log, stderr=log )
+            self._wait( lambda t: self._api( 'info', timeout=t )[ 'state' ] == 'Running',
+                        deadline, 'guest boot' )
+            self.state = 'booted'
+            self._ready( deadline )
+        except BaseException:
+            self.shutdown( graceful=False )
+            raise
+
+    def serial( self, timeout=None ):
+        "Connect to the serial port even when no guest agent is available."
+        self._checkProcess()
+        return _connect( self.serialSocket, timeout )
+
+    def _ready( self, deadline ):
+        if self.agent:
+            def ping( timeout ):
+                end = monotonic() + timeout
+                with _agent( self.vsockSocket, end ) as sock:
+                    _rpc( sock, end, 'guest-ping' )
+                return True
+            self._wait( ping, deadline, 'qemu-ga on vsock 3:9000' )
+            self.state = 'ready'
+
+    def _requireAgent( self ):
+        self._checkProcess()
+        if self.state != 'ready':
+            raise RuntimeError( 'Guest commands require qemu-ga. Use serial() for this guest.' )
+
+    def pexec( self, *args, timeout=None, **_kwargs ):
+        "Run a bounded guest command and return stdout, stderr and status."
+        self._requireAgent()
+        seconds = self.commandTimeout if timeout is None else _timeout( timeout )
+        deadline = monotonic() + seconds
+        cmd = _shell( args )
+        with _agent( self.vsockSocket, deadline ) as sock:
+            result = _rpc( sock, deadline, 'guest-exec', {
+                'path': '/usr/bin/timeout', 'arg': [ '-k', '1', str( seconds ), '/bin/sh', '-c', cmd ],
+                'capture-output': True } )
+            while True:
+                status = _rpc( sock, deadline, 'guest-exec-status', { 'pid': result[ 'pid' ] } )
+                if status[ 'exited' ]:
+                    break
+                sleep( min( .05, _remaining( deadline ) ) )
+        if status.get( 'out-truncated' ) or status.get( 'err-truncated' ):
+            raise RuntimeError( 'Guest agent truncated command output' )
+
+        def output( key ):
+            return base64.b64decode( status.get( key, '' ) ).decode( errors='replace' )
+
+        code = status.get( 'exitcode', 128 + status.get( 'signal', 0 ) )
+        self.lastExitCode = code
+        return output( 'out-data' ), output( 'err-data' ), code
+
+    def cmd( self, *args, **kwargs ):
+        out, err, _ = self.pexec( *args, **kwargs )
+        return out + err
+
+    def sendCmd( self, *args, **kwargs ):
+        "Wake the CLI poller when guest-exec-status has the entire output."
+        self._requireAgent()
+        if self.waiting:
+            raise RuntimeError( 'A guest command is already pending' )
+        self.lastCmd = _shell( args )
+        self.waiting = True
+        self.stdout, wake = socket.socketpair()
+        self.outToNode[ self.stdout.fileno() ] = self
+        result = self._result = Future()
+
+        def execute():
+            with wake:
+                try:
+                    result.set_result( self.cmd( *args, **kwargs ) )
+                except BaseException as exc:
+                    result.set_exception( exc )
+                # Closing the socket wakes poll() even for empty output.
+
+        threading.Thread( target=execute, daemon=True ).start()
+
+    def _finishCommand( self ):
+        if self.waiting:
+            self.waiting = False
+            self.outToNode.pop( self.stdout.fileno(), None )
+            self.stdout.close()
+            self.stdout = self.stdin
+
+    def monitor( self, timeoutms=None, findPid=True ):
+        if not self.waiting:
+            return ''
+        timeout = None if timeoutms is None or timeoutms < 0 else timeoutms / 1000
+        if not select.select( [ self.stdout ], [], [], timeout )[ 0 ]:
+            return ''
+        self._finishCommand()
+        return self._result.result()
+
+    def write( self, data ):
+        "Never send CLI input to the namespace holder."
+        if data == chr( 3 ):
+            self._finishCommand()
+
+    def shutdown( self, graceful=True ):
+        "Release disks only after the namespace-aware launcher exits."
+        process = self.process
+        if process and process.poll() is None:
+            if graceful:
+                try:
+                    self._api( 'power-button', timeout=2 )
+                    process.wait( timeout=8 )
+                except ( OSError, RuntimeError, http.client.HTTPException, subprocess.TimeoutExpired ):
+                    pass
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait( timeout=2 )
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait( timeout=3 )
+        self.process = None
+        if self.disk:
+            self.disk.close()
+            self.disk = None
+        if self.directory:
+            shutil.rmtree( self.directory )
+            self.directory = None
+        self.state = 'stopped'
+
+    def terminate( self ):
+        self._finishCommand()
+        self.shutdown()
+        super().terminate()

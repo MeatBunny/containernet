@@ -89,6 +89,7 @@ from mininet.log import info, error, debug, output, warn
 from mininet.node import ( Node, Docker, Host, OVSKernelSwitch,
                            DefaultController, Controller, OVSSwitch )
 from mininet.nodelib import NAT
+from mininet.vm import CloudHypervisor, VMIntf
 from mininet.link import Link, Intf
 from mininet.util import ( quietRun, errRun, errFail, fixLimits, numCores,
                            ensureRoot, macColonHex, netParse,
@@ -459,21 +460,37 @@ class Mininet:
             options.setdefault( 'port2', port2 )
         if self.intf is not None:
             options.setdefault( 'intf', self.intf )
+        for side, node in ( ( '1', node1 ), ( '2', node2 ) ):
+            if isinstance( node, CloudHypervisor ):
+                options[ 'cls' + side ] = VMIntf
+                end = dict( options.get( 'params' + side ) or {} )
+                port = options.get( 'port' + side, end.get( 'port', node.newPort() ) )
+                if not node.intfs:
+                    if node.params.get( 'mac' ):
+                        options.setdefault( 'addr' + side, node.params[ 'mac' ] )
+                    end.setdefault( 'ip', node.params.get( 'ip' ) )
+                    options[ 'params' + side ] = end
+                options.setdefault( 'addr' + side, node.guestMac( port ) )
         # Set default MAC - this should probably be in Link
         options.setdefault( 'addr1', self.randMac() )
         options.setdefault( 'addr2', self.randMac() )
         cls = self.link if cls is None else cls
         link = cls( node1, node2, **options )
 
-        # Allow to add links at runtime
-        # (needs attach method provided by OVSSwitch)
-        # Before start(), OVSSwitch.start() adds all ports itself
-        if isinstance( node1, OVSSwitch ) and node1.started:
-            node1.attach(link.intf1)
-        if isinstance( node2, OVSSwitch ) and node2.started:
-            node2.attach(link.intf2)
-
         self.links.append( link )
+        try:
+            # A running switch needs its port before the guest sees the NIC.
+            for intf in ( link.intf1, link.intf2 ):
+                node = intf.node
+                if isinstance( node, OVSSwitch ) and node.started:
+                    node.attach( intf )
+            for intf in ( link.intf1, link.intf2 ):
+                node = intf.node
+                if isinstance( node, CloudHypervisor ) and node.process:
+                    node.attachNIC( intf )
+        except BaseException:
+            self.delLink( link )
+            raise
         return link
 
     def removeLink(self, link=None, node1=None, node2=None):
@@ -509,6 +526,9 @@ class Mininet:
         "Remove a link from this network"
         if not any( link is current for current in self.links ):
             raise ValueError( 'Link does not belong to this network' )
+        for intf in ( link.intf1, link.intf2 ):
+            if intf and isinstance( intf.node, CloudHypervisor ):
+                intf.node.detachNIC( intf )
         link.delete()
         self.links.remove( link )
 
@@ -1189,6 +1209,35 @@ class Containernet( Mininet ):
         # addExternal(): caller name (e.g. Docker network) -> key in externals
         self._externalNames = {}
         Mininet.__init__(self, *args, **params)
+
+    def addVM( self, name, image, **params ):
+        "Register an isolated guest. Boot it after the switches start."
+        if name in self.nameToNode:
+            raise ValueError( 'Duplicate node ' + name )
+        return self.addHost( name, cls=CloudHypervisor, image=image, **params )
+
+    def removeVM( self, name ):
+        "Remove a guest and its links, accepting the object or its name."
+        vm = self.nameToNode.get( name ) if isinstance( name, str ) else name
+        if not isinstance( vm, CloudHypervisor ) or vm not in self.hosts:
+            return False
+        vm.shutdown()
+        return self.removeHost( vm )
+
+    def start( self ):
+        "Start the switches and their ports before booting guests."
+        guests = [ h for h in self.hosts if isinstance( h, CloudHypervisor ) ]
+        try:
+            super().start()
+            for vm in guests:
+                vm.start()
+        except BaseException:
+            if guests:
+                try:
+                    self.stop()
+                except Exception as exc:
+                    error( 'Cleanup after failed VM startup: %s\n' % exc )
+            raise
 
     def addDocker( self, name, cls=Docker, **params ):
         """
