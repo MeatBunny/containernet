@@ -581,6 +581,14 @@ class CloudHypervisor( Node ):
             request.update( path=r'C:\Windows\System32\cmd.exe', arg=[ '/d', '/q', '/k', 'echo off' ] )
             request[ 'input-data' ] = base64.b64encode( script.encode() ).decode()
         with self._agent( deadline ) as sock:
+            if self.windows:
+                # Waiting for COM1 and synchronizing the agent use the same deadline.
+                millis = math.ceil( _remaining( deadline ) * 1000 )
+                if millis >= 0xffffffff:
+                    raise ValueError( 'Windows timeout must be below 4294967295 ms' )
+                line = subprocess.list2cmdline( [ request[ 'path' ], *request[ 'arg' ] ] )
+                request.update( path=r'C:\Program Files\QGA\cnet-timeout.exe',
+                                arg=[ str( millis ), line ] )
             result = _rpc( sock, deadline, 'guest-exec', request )
             while True:
                 status = _rpc( sock, deadline, 'guest-exec-status', { 'pid': result[ 'pid' ] } )

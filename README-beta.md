@@ -445,7 +445,7 @@ and connect it with `net.addLink()` before `net.start()`. A VM defaults
 to two vCPUs, 1 GiB RAM and a disposable copy of the disk. Managed
 Linux guests need cloud-init and qemu-guest-agent in the image.
 Prepared [Windows guests](doc/vm-integration.md#windows-guest-commands)
-can use the QEMU Guest Agent on COM1.
+use the QEMU Guest Agent on COM1 and need `cnet-timeout.exe` for guest commands.
 See [the VM guide](doc/vm-integration.md#native-vm-nodes) for disk
 preparation, serial access, hotplug and cleanup. The runnable example
 is [examples/chvm.py](examples/chvm.py).

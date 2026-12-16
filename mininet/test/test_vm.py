@@ -219,14 +219,18 @@ def testWindowsAgent( monkeypatch ):
     assert sock.sendall.call_args_list[ 0 ].args[ 0 ].startswith( b'\xff' )
     with pytest.raises( RuntimeError, match='COM1' ):
         vm.serial()
+    helper = r'C:\Program Files\QGA\cnet-timeout.exe'
+    monkeypatch.setattr( 'mininet.vm.monotonic', lambda: 10 )
     assert vm.pexec( 'echo "test argument"&exit /b 23' ) == ( '', '', 23 )
     command = json.loads( sock.sendall.call_args_list[ -2 ].args[ 0 ] )[ 'arguments' ]
-    assert command[ 'path' ].endswith( 'cmd.exe' )
+    assert command[ 'path' ] == helper
+    assert command[ 'arg' ] == [ '3000', r'C:\Windows\System32\cmd.exe /d /q /k "echo off"' ]
     assert base64.b64decode( command[ 'input-data' ] ).splitlines()[ 0 ] == b'echo "test argument"&exit /b 23'
     path = r'C:\Program Files\example.exe'
-    assert vm.pexec( [ path, 'one argument' ] ) == ( '', '', 0 )
+    assert vm.pexec( [ path, 'one argument' ], timeout=.125 ) == ( '', '', 0 )
     command = json.loads( sock.sendall.call_args_list[ -2 ].args[ 0 ] )[ 'arguments' ]
-    assert command == { 'path': path, 'arg': [ 'one argument' ], 'capture-output': True }
+    assert command == { 'path': helper, 'arg': [ '125', '"%s" "one argument"' % path ],
+                        'capture-output': True }
 
 
 def testAgentDeadline():

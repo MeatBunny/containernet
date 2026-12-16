@@ -60,5 +60,40 @@ without a guest NIC. The service ran as SYSTEM.
 The agent returned two stdout lines, separate stderr and status 23.
 A longer command returned 18,000 bytes. After an incomplete request,
 20 consecutive reconnects synchronized and answered guest-ping.
-Three concurrent calls returned their own output. A command that
-timed out on the host wrote a file in the guest afterwards.
+Three concurrent calls returned their own output.
+
+## Windows command timeouts
+
+Before the guest helper was added, a command and its child both wrote
+files after the host timed out. With `cnet-timeout.exe`, both started
+and neither completed its delayed write. This held for shell commands
+and argument lists on Windows Server 2025 Core.
+
+To repeat the check, use a running [prepared Windows guest](vm-integration.md#windows-guest-commands)
+named `vm`. Each process writes a file immediately and would append a
+second line about six seconds later. The timeout is three seconds.
+
+```python
+from time import sleep
+from uuid import uuid4
+
+prefix = 'C:\\Windows\\Temp\\' + uuid4().hex
+
+def delayed(name):
+    file = prefix + name
+    return f'echo started>{file}&ping -n 7 127.0.0.1 >nul&echo late>>{file}'
+
+child = 'start "" /b cmd.exe /d /s /c "' + delayed('child') + '"'
+try:
+    try:
+        vm.pexec(child + '\r\n' + delayed('parent'), timeout=3)
+    except TimeoutError:
+        pass
+    else:
+        raise AssertionError('Expected a timeout')
+    sleep(7)
+    for name in ('parent', 'child'):
+        assert vm.cmd('type ' + prefix + name).strip() == 'started'
+finally:
+    vm.cmd('del ' + prefix + 'parent ' + prefix + 'child')
+```

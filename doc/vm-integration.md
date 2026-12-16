@@ -114,16 +114,29 @@ Cloud images often lock password login. A managed guest reaches
 
 ### Windows guest commands
 
-Use a prepared image with COM1 free. Windows Emergency Management
+The helper requires Windows 10 or later, or Windows Server 2016 or later.
+Prepare the image with COM1 free. Windows Emergency Management
 Services (EMS) and its Special Administration Console (SAC) must be
 off on that port. The Windows agent uses ISA serial. It needs no
 SSH service, network adapter or vsock driver.
 
-In the guest, put the x64 QEMU Guest Agent files from the virtio-win
-MSI in `C:\Program Files\QGA`, including the DLLs and both spawn helpers.
-Keep this directory writable only by administrators and SYSTEM. From an
-elevated Command Prompt, configure the stopped `qemu-ga` service. For
-a new service, replace `config` with `create`.
+Windows commands require `cnet-timeout.exe`, including on images prepared
+with earlier versions of Containernet. On a build machine with the
+MinGW-w64 x64 C compiler, build the [guest helper](../util/cnet-timeout.c)
+from the repository root.
+
+```bash
+mkdir -p build
+x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -Os -municode -s \
+    -Wl,--no-insert-timestamp -o build/cnet-timeout.exe util/cnet-timeout.c
+```
+
+Copy `build/cnet-timeout.exe` into `C:\Program Files\QGA` in the guest alongside
+the x64 QEMU Guest Agent files from the virtio-win MSI, including its
+DLLs and both spawn helpers. Keep this directory writable only by
+administrators and SYSTEM. An existing agent on COM1 needs no service
+changes. Otherwise, configure the stopped `qemu-ga` service from an
+elevated Command Prompt. For a new service, replace `config` with `create`.
 
 ```bat
 sc.exe config qemu-ga start= auto binPath= "\"C:\Program Files\QGA\qemu-ga.exe\" -d -m isa-serial -p COM1 -t \"C:\Program Files\QGA\""
@@ -146,8 +159,17 @@ finally:
 Commands run with the service account's privileges, normally SYSTEM.
 Strings run in a fresh `cmd.exe`. Pass a list with the full executable
 path and arguments to run a program directly. Windows output retains
-CRLF line endings. A timeout stops the caller's wait. The Windows
-process can continue running. COM1 carries one command at a time.
+CRLF line endings. COM1 carries one command at a time.
+
+The timeout includes waiting for COM1. The helper gives the command
+the remaining time in a Windows Job Object. On timeout, Windows ends
+the command and its descendants even if the host has disconnected.
+The host can raise `TimeoutError` before Windows finishes stopping them.
+When the command exits normally, the helper also stops any children
+still in the job. Use a Windows service for long-running background work.
+The [Windows timeout check](vm-experiments.md#windows-command-timeouts)
+verifies that both a parent and child process stop.
+
 For console access instead, prepare the image with a serial console
 and the agent disabled, and use `agent=False`.
 
