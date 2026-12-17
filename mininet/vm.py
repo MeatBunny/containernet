@@ -542,7 +542,8 @@ class CloudHypervisor( Node ):
             with _connect( self.serialSocket, _remaining( deadline ) ) as sock:
                 token = monotonic_ns()
                 sync = dict( execute='guest-sync-delimited', arguments=dict( id=token ) )
-                _exchange( sock, deadline, b'\xff' + json.dumps( sync ).encode(), sync=token )
+                # End a truncated JSON string before sending the sync request.
+                _exchange( sock, deadline, b'\xff\n' + json.dumps( sync ).encode(), sync=token )
                 yield sock
         finally:
             self._serialLock.release()

@@ -216,7 +216,9 @@ def testWindowsAgent( monkeypatch ):
     vm._ready( monotonic() + 3 )
     assert vm.state == 'ready'
     assert connect.call_args.args[ 0 ] == vm.serialSocket
-    assert sock.sendall.call_args_list[ 0 ].args[ 0 ].startswith( b'\xff' )
+    reset, sync = sock.sendall.call_args_list[ 0 ].args[ 0 ].splitlines()
+    assert reset == b'\xff'
+    assert json.loads( sync ) == { 'execute': 'guest-sync-delimited', 'arguments': { 'id': 11 } }
     with pytest.raises( RuntimeError, match='COM1' ):
         vm.serial()
     helper = r'C:\Program Files\QGA\cnet-timeout.exe'

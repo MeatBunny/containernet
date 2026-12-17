@@ -62,12 +62,24 @@ A longer command returned 18,000 bytes. After an incomplete request,
 20 consecutive reconnects synchronized and answered guest-ping.
 Three concurrent calls returned their own output.
 
+On Windows Server 2025 Standard Evaluation with Desktop Experience,
+the first boot after moving the disk from QEMU to Cloud Hypervisor
+did not answer on COM1 within 135 seconds. After a clean shutdown
+and restart, the agent answered in 15 seconds. Explorer and the
+taskbar started, and a signed-in user could open a window on the
+640 × 480 desktop. A virtio adapter reached a Mininet host.
+
+To test COM1 recovery, disconnect after sending `{"execute":"guest-pi`
+without a newline. With the reset byte immediately followed by the sync
+request, the first reconnect timed out. Putting the reset byte on its
+own line let the first reconnect complete.
+
 ## Windows command timeouts
 
 Before the guest helper was added, a command and its child both wrote
 files after the host timed out. With `cnet-timeout.exe`, both started
 and neither completed its delayed write. This held for shell commands
-and argument lists on Windows Server 2025 Core.
+and argument lists on Windows Server 2025 Core and Desktop Experience.
 
 To repeat the check, use a running [prepared Windows guest](vm-integration.md#windows-guest-commands)
 named `vm`. Each process writes a file immediately and would append a
