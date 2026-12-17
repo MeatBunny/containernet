@@ -2,9 +2,13 @@
 # Check the installed binary and firmware, repeated installation and checksum rejection.
 . "$CHECKS/lib.sh"
 [ "$(uname -m)" = x86_64 ] || skip "Cloud Hypervisor needs x86-64"
-play=("${PLAY[@]}" ansible/install.yml --tags cloud-hypervisor)
+play=("${PLAY[@]}" ansible/install.yml --tags qemu,cloud-hypervisor)
 pin() { sed -n "s/^    $1: //p" ansible/install.yml; }
 verify() {
+    qemu-system-x86_64 -accel help | grep -x kvm || fail "missing QEMU/KVM"
+    for kind in CODE VARS; do
+        test -s "/usr/share/OVMF/OVMF_${kind}_4M.fd" || fail "missing OVMF $kind"
+    done
     echo "$(pin cloud_hypervisor_sha256)  /usr/local/bin/cloud-hypervisor
 $(pin cloudhv_sha256)  /usr/local/share/cloud-hypervisor/CLOUDHV.fd" | sha256sum -c - || fail "wrong VM assets"
     cloud-hypervisor --version | grep -F "$(pin cloud_hypervisor_version)" || fail "wrong version"

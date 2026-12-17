@@ -62,6 +62,14 @@ A longer command returned 18,000 bytes. After an incomplete request,
 20 consecutive reconnects synchronized and answered guest-ping.
 Three concurrent calls returned their own output.
 
+On the first Cloud Hypervisor boot of a QEMU-prepared Server Core disk,
+Service Control Manager logged events 7009 and 7000 for `qemu-ga`.
+Just afterward, `C:\Windows\INF\setupapi.dev.log` recorded the start
+of installation for `ACPI\PNP0501\0`. QEMU had exposed `ACPI\PNP0501\1`.
+Windows called both ports COM1. After a
+[clean shutdown and restart on the same disk](vm-integration.md#moving-a-windows-image-from-qemu-to-cloud-hypervisor),
+the agent answered in 13 seconds.
+
 On Windows Server 2025 Standard Evaluation with Desktop Experience,
 the first boot after moving the disk from QEMU to Cloud Hypervisor
 did not answer on COM1 within 135 seconds. After a clean shutdown
@@ -73,6 +81,31 @@ To test COM1 recovery, disconnect after sending `{"execute":"guest-pi`
 without a newline. With the reset byte immediately followed by the sync
 request, the first reconnect timed out. Putting the reset byte on its
 own line let the first reconnect complete.
+
+### COM1 during UEFI boot
+
+QEMU can report the VM running while OVMF still accepts keyboard
+input on the serial port. To isolate the firmware, start QEMU with
+OVMF under nested KVM, with VGA, one ISA serial socket, no disks and
+`-trace enable=serial_read`. Send repeated `guest-sync-delimited`
+requests on the socket. Inspect reads of UART register zero.
+
+On Ubuntu 24.04 and 26.04, Debian 13 and Kali, the trace contained
+the request bytes at the default address, `0x3f8`. Repeating with
+`-global isa-serial.iobase=0x3e8` produced no UART reads. OVMF looks
+for its two ISA consoles at `0x3f8` and `0x2f8`. QEMU publishes the
+actual address through ACPI independently of the port number.
+
+On a Server Core disk, pause the vCPUs when OVMF reports loading
+the boot entry. With the default address, sending the first probe
+eight seconds later and resuming the vCPUs left Windows Boot Manager
+waiting for keyboard input. The trace showed the sync requests and
+the guest agent could not start.
+
+With the relocated UART, Windows reported COM1 at `0x3e8–0x3ef` on
+IRQ 4. Pausing the vCPUs for twelve seconds while the host probed the
+port still allowed unattended boot. The unchanged agent service
+answered ten reconnects and returned command output and exit code 23.
 
 ## Windows command timeouts
 
@@ -109,3 +142,55 @@ try:
 finally:
     vm.cmd('del ' + prefix + 'parent ' + prefix + 'child')
 ```
+
+## QEMU/KVM and Cloud Hypervisor resource use
+
+Headless QEMU used 30 to 33 MiB more memory per VM outside the guest
+RAM mappings than Cloud Hypervisor. Adding the display and VNC server
+cost another 7 to 8 MiB without a connected viewer. Cloud Hypervisor
+reached the Windows agent sooner. QEMU had higher median TCP throughput
+on all three guest images.
+
+The table gives medians of three launches through `net.addVM()` on
+Ubuntu 24.04 under nested KVM. Each guest used two vCPUs, one VirtIO
+NIC and a disposable copy of the same prepared image for its OS.
+Debian 13.8 used 1 GiB RAM and qcow2. Windows Server 2025 Standard
+Evaluation used 4 GiB RAM and raw disks. Both Windows editions stayed
+at the sign-in screen. QEMU 8.2.2 ran directly with OVMF. Cloud
+Hypervisor v55.0 used CLOUDHV.fd. For each guest the three rounds
+rotated which configuration ran first. The VNC runs enabled the
+display, checked the RFB greeting and disconnected before sampling.
+
+| Guest | Provider | VMM only (MiB) | Total PSS (MiB) | Boot (s) | Start (s) | CPU (%) | SHA-256 (s) | TCP (Mbit/s) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Debian | Cloud Hypervisor | 7.5 | 453 | 19.4 | 19.9 | 1.6 | 2.53 | 1429 |
+| Debian | QEMU | 40.7 | 487 | 19.9 | 20.4 | 2.2 | 2.53 | 10592 |
+| Debian | QEMU with VNC | 47.7 | 507 | 19.2 | 19.7 | 2.5 | 2.53 | 9751 |
+| Server Core | Cloud Hypervisor | 6.4 | 4094 | 15.3 | 28.3 | 135.4 | 4.13 | 770 |
+| Server Core | QEMU | 35.9 | 4072 | 20.8 | 32.7 | 179.5 | 5.77 | 895 |
+| Server Core | QEMU with VNC | 43.6 | 3927 | 27.1 | 39.8 | 180.3 | 9.65 | 911 |
+| Desktop Experience | Cloud Hypervisor | 6.3 | 4091 | 21.6 | 49.7 | 137.6 | 3.69 | 775 |
+| Desktop Experience | QEMU | 36.0 | 4104 | 23.2 | 50.3 | 179.2 | 4.74 | 1057 |
+| Desktop Experience | QEMU with VNC | 43.7 | 3918 | 32.1 | 57.3 | 172.1 | 9.89 | 886 |
+
+- **VMM only** is the hypervisor process's proportional set size
+  (PSS) minus the PSS of its guest RAM mappings. We read `/proc/PID/smaps`
+  after the CPU sample. The writable mappings of at least 256 MiB
+  summed to the configured guest RAM in every run. The VMMs reported zero swap use.
+  **Total PSS** includes resident guest pages, which vary with guest
+  activity. Neither number includes all kernel, cache or lab costs.
+- **Boot** runs from hypervisor launch to guest-agent readiness.
+  **Start** begins at `net.start()` and includes copying the disk.
+  These measurements predate the [COM1 change](#com1-during-uefi-boot).
+  At the time QEMU delayed the first Windows probe by eight seconds,
+  overlapping boot. Linux used virtio-serial on QEMU and vsock on Cloud
+  Hypervisor.
+- **CPU** measures process CPU time over ten seconds, beginning 15 seconds
+  after readiness on Linux and 65 seconds on Windows. One full core
+  is 100%. Windows was still busy with background work. These values
+  include guest activity and cannot establish steady-state idle overhead.
+- **SHA-256** times hashing 1 GiB of zeros in memory inside the guest.
+  **TCP** times a single 64 MiB transfer to a directly linked Mininet
+  host at the receiver. Compare within an OS. Linux used Python and
+  Windows used PowerShell with .NET. Short transfers and post-boot
+  activity make these throughput samples sensitive to scheduling.

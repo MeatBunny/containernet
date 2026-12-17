@@ -1,4 +1,4 @@
-"""Cloud Hypervisor release pins, guest disks, commands and VM nodes."""
+"""VM release pins, guest disks, commands and VM nodes."""
 
 import hashlib
 import json
@@ -6,6 +6,8 @@ from pathlib import Path
 import runpy
 
 import pytest
+
+from mininet.vm import CloudHypervisor, QEMU
 
 
 def testReleasePins( tmp_path, monkeypatch ):
@@ -76,6 +78,11 @@ def testSeed( tmp_path ):
     user = json.loads( files[ 'user-data' ].split( b'\n', 1 )[ 1 ] )
     assert user[ 'user' ][ 'name' ] == 'guest'
     assert user[ 'ssh_authorized_keys' ] == [ 'ssh-ed25519 example' ]
+    assert b'vsock-listen -p 3:9000' in files[ 'user-data' ]
+    assert user[ 'runcmd' ][ -1 ] == [ 'systemctl', 'enable', '--now', 'containernet-agent.service' ]
+    qemu = seedFiles( 'vm1', nics, backend='qemu' )
+    serial = json.loads( qemu[ 'user-data' ].split( b'\n', 1 )[ 1 ] )
+    assert serial[ 'runcmd' ][ -1 ] == [ 'systemctl', 'start', 'qemu-guest-agent.service' ]
     config = json.loads( files[ 'network-config' ] )[ 'ethernets' ]
     assert config[ 'nic0' ][ 'addresses' ] == [ '10.0.0.2/24' ]
     assert config[ 'nic1' ][ 'match' ][ 'macaddress' ] == nics[ 1 ][ 'mac' ]
@@ -97,9 +104,11 @@ def testSeed( tmp_path ):
         _fat( seed, { 'user-data': bytes( 1500000 ) } )
 
 
-def testVMRegistration( tmp_path, monkeypatch ):
+@pytest.mark.parametrize( 'params, provider', [
+    ( {}, CloudHypervisor ), ( dict( backend='cloud-hypervisor' ), CloudHypervisor ),
+    ( dict( backend='qemu' ), QEMU ) ] )
+def testVMRegistration( tmp_path, monkeypatch, params, provider ):
     from mininet.net import Containernet
-    from mininet.vm import CloudHypervisor
     net = Containernet( controller=None )
     image = tmp_path / 'image'
     options = dict( image=image, executable='/bin/false', firmware=image )
@@ -107,13 +116,14 @@ def testVMRegistration( tmp_path, monkeypatch ):
         net.addVM( 'vm1', **options )
     image.write_bytes( bytes( 512 ) )
     for invalid in ( dict( inNamespace=False ), dict( privatePids=False ),
-                     dict( cpus=0 ), dict( memory=-1 ), dict( bootTimeout=float( 'nan' ) ) ):
+                     dict( cpus=0 ), dict( memory=-1 ), dict( bootTimeout=float( 'nan' ) ),
+                     dict( backend='bogus' ), dict( gui=True ), dict( backend='cloud-hypervisor', gui=True ) ):
         with pytest.raises( ValueError ):
             net.addVM( 'vm1', **invalid, **options )
     assert not net.hosts
-    vm = net.addVM( 'vm1', **options )
+    vm = net.addVM( 'vm1', **options, **params )
     try:
-        assert isinstance( vm, CloudHypervisor ) and vm is net[ 'vm1' ]
+        assert isinstance( vm, provider ) and vm is net[ 'vm1' ]
         assert vm.privatePids and vm.inNamespace
         assert vm.netCmd( 'hostname' ).strip() == 'vm1'
         monkeypatch.setattr( 'mininet.vm.os.access', lambda path, mode: path != '/dev/kvm' )
@@ -124,10 +134,48 @@ def testVMRegistration( tmp_path, monkeypatch ):
         net.stop()
 
 
+@pytest.mark.parametrize( 'windows, agent', [ ( True, True ), ( True, False ), ( False, True ) ] )
+def testQEMUDevices( tmp_path, monkeypatch, windows, agent ):
+    "Only the Windows agent needs a UART outside the firmware console."
+    from types import SimpleNamespace
+    vm = object.__new__( QEMU )
+    vm.directory = tmp_path
+    vm.disk = SimpleNamespace( kind='raw', path=tmp_path / 'disk' )
+    vm.apiSocket, vm.serialSocket = tmp_path / 'api', tmp_path / 'serial'
+    vm.windows, vm.agent = windows, agent
+    vm.gui, vm.cpus, vm.memory = False, 2, 4096
+    monkeypatch.setattr( 'mininet.vm.shutil.copyfile', lambda *_: None )
+    cmd = vm._launch( [], None )
+    assert ( 'virtio-pci.disable-legacy=on' in cmd ) == windows
+    assert ( 'isa-serial.iobase=0x3e8' in cmd ) == ( windows and agent )
+    assert ( 'virtio-serial-pci' in cmd ) == ( not windows and agent )
+
+
+def testQMP( monkeypatch ):
+    "An event can arrive between the request and the response."
+    import socket
+    vm = object.__new__( QEMU )
+    vm.apiSocket = 'monitor'
+    for response in ( { 'return': { 'running': True } },
+                      { 'error': { 'desc': 'refused' } } ):
+        client, server = socket.socketpair()
+        with client, server:
+            monkeypatch.setattr( 'mininet.vm._connect', lambda *_: client )
+            server.sendall( b'{"QMP":{}}\r\n{"return":{}}\r\n{"event":"RESUME"}\r\n' +
+                            json.dumps( response ).encode() + b'\r\n' )
+            if 'error' in response:
+                with pytest.raises( RuntimeError, match='refused' ):
+                    vm._running( 1 )
+            else:
+                assert vm._running( 1 )
+            with server.makefile( 'rb' ) as stream:
+                assert [ json.loads( line )[ 'execute' ] for line in stream ] == [
+                    'qmp_capabilities', 'query-status' ]
+
+
 def testShutdownRetry( tmp_path ):
     from unittest.mock import Mock
     import subprocess
-    from mininet.vm import CloudHypervisor
     vm = object.__new__( CloudHypervisor )
     vm.directory, vm.disk, vm.process = tmp_path, None, Mock()
     process = vm.process
@@ -170,7 +218,6 @@ def testForwarding( tmp_path ):
 
 def testAgentCommand( monkeypatch ):
     from unittest.mock import Mock
-    from mininet.vm import CloudHypervisor
     vm = object.__new__( CloudHypervisor )
     vm.process, vm.state, vm.commandTimeout = Mock(), 'ready', 3
     vm.process.poll.return_value = None
@@ -190,14 +237,15 @@ def testAgentCommand( monkeypatch ):
         vm.cmd( 'hostname' )
 
 
-def testWindowsAgent( monkeypatch ):
+@pytest.mark.parametrize( 'backend', [ CloudHypervisor, QEMU ] )
+def testWindowsAgent( monkeypatch, backend ):
     import base64
     from contextlib import nullcontext
     from threading import Lock
     from time import monotonic
     from unittest.mock import Mock
-    from mininet.vm import CloudHypervisor
-    vm = object.__new__( CloudHypervisor )
+    vm = object.__new__( backend )
+    vm.name = 'vm1'
     vm.windows = vm.agent = True
     vm._serialLock = Lock()
     vm.process, vm.state, vm.commandTimeout = Mock(), 'booted', 3
@@ -213,7 +261,13 @@ def testWindowsAgent( monkeypatch ):
                               b'{"return":{"pid":7}}\n', b'{"return":{"exited":true,"exitcode":23}}\n',
                               b'\xff{"return":13}\n', b'{"return":{"pid":8}}\n',
                               b'{"return":{"exited":true,"exitcode":0}}\n' ]
+    with pytest.raises( TimeoutError, match='COM1' ):
+        vm._ready( monotonic() )
+    connect.assert_not_called()
+    pause = Mock()
+    monkeypatch.setattr( 'mininet.vm.sleep', pause )
     vm._ready( monotonic() + 3 )
+    pause.assert_not_called()
     assert vm.state == 'ready'
     assert connect.call_args.args[ 0 ] == vm.serialSocket
     reset, sync = sock.sendall.call_args_list[ 0 ].args[ 0 ].splitlines()
@@ -246,7 +300,6 @@ def testAgentDeadline():
 
 def testRemovalRetry():
     from unittest.mock import Mock
-    from mininet.vm import CloudHypervisor
     vm = object.__new__( CloudHypervisor )
     vm.process = Mock()
     vm.process.poll.return_value = None
@@ -292,8 +345,8 @@ def testPartialBoot( tmp_path, monkeypatch ):
     monkeypatch.setattr( vm.Path, 'is_char_device', lambda path: True )
     monkeypatch.setattr( vm.os, 'access', lambda path, mode: True )
     try:
-        for name in ( 'vm1', 'vm2' ):
-            guest = net.addVM( name, image, seed=False, executable='/bin/sleep',
+        for name, backend in ( ( 'vm1', 'cloud-hypervisor' ), ( 'vm2', 'qemu' ) ):
+            guest = net.addVM( name, image, backend=backend, seed=False, executable='/bin/sleep',
                                firmware=image, bootTimeout=1 )
             guests.append( guest )
             monkeypatch.setattr( guest, '_command', lambda deadline: [ '/bin/sleep', '20' ] )
@@ -314,7 +367,6 @@ def testPartialBoot( tmp_path, monkeypatch ):
 
 def testTapDeadline():
     from unittest.mock import Mock
-    from mininet.vm import CloudHypervisor
     vm = object.__new__( CloudHypervisor )
     vm.state, vm.bootDeadline, vm.netPexec = 'starting', 0, Mock()
     with pytest.raises( TimeoutError ):

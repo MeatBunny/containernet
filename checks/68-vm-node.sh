@@ -1,7 +1,7 @@
 #!/bin/bash
 # Boot two native guests, exercise traffic and hotplug, then recover an interrupted lab.
 . "$CHECKS/lib.sh"
-[ "$(uname -m)" = x86_64 ] || skip "Cloud Hypervisor needs x86-64"
+[ "$(uname -m)" = x86_64 ] || skip "native VMs need x86-64"
 [ -c /dev/kvm ] || skip "native VM check needs nested KVM"
 trap clean_mn EXIT
 
@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import time
@@ -49,7 +50,8 @@ def lab():
 
 def prepare():
     # Install the agent inside a persistent test guest without Internet access.
-    files = seedFiles('prep', [dict(id='nic0', mac=mac, ip='10.0.0.1/24', mtu=1400)])
+    # Keep the vsock service out of the shared base so each Cloud Hypervisor seed must start it.
+    files = seedFiles('prep', [dict(id='nic0', mac=mac, ip='10.0.0.1/24', mtu=1400)], backend='qemu')
     config = json.loads(files['user-data'].split(b'\n', 1)[1])
     config['runcmd'].insert(0, 'mount -o ro /dev/vdb /mnt && dpkg-deb -x /mnt/agent.deb / && umount /mnt')
     files['user-data'] = b'#cloud-config\n' + json.dumps(config).encode()
@@ -58,7 +60,8 @@ def prepare():
     _fat(seed, files)
     net = lab()
     try:
-        vm = net.addVM('prep', image, persistent=True, seed=seed, agent=True, mac=mac)
+        vm = net.addVM('prep', image, backend='qemu', persistent=True, seed=seed, agent=True, mac=mac)
+        assert vm.backend == 'qemu'
         net.addLink(vm, net.addHost('h0'))
         net.start()
         print(vm.cmd('uname -a'))
@@ -88,12 +91,14 @@ def echo(peer, vm, kind):
         proc.wait()
 
 
-def exercise():
+def exercise(backend, second):
     before = checksum()
     net = lab()
     try:
-        vm = net.addVM('vm1', image, ip='10.0.0.1/24', mac=mac)
-        other = net.addVM('vm2', image, ip='10.0.0.2/24')
+        vm = net.addVM('vm1', image, ip='10.0.0.1/24', mac=mac, backend=backend, gui=backend == 'qemu')
+        options = {} if second == 'cloud-hypervisor' else dict(backend=second)
+        other = net.addVM('vm2', image, ip='10.0.0.2/24', **options)
+        assert other.backend == second
         peer = net.addDocker('d1', dimage='containernet_example:debian13', ip='10.0.0.3/24')
         host = net.addHost('h1', ip='10.0.0.4/24')
         switch = net.addSwitch('s1', failMode='standalone')
@@ -103,6 +108,12 @@ def exercise():
             net.addLink(switch, node)
         net.start()
         folders = [vm.directory, other.directory]
+        if backend == 'qemu':
+            with socket.socket(socket.AF_UNIX) as viewer:
+                viewer.settimeout(3)
+                viewer.connect(str(vm.vncSocket))
+                assert viewer.recv(12, socket.MSG_WAITALL).startswith(b'RFB ')
+        assert other.vncSocket is None
         print('VM namespaces', vm.pid, other.pid, vm.netCmd('ip -br link'))
         assert vm.netCmd('readlink /proc/self/ns/net') != other.netCmd('readlink /proc/self/ns/net')
         assert '10.0.0.1' not in link.intf1.ipAddr()
@@ -144,14 +155,15 @@ def exercise():
             assert address in vm.cmd('ip link')
             net.removeLink(extra)
             assert address not in vm.cmd('ip link')
-        api = vm._api
+        method = '_qmp' if backend == 'qemu' else '_api'
+        api = getattr(vm, method)
 
         def failed(operation, *args, **kwargs):
-            if operation == 'add-net':
+            if operation in ('add-net', 'device_add'):
                 raise RuntimeError('test refusal')
             return api(operation, *args, **kwargs)
 
-        with patch.object(vm, '_api', failed):
+        with patch.object(vm, method, failed):
             try:
                 net.addLink(vm, spare)
                 raise AssertionError('accepted failed hotplug')
@@ -159,6 +171,7 @@ def exercise():
                 assert 'test refusal' in str(exc)
         assert not net.linksBetween(vm, spare) and 'tap1' not in vm.netCmd('ip link')
         assert not subprocess.check_output(['ovs-vsctl', 'list-ports', 's2']).strip()
+        net.removeLink(net.addLink(vm, spare))
         assert net.removeVM(other) and 'vm2' not in net
         vm.process.kill()
         vm.process.wait(timeout=5)
@@ -174,9 +187,9 @@ def exercise():
     assert checksum() == before
 
 
-def interrupt():
+def interrupt(backend):
     net = lab()
-    vm = net.addVM('vm3', image, seed=False)
+    vm = net.addVM('vm3', image, seed=False, backend=backend)
     net.start()
     with vm.serial(timeout=3):
         print('Serial socket connected')
@@ -190,21 +203,23 @@ def interrupt():
 
 
 if len(sys.argv) > 1:
-    interrupt()
+    interrupt(sys.argv[1])
 print('== Prepare a persistent guest')
 prepare()
-print('== Boot two copies')
-exercise()
+for first, second in [('qemu', 'cloud-hypervisor'), ('cloud-hypervisor', 'qemu')]:
+    print('== Boot two copies', first, second)
+    exercise(first, second)
 print('== Recover a stopped lab driver without disturbing another hypervisor')
 with subprocess.Popen(['/usr/local/bin/cloud-hypervisor', '--api-socket', 'path=' + str(work / 'foreign'),
                        '--firmware', '/usr/local/share/cloud-hypervisor/CLOUDHV.fd',
                        '--console', 'off'], stdin=subprocess.DEVNULL) as foreign:
     try:
-        subprocess.run([sys.executable, __file__, 'interrupt'], check=True)
-        assert foreign.poll() is None and (work / 'foreign').is_socket()
-        subprocess.run(['mn', '-c'], check=True)
-        assert foreign.poll() is None
-        assert not Path((work / 'left').read_text()).exists() and '' not in vmLabs()
+        for backend in ('qemu', 'cloud-hypervisor'):
+            subprocess.run([sys.executable, __file__, backend], check=True)
+            assert foreign.poll() is None and (work / 'foreign').is_socket()
+            subprocess.run(['mn', '-c'], check=True)
+            assert foreign.poll() is None
+            assert not Path((work / 'left').read_text()).exists() and '' not in vmLabs()
     finally:
         foreign.kill()
 PY
