@@ -109,3 +109,54 @@ try:
 finally:
     vm.cmd('del ' + prefix + 'parent ' + prefix + 'child')
 ```
+
+## QEMU/KVM and Cloud Hypervisor resource use
+
+Headless QEMU used 30 to 33 MiB more memory per VM outside the guest
+RAM mappings than Cloud Hypervisor. Adding the display and VNC server
+cost another 7 to 8 MiB without a connected viewer. Cloud Hypervisor
+reached the Windows agent sooner. QEMU had higher median TCP throughput
+on all three guest images.
+
+The table gives medians of three launches through `net.addVM()` on
+Ubuntu 24.04 under nested KVM. Each guest used two vCPUs, one VirtIO
+NIC and a disposable copy of the same prepared image for its OS.
+Debian 13.8 used 1 GiB RAM and qcow2. Windows Server 2025 Standard
+Evaluation used 4 GiB RAM and raw disks. Both Windows editions stayed
+at the sign-in screen. QEMU 8.2.2 ran directly with OVMF. Cloud
+Hypervisor v55.0 used CLOUDHV.fd. For each guest the three rounds
+rotated which configuration ran first. The VNC runs enabled the
+display, checked the RFB greeting and disconnected before sampling.
+
+| Guest | Provider | VMM only (MiB) | Total PSS (MiB) | Boot (s) | Start (s) | CPU (%) | SHA-256 (s) | TCP (Mbit/s) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Debian | Cloud Hypervisor | 7.5 | 453 | 19.4 | 19.9 | 1.6 | 2.53 | 1429 |
+| Debian | QEMU | 40.7 | 487 | 19.9 | 20.4 | 2.2 | 2.53 | 10592 |
+| Debian | QEMU with VNC | 47.7 | 507 | 19.2 | 19.7 | 2.5 | 2.53 | 9751 |
+| Server Core | Cloud Hypervisor | 6.4 | 4094 | 15.3 | 28.3 | 135.4 | 4.13 | 770 |
+| Server Core | QEMU | 35.9 | 4072 | 20.8 | 32.7 | 179.5 | 5.77 | 895 |
+| Server Core | QEMU with VNC | 43.6 | 3927 | 27.1 | 39.8 | 180.3 | 9.65 | 911 |
+| Desktop Experience | Cloud Hypervisor | 6.3 | 4091 | 21.6 | 49.7 | 137.6 | 3.69 | 775 |
+| Desktop Experience | QEMU | 36.0 | 4104 | 23.2 | 50.3 | 179.2 | 4.74 | 1057 |
+| Desktop Experience | QEMU with VNC | 43.7 | 3918 | 32.1 | 57.3 | 172.1 | 9.89 | 886 |
+
+- **VMM only** is the hypervisor process's proportional set size
+  (PSS) minus the PSS of its guest RAM mappings. We read `/proc/PID/smaps`
+  after the CPU sample. The writable mappings of at least 256 MiB
+  summed to the configured guest RAM in every run. The VMMs reported zero swap use.
+  **Total PSS** includes resident guest pages, which vary with guest
+  activity. Neither number includes all kernel, cache or lab costs.
+- **Boot** runs from hypervisor launch to guest-agent readiness.
+  **Start** begins at `net.start()` and includes copying the disk.
+  QEMU waits eight seconds before probing COM1 on Windows. This wait
+  overlaps boot. Linux uses virtio-serial on QEMU and vsock on Cloud
+  Hypervisor.
+- **CPU** measures process CPU time over ten seconds, beginning 15 seconds
+  after readiness on Linux and 65 seconds on Windows. One full core
+  is 100%. Windows was still busy with background work. These values
+  include guest activity and cannot establish steady-state idle overhead.
+- **SHA-256** times hashing 1 GiB of zeros in memory inside the guest.
+  **TCP** times a single 64 MiB transfer to a directly linked Mininet
+  host at the receiver. Compare within an OS. Linux used Python and
+  Windows used PowerShell with .NET. Short transfers and post-boot
+  activity make these throughput samples sensitive to scheduling.
