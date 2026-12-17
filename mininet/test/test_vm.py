@@ -1,4 +1,4 @@
-"""Cloud Hypervisor release pins, guest disks, commands and VM nodes."""
+"""VM release pins, guest disks, commands and VM nodes."""
 
 import hashlib
 import json
@@ -76,6 +76,9 @@ def testSeed( tmp_path ):
     user = json.loads( files[ 'user-data' ].split( b'\n', 1 )[ 1 ] )
     assert user[ 'user' ][ 'name' ] == 'guest'
     assert user[ 'ssh_authorized_keys' ] == [ 'ssh-ed25519 example' ]
+    assert user[ 'runcmd' ][ -1 ] == [ 'systemctl', 'start', 'qemu-guest-agent.service' ]
+    cloud = seedFiles( 'vm1', nics, backend='cloud-hypervisor' )
+    assert b'vsock-listen' in cloud[ 'user-data' ]
     config = json.loads( files[ 'network-config' ] )[ 'ethernets' ]
     assert config[ 'nic0' ][ 'addresses' ] == [ '10.0.0.2/24' ]
     assert config[ 'nic1' ][ 'match' ][ 'macaddress' ] == nics[ 1 ][ 'mac' ]
@@ -97,9 +100,10 @@ def testSeed( tmp_path ):
         _fat( seed, { 'user-data': bytes( 1500000 ) } )
 
 
-def testVMRegistration( tmp_path, monkeypatch ):
+@pytest.mark.parametrize( 'params', [ {}, dict( backend='cloud-hypervisor' ) ] )
+def testVMRegistration( tmp_path, monkeypatch, params ):
     from mininet.net import Containernet
-    from mininet.vm import CloudHypervisor
+    from mininet.vm import CloudHypervisor, QEMU
     net = Containernet( controller=None )
     image = tmp_path / 'image'
     options = dict( image=image, executable='/bin/false', firmware=image )
@@ -107,13 +111,14 @@ def testVMRegistration( tmp_path, monkeypatch ):
         net.addVM( 'vm1', **options )
     image.write_bytes( bytes( 512 ) )
     for invalid in ( dict( inNamespace=False ), dict( privatePids=False ),
-                     dict( cpus=0 ), dict( memory=-1 ), dict( bootTimeout=float( 'nan' ) ) ):
+                     dict( cpus=0 ), dict( memory=-1 ), dict( bootTimeout=float( 'nan' ) ),
+                     dict( backend='bogus' ), dict( backend='cloud-hypervisor', gui=True ) ):
         with pytest.raises( ValueError ):
             net.addVM( 'vm1', **invalid, **options )
     assert not net.hosts
-    vm = net.addVM( 'vm1', **options )
+    vm = net.addVM( 'vm1', **options, **params )
     try:
-        assert isinstance( vm, CloudHypervisor ) and vm is net[ 'vm1' ]
+        assert isinstance( vm, CloudHypervisor if params else QEMU ) and vm is net[ 'vm1' ]
         assert vm.privatePids and vm.inNamespace
         assert vm.netCmd( 'hostname' ).strip() == 'vm1'
         monkeypatch.setattr( 'mininet.vm.os.access', lambda path, mode: path != '/dev/kvm' )
@@ -122,6 +127,44 @@ def testVMRegistration( tmp_path, monkeypatch ):
         assert vm.directory is None and vm.shell is None
     finally:
         net.stop()
+
+
+def testWindowsVirtio( tmp_path, monkeypatch ):
+    "Keep the boot disk and NIC PCI IDs used by Cloud Hypervisor."
+    from types import SimpleNamespace
+    from mininet.vm import QEMU
+    vm = object.__new__( QEMU )
+    vm.directory = tmp_path
+    vm.disk = SimpleNamespace( kind='raw', path=tmp_path / 'disk' )
+    vm.apiSocket, vm.serialSocket = tmp_path / 'api', tmp_path / 'serial'
+    vm.windows = vm.agent = True
+    vm.gui, vm.cpus, vm.memory = False, 2, 4096
+    monkeypatch.setattr( 'mininet.vm.shutil.copyfile', lambda *_: None )
+    cmd = vm._launch( [], None )
+    assert 'virtio-pci.disable-legacy=on' in cmd
+
+
+def testQMP( monkeypatch ):
+    "An event can arrive between the request and the response."
+    import socket
+    from mininet.vm import QEMU
+    vm = object.__new__( QEMU )
+    vm.apiSocket = 'monitor'
+    for response in ( { 'return': { 'running': True } },
+                      { 'error': { 'desc': 'refused' } } ):
+        client, server = socket.socketpair()
+        with client, server:
+            monkeypatch.setattr( 'mininet.vm._connect', lambda *_: client )
+            server.sendall( b'{"QMP":{}}\r\n{"return":{}}\r\n{"event":"RESUME"}\r\n' +
+                            json.dumps( response ).encode() + b'\r\n' )
+            if 'error' in response:
+                with pytest.raises( RuntimeError, match='refused' ):
+                    vm._running( 1 )
+            else:
+                assert vm._running( 1 )
+            with server.makefile( 'rb' ) as stream:
+                assert [ json.loads( line )[ 'execute' ] for line in stream ] == [
+                    'qmp_capabilities', 'query-status' ]
 
 
 def testShutdownRetry( tmp_path ):
@@ -292,8 +335,8 @@ def testPartialBoot( tmp_path, monkeypatch ):
     monkeypatch.setattr( vm.Path, 'is_char_device', lambda path: True )
     monkeypatch.setattr( vm.os, 'access', lambda path, mode: True )
     try:
-        for name in ( 'vm1', 'vm2' ):
-            guest = net.addVM( name, image, seed=False, executable='/bin/sleep',
+        for name, backend in ( ( 'vm1', 'cloud-hypervisor' ), ( 'vm2', 'qemu' ) ):
+            guest = net.addVM( name, image, backend=backend, seed=False, executable='/bin/sleep',
                                firmware=image, bootTimeout=1 )
             guests.append( guest )
             monkeypatch.setattr( guest, '_command', lambda deadline: [ '/bin/sleep', '20' ] )

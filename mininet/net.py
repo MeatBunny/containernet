@@ -89,7 +89,7 @@ from mininet.log import info, error, debug, output, warn
 from mininet.node import ( Node, Docker, Host, OVSKernelSwitch,
                            DefaultController, Controller, OVSSwitch )
 from mininet.nodelib import NAT
-from mininet.vm import CloudHypervisor, VMIntf
+from mininet.vm import CloudHypervisor, QEMU, VM, VMIntf
 from mininet.link import Link, Intf
 from mininet.util import ( quietRun, errRun, errFail, fixLimits, numCores,
                            ensureRoot, macColonHex, netParse,
@@ -464,7 +464,7 @@ class Mininet:
         if self.intf is not None:
             options.setdefault( 'intf', self.intf )
         for side, node in ( ( '1', node1 ), ( '2', node2 ) ):
-            if isinstance( node, CloudHypervisor ):
+            if isinstance( node, VM ):
                 options[ 'cls' + side ] = VMIntf
                 end = dict( options.get( 'params' + side ) or {} )
                 port = options.get( 'port' + side, end.get( 'port', node.newPort() ) )
@@ -489,7 +489,7 @@ class Mininet:
                     node.attach( intf )
             for intf in ( link.intf1, link.intf2 ):
                 node = intf.node
-                if isinstance( node, CloudHypervisor ) and node.process:
+                if isinstance( node, VM ) and node.process:
                     node.attachNIC( intf )
         except BaseException:
             self.delLink( link )
@@ -528,7 +528,7 @@ class Mininet:
     def delLink( self, link ):
         "Remove a link from this network"
         for intf in ( link.intf1, link.intf2 ):
-            if intf and isinstance( intf.node, CloudHypervisor ):
+            if intf and isinstance( intf.node, VM ):
                 intf.node.detachNIC( intf )
         link.delete()
         self.links.remove( link )
@@ -1218,23 +1218,26 @@ class Containernet( Mininet ):
         self._externalNames = {}
         Mininet.__init__(self, *args, **params)
 
-    def addVM( self, name, image, **params ):
+    def addVM( self, name, image, backend='qemu', **params ):
         "Register an isolated guest. Boot it after the switches start."
         if name in self.nameToNode:
             raise ValueError( 'Duplicate node ' + name )
-        return self.addHost( name, cls=CloudHypervisor, image=image, **params )
+        providers = { 'qemu': QEMU, 'cloud-hypervisor': CloudHypervisor }
+        if backend not in providers:
+            raise ValueError( 'Expected backend=qemu or cloud-hypervisor' )
+        return self.addHost( name, cls=providers[ backend ], image=image, **params )
 
     def removeVM( self, name ):
         "Remove a guest and its links, accepting the object or its name."
         vm = self.nameToNode.get( name ) if isinstance( name, str ) else name
-        if not isinstance( vm, CloudHypervisor ) or vm not in self.hosts:
+        if not isinstance( vm, VM ) or vm not in self.hosts:
             return False
         vm.shutdown()
         return self.removeHost( vm )
 
     def start( self ):
         "Start the switches and their ports before booting guests."
-        guests = [ h for h in self.hosts if isinstance( h, CloudHypervisor ) ]
+        guests = [ h for h in self.hosts if isinstance( h, VM ) ]
         try:
             super().start()
             for vm in guests:

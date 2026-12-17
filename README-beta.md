@@ -6,7 +6,7 @@ Containernet is a fork of the [Mininet](http://mininet.org) network emulator. Mi
 
 This file describes the 4.x beta line of an unofficial fork of Containernet. Version 4 keeps the core Python API of Mininet and Containernet 3: `Containernet`, `addDocker()`, `addSwitch()`, `addLink()` and the command line interface (CLI). These are the main changes of version 4:
 
-- Native VMs can share a switch with containers and plain hosts. The playbook installs Cloud Hypervisor and UEFI firmware on x86-64. Only native VMs need KVM. See [Native VM nodes](doc/vm-integration.md#native-vm-nodes).
+- Native VMs can share a switch with containers and plain hosts. The playbook installs QEMU, Cloud Hypervisor and UEFI firmware on supported x86-64 hosts. Only native VMs need KVM. See [Native VM nodes](doc/vm-integration.md#native-vm-nodes).
 - Network devices of the machine, VMs and Docker Compose networks can join a lab. `net.addExternal()` attaches them to a lab switch, also while the lab runs, and `net.removeExternal()` takes them off. See [Devices of the machine and VMs on a lab switch](#devices-of-the-machine-and-vms-on-a-lab-switch) and [Docker Compose networks in a lab](#docker-compose-networks-in-a-lab).
 - `privatePids=True` lets a plain host run services as a separate machine does, without an image and without an engine. The host gets its own process list, host name and IPC objects, and its stop ends every process in it, also a daemon that detached itself. It also starts about twice as fast as a Docker host. See [Hosts with their own processes, host name and IPC](#hosts-with-their-own-processes-host-name-and-ipc).
 - Containernet holds the shell of each Docker host on its own connection to the engine. No `docker exec` program for each container stays on the machine, and a Docker host uses about 10 MB less memory. See [The shell of a Docker host](#the-shell-of-a-docker-host).
@@ -442,7 +442,9 @@ Version 4 can attach network devices of the machine to a lab. It also removes pa
 
 Use `net.addVM('vm1', image='/path/to/guest.qcow2', ip='10.0.0.10/24')`
 and connect it with `net.addLink()` before `net.start()`. A VM defaults
-to two vCPUs, 1 GiB RAM and a disposable copy of the disk. Managed
+to direct QEMU/KVM, two vCPUs, 1 GiB RAM and a disposable copy of the disk.
+Set `gui=True` for a private [VNC console](doc/vm-integration.md#graphical-console).
+Use `backend='cloud-hypervisor'` to select Cloud Hypervisor. Managed
 Linux guests need cloud-init and qemu-guest-agent in the image.
 Prepared [Windows guests](doc/vm-integration.md#windows-guest-commands)
 use the QEMU Guest Agent on COM1 and need `cnet-timeout.exe` for guest commands.

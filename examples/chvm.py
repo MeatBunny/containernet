@@ -9,15 +9,17 @@ from mininet.net import Containernet
 from mininet.node import OVSBridge
 
 
-def run( image ):
+def run( image, backend='qemu', gui=False ):
     net = Containernet( controller=None, switch=OVSBridge, dockerNetMode='none' )
     try:
-        vm = net.addVM( 'vm1', image=image, cpus=2, memory=1024, ip='10.0.0.10/24' )
+        vm = net.addVM( 'vm1', image=image, backend=backend, gui=gui, ip='10.0.0.10/24' )
         peer = net.addDocker( 'd1', dimage='containernet_example:debian13', ip='10.0.0.20/24' )
         switch = net.addSwitch( 's1' )
         net.addLink( vm, switch )
         net.addLink( peer, switch )
         net.start()
+        if vm.vncSocket:
+            print( 'VNC socket', vm.vncSocket )
         print( vm.cmd( 'uname -a' ) )
         net.ping( [ vm, peer ], timeout=2 )
         CLI( net )
@@ -28,5 +30,7 @@ def run( image ):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser( description=__doc__ )
     parser.add_argument( 'image', help='UEFI cloud image (standalone raw or qcow2)' )
+    parser.add_argument( '--backend', choices=( 'qemu', 'cloud-hypervisor' ), default='qemu' )
+    parser.add_argument( '--gui', action='store_true', help='enable a private QEMU VNC console' )
     setLogLevel( 'info' )
-    run( parser.parse_args().image )
+    run( **vars( parser.parse_args() ) )

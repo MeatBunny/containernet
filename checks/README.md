@@ -82,11 +82,13 @@ A failure without a download error gets no second try. A host name that does not
 On a fresh x86-64 test VM with nested KVM, run
 `make testall SUITE=checks PYTEST_ARGS='-k "67-cloud-hypervisor-install or 68-vm-node"'`
 as the normal user in the venv after the beta playbook install.
-Check 67 verifies the pinned assets, repeats the installation and
+Check 67 verifies QEMU/KVM, OVMF and the pinned Cloud Hypervisor
+assets, repeats the installation and
 rejects invalid checksums. Check 68 downloads a pinned Debian cloud
 image and guest-agent package, verifies their digests and prepares
 the guest offline. Allow several GiB of free disk and RAM for two
-1 GiB guests. It checks agent commands, disk isolation, network
-traffic, shaping, hotplug, shutdown and recovery. A skip for missing
+1 GiB guests. It runs QEMU and Cloud Hypervisor together and checks
+agent commands, the QEMU VNC socket, disk isolation, network traffic,
+shaping, hotplug, shutdown and recovery. A skip for missing
 KVM provides no evidence of guest functionality. Enable nested KVM
 and repeat the check before accepting a release.

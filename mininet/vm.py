@@ -1,4 +1,4 @@
-"""Cloud Hypervisor guests and NoCloud disks for Containernet."""
+"""QEMU/KVM and Cloud Hypervisor guests and NoCloud disks for Containernet."""
 
 import base64
 from concurrent.futures import Future
@@ -231,11 +231,14 @@ def _rpc( sock, deadline, operation, arguments=None ):
     return reply[ 'return' ]
 
 
-def seedFiles( hostname, interfaces, username=None, sshKeys=(), agent=True ):
+def seedFiles( hostname, interfaces, username=None, sshKeys=(), agent=True, backend='qemu' ):
     "Build JSON (a YAML subset) for NoCloud, with addresses matched by MAC."
     meta = { 'instance-id': str( uuid.uuid4() ), 'local-hostname': hostname }
     user = { 'hostname': hostname }
-    if agent:
+    if agent and backend == 'qemu':
+        user[ 'runcmd' ] = [ [ 'systemctl', 'daemon-reload' ],
+                             [ 'systemctl', 'start', 'qemu-guest-agent.service' ] ]
+    elif agent:
         user[ 'write_files' ] = [ dict( path='/etc/systemd/system/containernet-agent.service',
                                         content=_AGENT ) ]
         user[ 'runcmd' ] = [ [ 'systemctl', 'daemon-reload' ],
@@ -299,15 +302,18 @@ class VMIntf( TCIntf ):
         return self.ip, self.mac
 
 
-class CloudHypervisor( Node ):
+class VM( Node ):
     """A KVM guest. The private shell holds the namespaces, while the
        guest and the host side of the link use separate command paths."""
 
     def __init__( self, name, image, cpus=2, memory=1024, persistent=False,
-                  firmware='/usr/local/share/cloud-hypervisor/CLOUDHV.fd',
-                  executable='/usr/local/bin/cloud-hypervisor', seed=True,
+                  firmware=None, executable=None, seed=True,
                   username=None, sshKeys=(), bootTimeout=120, windows=False,
-                  agent=None, commandTimeout=30, inNamespace=True, privatePids=True, **params ):
+                  agent=None, commandTimeout=30, inNamespace=True, privatePids=True,
+                  gui=False, **params ):
+        if gui and self.backend != 'qemu':
+            raise ValueError( 'Graphical consoles require backend=qemu' )
+        self.gui, self.vncSocket = gui, None
         if not inNamespace or not privatePids or params.get( 'privateDirs' ):
             raise ValueError( 'VMs need isolated namespaces and no privateDirs' )
         if type( cpus ) is not int or not 1 <= cpus <= 255:
@@ -317,7 +323,8 @@ class CloudHypervisor( Node ):
         self.bootTimeout = _timeout( bootTimeout )
         self.cpus, self.memory = cpus, memory
         self.image, self.persistent = _file( image ), persistent
-        self.executable, self.firmware = _file( executable ), _file( firmware )
+        self.executable = _file( self.executable if executable is None else executable )
+        self.firmware = _file( self.firmware if firmware is None else firmware )
         self.seed = seed if seed in ( True, False, None ) else _file( seed )
         self.username, self.sshKeys, self.windows = username, sshKeys, windows
         self.directory = self.process = self.disk = None
@@ -353,30 +360,14 @@ class CloudHypervisor( Node ):
     def popen( self, *args, **kwargs ):
         raise NotImplementedError( 'Guest popen is unavailable' )
 
-    def _api( self, operation, body=None, timeout=3 ):
-        client = http.client.HTTPConnection( 'localhost' )
-        try:
-            client.sock = _connect( self.apiSocket, timeout )
-            client.request( 'GET' if operation == 'info' else 'PUT',
-                            '/api/v1/vm.' + operation,
-                            None if body is None else json.dumps( body ),
-                            { 'Content-Type': 'application/json' } )
-            response = client.getresponse()
-            data = response.read()
-            if not 200 <= response.status < 300:
-                raise RuntimeError( '%s: %s' % ( operation, data.decode( errors='replace' ) ) )
-            return json.loads( data ) if data else {}
-        finally:
-            client.close()
-
     def _checkProcess( self ):
         if self.process is None:
             raise RuntimeError( 'VM is not running' )
         if self.process.poll() is not None:
             self.state = 'exited'
             log = ( self.directory / 'log' ).read_text( errors='replace' )
-            raise RuntimeError( 'Cloud Hypervisor exited (%s): %s' %
-                                ( self.process.returncode, log[ -1500: ] ) )
+            raise RuntimeError( '%s exited (%s): %s' %
+                                ( self.backend, self.process.returncode, log[ -1500: ] ) )
 
     def _wait( self, ready, deadline, description ):
         reason = ''
@@ -425,15 +416,12 @@ class CloudHypervisor( Node ):
                        'action', 'mirred', 'egress', 'redirect', 'dev', dst )
         return dict( id='nic%d' % port, tap=tap, mac=intf.mac, mtu=mtu )
 
-    def _present( self, device, timeout ):
-        return device in self._api( 'info', timeout=timeout )[ 'device_tree' ]
-
     def attachNIC( self, intf ):
         "Wire the tap before exposing it to the running guest."
         self._checkProcess()
         nic = self._tap( intf )
         device = nic[ 'id' ]
-        self._api( 'add-net', nic )
+        self._addNIC( nic )
         self._wait( lambda t: self._present( device, t ),
                     monotonic() + 10, 'attachment of ' + device )
 
@@ -444,10 +432,12 @@ class CloudHypervisor( Node ):
         device = 'nic%d' % self.ports[ intf ]
         if self.process and self.process.poll() is None and self._present( device, 3 ):
             if intf not in self.removing:
-                self._api( 'remove-device', { 'id': device } )
+                self._removeNIC( device )
                 self.removing.add( intf )
             self._wait( lambda t: not self._present( device, t ),
                         monotonic() + 10, 'removal of ' + device )
+        if self.process and self.process.poll() is None:
+            self._releaseNIC( device )
         self._net( 'ip', 'tuntap', 'del', self.taps[ intf ], 'mode', 'tap' )
         self.removing.discard( intf )
         del self.taps[ intf ]
@@ -465,26 +455,14 @@ class CloudHypervisor( Node ):
         directory = self.directory
         self.apiSocket = directory / 'api'
         self.serialSocket = directory / 'serial'
-        self.vsockSocket = directory / 'vsock'
         self.disk = Disk( self.image, directory, self.persistent, _remaining( deadline ) )
         nics = self._interfaces()
-        cpu = 'boot=%d' % self.cpus + ( ',kvm_hyperv=on' if self.windows else '' )
-        cmd = [ str( self.executable ), '--api-socket', 'path=' + str( self.apiSocket ),
-                '--firmware', str( self.firmware ), '--cpus', cpu,
-                '--memory', 'size=%dM' % self.memory, '--console', 'off',
-                '--serial', 'socket=' + str( self.serialSocket ),
-                '--vsock', 'cid=3,socket=' + str( self.vsockSocket ),
-                '--disk', 'path=%s,image_type=%s' % ( self.disk.path, self.disk.kind ) ]
         seed = self.seed
         if seed is True:
             seed = directory / 'seed.img'
-            _fat( seed, seedFiles( self.name, nics, self.username, self.sshKeys, self.agent ) )
-        if seed:
-            cmd.append( 'path=%s,image_type=raw,readonly=on' % seed )
-        if nics:
-            cmd.append( '--net' )
-            cmd.extend( 'tap={tap},mac={mac},id={id},mtu={mtu}'.format( **nic ) for nic in nics )
-        return cmd
+            _fat( seed, seedFiles( self.name, nics, self.username, self.sshKeys,
+                                   self.agent, self.backend ) )
+        return self._launch( nics, seed )
 
     def start( self ):
         "Apply one deadline to disk preparation, VMM startup and guest readiness."
@@ -493,7 +471,7 @@ class CloudHypervisor( Node ):
             return
         self.bootDeadline = deadline = monotonic() + self.bootTimeout
         if not os.access( self.executable, os.X_OK ) or not os.access( self.firmware, os.R_OK ):
-            raise PermissionError( 'Check Cloud Hypervisor and firmware permissions' )
+            raise PermissionError( 'Check hypervisor and firmware permissions' )
         if not os.access( '/dev/kvm', os.R_OK | os.W_OK ) or not Path( '/dev/kvm' ).is_char_device():
             raise RuntimeError( 'VM nodes need /dev/kvm and nested KVM in a VM' )
         _VM_ROOT.mkdir( mode=0o700, exist_ok=True )
@@ -512,8 +490,7 @@ class CloudHypervisor( Node ):
                 _remaining( deadline )
                 self.process = Node.popen( self, cmd, stdin=subprocess.DEVNULL,
                                            pass_fds=( marker.fileno(), ), stdout=log, stderr=log )
-            self._wait( lambda t: self._api( 'info', timeout=t )[ 'state' ] == 'Running',
-                        deadline, 'guest boot' )
+            self._wait( self._running, deadline, 'guest boot' )
             self.state = 'booted'
             self._ready( deadline )
         except BaseException:
@@ -529,17 +506,18 @@ class CloudHypervisor( Node ):
 
     @contextmanager
     def _agent( self, deadline ):
-        if not self.windows:
+        if not self.windows and self.backend == 'cloud-hypervisor':
             with _connect( self.vsockSocket, _remaining( deadline ) ) as sock:
                 if not _exchange( sock, deadline, b'CONNECT 9000' ).startswith( b'OK ' ):
                     raise ConnectionError( 'No qemu-ga listener on vsock port 9000' )
                 yield sock
             return
-        # A second connection to the serial socket displaces the first.
+        # A serial port can serve only one command at a time.
         if not self._serialLock.acquire( timeout=_remaining( deadline ) ):
-            raise TimeoutError( 'Timed out waiting for COM1' )
+            raise TimeoutError( 'Timed out waiting for the guest agent port' )
         try:
-            with _connect( self.serialSocket, _remaining( deadline ) ) as sock:
+            port = self.serialSocket if self.windows else self.agentSocket
+            with _connect( port, _remaining( deadline ) ) as sock:
                 token = monotonic_ns()
                 sync = dict( execute='guest-sync-delimited', arguments=dict( id=token ) )
                 # End a truncated JSON string before sending the sync request.
@@ -555,7 +533,7 @@ class CloudHypervisor( Node ):
                 with self._agent( end ) as sock:
                     _rpc( sock, end, 'guest-ping' )
                 return True
-            transport = 'COM1' if self.windows else 'vsock 3:9000'
+            transport = 'COM1' if self.windows else self.transport
             self._wait( ping, deadline, 'qemu-ga on ' + transport )
             self.state = 'ready'
 
@@ -658,7 +636,7 @@ class CloudHypervisor( Node ):
         if process and process.poll() is None:
             if graceful:
                 try:
-                    self._api( 'power-button', timeout=2 )
+                    self._powerButton()
                     process.wait( timeout=8 )
                 except ( OSError, RuntimeError, http.client.HTTPException, subprocess.TimeoutExpired ):
                     pass
@@ -682,3 +660,168 @@ class CloudHypervisor( Node ):
         self._finishCommand()
         self.shutdown()
         super().terminate()
+
+
+class CloudHypervisor( VM ):
+    "Cloud Hypervisor with HTTP control and a vsock guest agent."
+
+    backend = 'cloud-hypervisor'
+    transport = 'vsock 3:9000'
+    executable = '/usr/local/bin/cloud-hypervisor'
+    firmware = '/usr/local/share/cloud-hypervisor/CLOUDHV.fd'
+
+    def _api( self, operation, body=None, timeout=3 ):
+        client = http.client.HTTPConnection( 'localhost' )
+        try:
+            client.sock = _connect( self.apiSocket, timeout )
+            client.request( 'GET' if operation == 'info' else 'PUT',
+                            '/api/v1/vm.' + operation,
+                            None if body is None else json.dumps( body ),
+                            { 'Content-Type': 'application/json' } )
+            response = client.getresponse()
+            data = response.read()
+            if not 200 <= response.status < 300:
+                raise RuntimeError( '%s: %s' % ( operation, data.decode( errors='replace' ) ) )
+            return json.loads( data ) if data else {}
+        finally:
+            client.close()
+
+    def _running( self, timeout ):
+        return self._api( 'info', timeout=timeout )[ 'state' ] == 'Running'
+
+    def _powerButton( self ):
+        self._api( 'power-button', timeout=2 )
+
+    def _present( self, device, timeout ):
+        return device in self._api( 'info', timeout=timeout )[ 'device_tree' ]
+
+    def _addNIC( self, nic ):
+        self._api( 'add-net', nic )
+
+    def _removeNIC( self, device ):
+        self._api( 'remove-device', { 'id': device } )
+
+    def _releaseNIC( self, device ):
+        "Cloud Hypervisor releases the tap backend with the device."
+
+    def _launch( self, nics, seed ):
+        self.vsockSocket = self.directory / 'vsock'
+        cpu = 'boot=%d' % self.cpus + ( ',kvm_hyperv=on' if self.windows else '' )
+        cmd = [ str( self.executable ), '--api-socket', 'path=' + str( self.apiSocket ),
+                '--firmware', str( self.firmware ), '--cpus', cpu,
+                '--memory', 'size=%dM' % self.memory, '--console', 'off',
+                '--serial', 'socket=' + str( self.serialSocket ),
+                '--vsock', 'cid=3,socket=' + str( self.vsockSocket ),
+                '--disk', 'path=%s,image_type=%s' % ( self.disk.path, self.disk.kind ) ]
+        if seed:
+            cmd.append( 'path=%s,image_type=raw,readonly=on' % seed )
+        if nics:
+            cmd.append( '--net' )
+            cmd.extend( 'tap={tap},mac={mac},id={id},mtu={mtu}'.format( **nic ) for nic in nics )
+        return cmd
+
+
+class QEMU( VM ):
+    "Direct QEMU/KVM with a private QMP monitor and optional VNC display."
+
+    backend = 'qemu'
+    transport = 'virtio-serial'
+    executable = '/usr/bin/qemu-system-x86_64'
+    firmware = '/usr/share/OVMF/OVMF_CODE_4M.fd'
+
+    def _qmp( self, operation, timeout=3, **arguments ):
+        "Negotiate QMP on a fresh connection. Events may precede any reply."
+        deadline = monotonic() + timeout
+        with _connect( self.apiSocket, timeout ) as sock, sock.makefile( 'rb' ) as stream:
+            def receive():
+                while True:
+                    sock.settimeout( _remaining( deadline ) )
+                    line = stream.readline( 1024 * 1024 )
+                    if not line:
+                        raise ConnectionError( 'QMP disconnected' )
+                    message = json.loads( line )
+                    if 'event' not in message:
+                        return message
+
+            if 'QMP' not in receive():
+                raise RuntimeError( 'Missing QMP greeting' )
+            for cmd, args in ( ( 'qmp_capabilities', {} ), ( operation, arguments ) ):
+                request = dict( execute=cmd, arguments=args )
+                sock.sendall( json.dumps( request ).encode() + b'\n' )
+                reply = receive()
+                if 'error' in reply:
+                    raise RuntimeError( '%s: %s' % ( cmd, reply[ 'error' ] ) )
+            return reply[ 'return' ]
+
+    def _running( self, timeout ):
+        return self._qmp( 'query-status', timeout )[ 'running' ]
+
+    def _powerButton( self ):
+        self._qmp( 'system_powerdown', timeout=2 )
+
+    def _present( self, device, timeout ):
+        devices = self._qmp( 'qom-list', timeout, path='/machine/peripheral' )
+        return any( item[ 'name' ] == device for item in devices )
+
+    @staticmethod
+    def _nic( nic ):
+        tap = dict( id=nic[ 'tap' ], ifname=nic[ 'tap' ], script='no', downscript='no' )
+        card = dict( id=nic[ 'id' ], netdev=nic[ 'tap' ], mac=nic[ 'mac' ],
+                     host_mtu=nic[ 'mtu' ], romfile='' )
+        return tap, card
+
+    def _addNIC( self, nic ):
+        tap, card = self._nic( nic )
+        self._qmp( 'netdev_add', type='tap', **tap )
+        self.netdevs[ nic[ 'id' ] ] = nic[ 'tap' ]
+        self._qmp( 'device_add', driver='virtio-net-pci', **card )
+
+    def _removeNIC( self, device ):
+        self._qmp( 'device_del', id=device )
+
+    def _releaseNIC( self, device ):
+        # The tap backend outlives the PCI card, even on failed device_add.
+        if device in self.netdevs:
+            self._qmp( 'netdev_del', id=self.netdevs[ device ] )
+            del self.netdevs[ device ]
+
+    def _launch( self, nics, seed ):
+        def options( driver, fields ):
+            return ','.join( [ driver ] + [ '%s=%s' % pair for pair in fields.items() ] )
+
+        # The conventional PCI bus supports ACPI hotplug without preallocating slots.
+        cpu = 'host'
+        if self.windows:
+            cpu += ',hv_relaxed,hv_vapic,hv_time,hv_spinlocks=0x1fff'
+        variables = self.directory / 'vars.fd'
+        shutil.copyfile( '/usr/share/OVMF/OVMF_VARS_4M.fd', variables )
+        cmd = [ str( self.executable ), '-no-user-config', '-nodefaults',
+                '-machine', 'pc,accel=kvm', '-cpu', cpu, '-smp', str( self.cpus ),
+                '-m', str( self.memory ), '-display', 'none',
+                '-qmp', 'unix:%s,server=on,wait=off' % self.apiSocket,
+                '-serial', 'unix:%s,server=on,wait=off' % self.serialSocket,
+                '-drive', 'if=pflash,format=raw,readonly=on,file=%s' % self.firmware,
+                '-drive', 'if=pflash,format=raw,file=%s' % variables,
+                '-drive', 'if=none,id=disk,format=%s,file=%s' % ( self.disk.kind, self.disk.path ),
+                '-device', 'virtio-blk-pci,drive=disk,bootindex=1' ]
+        if self.windows:
+            # Match the modern VirtIO PCI IDs used when preparing Windows on Cloud Hypervisor.
+            cmd += [ '-global', 'virtio-pci.disable-legacy=on' ]
+        if seed:
+            cmd += [ '-drive', 'if=none,id=seed,format=raw,readonly=on,file=%s' % seed,
+                     '-device', 'virtio-blk-pci,drive=seed' ]
+        if self.agent and not self.windows:
+            self.agentSocket = self.directory / 'agent'
+            cmd += [ '-chardev', 'socket,id=ga,path=%s,server=on,wait=off' % self.agentSocket,
+                     '-device', 'virtio-serial-pci',
+                     '-device', 'virtserialport,chardev=ga,name=org.qemu.guest_agent.0' ]
+        if self.gui:
+            self.vncSocket = self.directory / 'vnc'
+            cmd += [ '-device', 'VGA', '-device', 'qemu-xhci', '-device', 'usb-tablet',
+                     '-vnc', 'unix:%s' % self.vncSocket ]
+        self.netdevs = {}
+        for nic in nics:
+            tap, card = self._nic( nic )
+            cmd += [ '-netdev', options( 'tap', tap ), '-device', options( 'virtio-net-pci', card ) ]
+            self.netdevs[ nic[ 'id' ] ] = nic[ 'tap' ]
+        return cmd

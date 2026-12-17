@@ -14,7 +14,10 @@ lab switch.
 ### Prepare a disk
 
 The [beta installation](../README-beta.md#option-1-direct-installation)
-installs Cloud Hypervisor and its matching UEFI firmware on x86-64.
+installs QEMU with OVMF and Cloud Hypervisor with CLOUDHV.fd on
+supported x86-64 hosts. `addVM()` runs QEMU directly with KVM by default.
+It needs no libvirt daemon. Pass `backend='cloud-hypervisor'` to keep
+using Cloud Hypervisor. Both backends can share one lab.
 The machine running the lab needs Linux 6.8 or newer, read and write
 access to KVM, and the tun driver. Inside a VM, enable nested virtualization
 on the outer hypervisor and expose the CPU virtualization extensions.
@@ -23,13 +26,15 @@ A missing KVM device leaves plain hosts, containers and external links usable.
 Choose a trusted 64-bit UEFI image with virtio block and network drivers.
 Use a standalone raw or qcow2 file. Flatten backing chains before use.
 For guest commands, prepare Ubuntu or Debian with cloud-init, systemd,
-the virtio-vsock driver, GNU timeout and the `qemu-guest-agent` package.
+GNU timeout and the `qemu-guest-agent` package. QEMU uses the standard
+virtio-serial port `org.qemu.guest_agent.0`. Cloud Hypervisor uses
+virtio-vsock. The generated seed selects the service for the backend.
 Many stock images lack the package. Install it **inside the guest**
 while building the image, run `cloud-init clean --logs` there, then
 shut down and copy the disk. The lab itself needs no Internet route.
-Keep a bootloader on the default UEFI boot path. Firmware variables
-did not survive a fresh hypervisor process in the
-[design experiments](vm-experiments.md).
+Keep a bootloader on the default UEFI boot path. QEMU gets a private
+copy of the OVMF variables for each launch. `persistent=True` keeps
+disk writes only.
 
 From the repository root, with the venv active, run the example on
 a disposable lab machine with the prepared image.
@@ -71,6 +76,8 @@ lab is running, add its links and call `vm.start()`. Use
 
 | Option | Behavior |
 | --- | --- |
+| `backend='qemu'` | Direct QEMU/KVM. Use `'cloud-hypervisor'` for Cloud Hypervisor. Both require KVM. |
+| `gui=False` | Set to `True` on QEMU to add VGA, a USB tablet and a private VNC socket. |
 | `cpus=2`, `memory=1024` | vCPUs and RAM in MiB per guest. |
 | `persistent=False` | Make a private writable copy with a reflink or sparse copy. Allow space under `/var/tmp` for each copy and guest writes. With `True`, take an exclusive lock and write directly to the supplied image. Keep a backup. |
 | `seed=True` | Generate a NoCloud FAT disk labelled `cidata`. Pass a path for an existing raw seed disk, or `False` for none. |
@@ -79,6 +86,22 @@ lab is running, add its links and call `vm.start()`. Use
 | `bootTimeout=120` | Overall deadline in seconds per VM. The VMM must report Running. With the agent enabled the guest must also answer guest-ping. |
 | `commandTimeout=30` | Default command deadline in seconds. Override per call with `timeout=`. |
 | `windows=True` | Enable Hyper-V CPU features. Use `seed=False` with a prepared UEFI guest with virtio drivers. COM1 defaults to console access. Set `agent=True` to dedicate it to qemu-ga. Installation and TPM management are outside this API. |
+
+### Graphical console
+
+Use `net.addVM('vm1', image, gui=True)` or pass `--gui` to
+`examples/chvm.py`. The example prints the socket path. In the CLI
+use `py print(vm1.vncSocket)`. Connect a Unix socket VNC viewer such
+as TigerVNC with `vncviewer /path/to/socket` from a session with
+access to the root-only directory. Treat access as physical console
+access. The socket has no separate password and opens no TCP port.
+Stopping the VM removes it.
+
+The display works independently of COM1, the guest agent and the
+lab network. It shows the guest's console, including a text login
+on a server image. Install a desktop inside the guest for a graphical
+session. For a guest without an agent, set `agent=False` so startup
+returns as soon as the hypervisor reports the guest running.
 
 ### Networking and access
 
@@ -115,7 +138,9 @@ Cloud images often lock password login. A managed guest reaches
 ### Windows guest commands
 
 The helper requires Windows 10 or later, or Windows Server 2016 or later.
-Prepare the image with COM1 free. Windows Emergency Management
+Prepare the image with the VirtIO block (`viostor`) boot driver and
+VirtIO network (`NetKVM`) driver installed. Both backends use modern
+VirtIO PCI devices for Windows. Keep COM1 free. Windows Emergency Management
 Services (EMS) and its Special Administration Console (SAC) must be
 off on that port. The Windows agent uses ISA serial. It needs no
 SSH service, network adapter or vsock driver.
@@ -178,10 +203,11 @@ and the agent disabled, and use `agent=False`.
 - For KVM errors check `/dev/kvm` on the lab machine. For a missing
   binary or firmware, rerun the beta playbook.
 - If a Linux guest times out at startup, retry with `agent=False` and inspect the
-  serial console. Check the NoCloud datasource, assigned MACs and
-  `systemctl status containernet-agent.service` inside the guest.
-  The service runs `qemu-ga -m vsock-listen -p 3:9000`. It requires
-  the package already in the image. A guest waiting for DHCP can
+  serial console. Check the NoCloud datasource and assigned MACs.
+  In QEMU check `systemctl status qemu-guest-agent.service` and
+  `/dev/virtio-ports/org.qemu.guest_agent.0`. In Cloud Hypervisor check
+  `systemctl status containernet-agent.service`. That service runs
+  `qemu-ga -m vsock-listen -p 3:9000`. A guest waiting for DHCP can
   delay cloud-init.
 - Always call `net.stop()` in a finally block. It requests ACPI power
   off, then terminates a guest that fails to exit. A forced stop may
