@@ -144,6 +144,20 @@ def testWindowsVirtio( tmp_path, monkeypatch ):
     assert 'virtio-pci.disable-legacy=on' in cmd
 
 
+def testWindowsBootConsole( monkeypatch ):
+    "Allow firmware to release COM1 before sending agent probes."
+    from unittest.mock import Mock
+    from mininet.vm import QEMU
+    vm = object.__new__( QEMU )
+    vm.windows = vm.agent = True
+    vm._wait = Mock()
+    pause = Mock()
+    monkeypatch.setattr( 'mininet.vm.monotonic', lambda: 10 )
+    monkeypatch.setattr( 'mininet.vm.sleep', pause )
+    vm._ready( 12 )
+    pause.assert_called_once_with( 2 )
+
+
 def testQMP( monkeypatch ):
     "An event can arrive between the request and the response."
     import socket

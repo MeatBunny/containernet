@@ -145,6 +145,11 @@ Services (EMS) and its Special Administration Console (SAC) must be
 off on that port. The Windows agent uses ISA serial. It needs no
 SSH service, network adapter or vsock driver.
 
+On QEMU the first Windows agent probe waits eight seconds after the
+VM starts. This gives OVMF time to stop treating COM1 as keyboard
+input. The wait counts toward `bootTimeout`. If a slow boot stops at
+Windows Boot Manager, use `gui=True, agent=False` to inspect the console.
+
 Windows commands require `cnet-timeout.exe`, including on images prepared
 with earlier versions of Containernet. On a build machine with the
 MinGW-w64 x64 C compiler, build the [guest helper](../util/cnet-timeout.c)

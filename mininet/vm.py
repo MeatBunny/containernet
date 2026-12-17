@@ -756,6 +756,12 @@ class QEMU( VM ):
     def _running( self, timeout ):
         return self._qmp( 'query-status', timeout )[ 'running' ]
 
+    def _ready( self, deadline ):
+        if self.windows and self.agent:
+            # OVMF forwards early COM1 probes as keystrokes to Windows Boot Manager.
+            sleep( min( 8, _remaining( deadline ) ) )
+        super()._ready( deadline )
+
     def _powerButton( self ):
         self._qmp( 'system_powerdown', timeout=2 )
 
