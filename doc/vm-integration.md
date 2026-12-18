@@ -207,6 +207,25 @@ verifies that both a parent and child process stop.
 For console access instead, prepare the image with a serial console
 and the agent disabled, and use `agent=False`.
 
+#### Moving a Windows image from QEMU to Cloud Hypervisor
+
+On the first boot, Windows may detect COM1 as a new device. If
+`qemu-ga` fails to start before the port is ready, increasing
+`bootTimeout` won't restart the service. We saw first-boot timeouts
+on [Server Core and Desktop Experience](vm-experiments.md#windows-guest-agent).
+
+If the agent times out after the switch, prepare a separate copy of the
+disk. Disposable boots discard the new device settings.
+
+1. Boot the copy with `backend='cloud-hypervisor'`, `windows=True`,
+   `seed=False`, `agent=False` and `persistent=True`. Leave the Windows
+   service on COM1.
+2. Use existing Windows admin access to confirm device setup has finished
+   and shut Windows down cleanly. Wait for power-off before calling
+   `net.stop()`. The `booted` state alone doesn't mean Windows is ready.
+3. Use that same copy as the Cloud Hypervisor base image with
+   `agent=True` and the default `persistent=False`.
+
 ### Troubleshooting and cleanup
 
 - For KVM errors check `/dev/kvm` on the lab machine. For a missing

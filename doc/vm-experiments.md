@@ -62,6 +62,14 @@ A longer command returned 18,000 bytes. After an incomplete request,
 20 consecutive reconnects synchronized and answered guest-ping.
 Three concurrent calls returned their own output.
 
+On the first Cloud Hypervisor boot of a QEMU-prepared Server Core disk,
+Service Control Manager logged events 7009 and 7000 for `qemu-ga`.
+Just afterward, `C:\Windows\INF\setupapi.dev.log` recorded the start
+of installation for `ACPI\PNP0501\0`. QEMU had exposed `ACPI\PNP0501\1`.
+Windows called both ports COM1. After a
+[clean shutdown and restart on the same disk](vm-integration.md#moving-a-windows-image-from-qemu-to-cloud-hypervisor),
+the agent answered in 13 seconds.
+
 On Windows Server 2025 Standard Evaluation with Desktop Experience,
 the first boot after moving the disk from QEMU to Cloud Hypervisor
 did not answer on COM1 within 135 seconds. After a clean shutdown
