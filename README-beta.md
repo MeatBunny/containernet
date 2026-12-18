@@ -857,7 +857,13 @@ make testall SUITE=checks PYTEST_ARGS='-k 16-nat-rules'
 
 Contributions are very welcome. Report a problem on the [issue page](https://github.com/MeatBunny/containernet/issues) of this fork, not to the upstream project. Send a change as a pull request to [this fork](https://github.com/MeatBunny/containernet).
 
-Test your change with the whole suite in a throwaway VM with `make testall`, see [Tests](#tests).
+Run `make testall` in a throwaway VM on each supported system before pushing.
+See [Tests](#tests). You can reuse a passing run if all changes since then
+are documentation edits that leave behavior unchanged. Check affected
+links, file references, formatting and examples directly. For example, editing
+the explanation around a tested command needs no rerun. Changing the command
+that a check reads from this guide requires the full suite, as does changing
+a fixture or other content that drives a build, install or test.
 
 ## Credits and license
 

@@ -21,7 +21,7 @@ The tests need root, and they change the network, the firewall and the Docker st
 
 - The whole suite is one command: `make testall`. Run it as a normal user with `sudo` rights, in the venv of the install. It refuses to run on a machine that is not a VM.
 - A part of the suite for a change: `make testall SUITE=checks PYTEST_ARGS='-k 16-nat-rules'`. `checks/README.md` has the details.
-- `make testall` passes on each supported system before each push.
+- Before pushing, run `make testall` on each supported system. Reuse a passing run when the entire diff since that run consists of documentation edits that leave behavior unchanged. Check affected links, file references, formatting and examples directly. Changes to tested commands, fixtures or documentation that drives a build, install or test still need the full suite.
 - A change of `ansible/`, `Makefile`, `Dockerfile`, `pyproject.toml` or `mnexec.c` needs a fresh install on each supported system before the tests.
 - A repair gets a test that fails before the repair and passes after it.
 - Never make a test pass by weakening it.
