@@ -19,8 +19,10 @@ supported x86-64 hosts. `addVM()` runs QEMU directly with KVM by default.
 It needs no libvirt daemon. Pass `backend='cloud-hypervisor'` to keep
 using Cloud Hypervisor. Both backends can share one lab.
 The machine running the lab needs Linux 6.8 or newer, read and write
-access to KVM, and the tun driver. Inside a VM, enable nested virtualization
-on the outer hypervisor and expose the CPU virtualization extensions.
+access to KVM, and the tun driver. A bare-metal lab needs no nesting.
+When Containernet runs inside a VM, as it does in the project tests,
+enable nested virtualization on the outer hypervisor and expose the CPU
+virtualization extensions.
 A missing KVM device leaves plain hosts, containers and external links usable.
 
 Choose a trusted 64-bit UEFI image with virtio block and network drivers.
@@ -145,10 +147,12 @@ Services (EMS) and its Special Administration Console (SAC) must be
 off on that port. The Windows agent uses ISA serial. It needs no
 SSH service, network adapter or vsock driver.
 
-On QEMU the first Windows agent probe waits eight seconds after the
-VM starts. This gives OVMF time to stop treating COM1 as keyboard
-input. The wait counts toward `bootTimeout`. If a slow boot stops at
-Windows Boot Manager, use `gui=True, agent=False` to inspect the console.
+With `windows=True, agent=True`, QEMU advertises COM1 through ACPI at
+I/O address `0x3e8` on IRQ 4. This keeps agent requests out of the
+OVMF keyboard console. Keep the Windows service on `COM1`. Probing
+starts as soon as QEMU reports the VM running. The agent must answer
+within `bootTimeout`. With `agent=False`, COM1 retains its standard
+console address. See the [firmware trace](vm-experiments.md#com1-during-uefi-boot).
 
 Windows commands require `cnet-timeout.exe`, including on images prepared
 with earlier versions of Containernet. On a build machine with the

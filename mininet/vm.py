@@ -756,12 +756,6 @@ class QEMU( VM ):
     def _running( self, timeout ):
         return self._qmp( 'query-status', timeout )[ 'running' ]
 
-    def _ready( self, deadline ):
-        if self.windows and self.agent:
-            # OVMF forwards early COM1 probes as keystrokes to Windows Boot Manager.
-            sleep( min( 8, _remaining( deadline ) ) )
-        super()._ready( deadline )
-
     def _powerButton( self ):
         self._qmp( 'system_powerdown', timeout=2 )
 
@@ -813,6 +807,9 @@ class QEMU( VM ):
         if self.windows:
             # Match the modern VirtIO PCI IDs used when preparing Windows on Cloud Hypervisor.
             cmd += [ '-global', 'virtio-pci.disable-legacy=on' ]
+            if self.agent:
+                # Keep ACPI COM1 outside OVMF's console ports at 0x3f8 and 0x2f8.
+                cmd += [ '-global', 'isa-serial.iobase=0x3e8' ]
         if seed:
             cmd += [ '-drive', 'if=none,id=seed,format=raw,readonly=on,file=%s' % seed,
                      '-device', 'virtio-blk-pci,drive=seed' ]

@@ -7,6 +7,8 @@ import runpy
 
 import pytest
 
+from mininet.vm import CloudHypervisor, QEMU
+
 
 def testReleasePins( tmp_path, monkeypatch ):
     root = Path( __file__ ).resolve().parents[ 2 ]
@@ -103,7 +105,6 @@ def testSeed( tmp_path ):
 @pytest.mark.parametrize( 'params', [ {}, dict( backend='cloud-hypervisor' ) ] )
 def testVMRegistration( tmp_path, monkeypatch, params ):
     from mininet.net import Containernet
-    from mininet.vm import CloudHypervisor, QEMU
     net = Containernet( controller=None )
     image = tmp_path / 'image'
     options = dict( image=image, executable='/bin/false', firmware=image )
@@ -129,39 +130,26 @@ def testVMRegistration( tmp_path, monkeypatch, params ):
         net.stop()
 
 
-def testWindowsVirtio( tmp_path, monkeypatch ):
-    "Keep the boot disk and NIC PCI IDs used by Cloud Hypervisor."
+@pytest.mark.parametrize( 'windows, agent', [ ( True, True ), ( True, False ), ( False, True ) ] )
+def testQEMUDevices( tmp_path, monkeypatch, windows, agent ):
+    "Only the Windows agent needs a UART outside the firmware console."
     from types import SimpleNamespace
-    from mininet.vm import QEMU
     vm = object.__new__( QEMU )
     vm.directory = tmp_path
     vm.disk = SimpleNamespace( kind='raw', path=tmp_path / 'disk' )
     vm.apiSocket, vm.serialSocket = tmp_path / 'api', tmp_path / 'serial'
-    vm.windows = vm.agent = True
+    vm.windows, vm.agent = windows, agent
     vm.gui, vm.cpus, vm.memory = False, 2, 4096
     monkeypatch.setattr( 'mininet.vm.shutil.copyfile', lambda *_: None )
     cmd = vm._launch( [], None )
-    assert 'virtio-pci.disable-legacy=on' in cmd
-
-
-def testWindowsBootConsole( monkeypatch ):
-    "Allow firmware to release COM1 before sending agent probes."
-    from unittest.mock import Mock
-    from mininet.vm import QEMU
-    vm = object.__new__( QEMU )
-    vm.windows = vm.agent = True
-    vm._wait = Mock()
-    pause = Mock()
-    monkeypatch.setattr( 'mininet.vm.monotonic', lambda: 10 )
-    monkeypatch.setattr( 'mininet.vm.sleep', pause )
-    vm._ready( 12 )
-    pause.assert_called_once_with( 2 )
+    assert ( 'virtio-pci.disable-legacy=on' in cmd ) == windows
+    assert ( 'isa-serial.iobase=0x3e8' in cmd ) == ( windows and agent )
+    assert ( 'virtio-serial-pci' in cmd ) == ( not windows and agent )
 
 
 def testQMP( monkeypatch ):
     "An event can arrive between the request and the response."
     import socket
-    from mininet.vm import QEMU
     vm = object.__new__( QEMU )
     vm.apiSocket = 'monitor'
     for response in ( { 'return': { 'running': True } },
@@ -184,7 +172,6 @@ def testQMP( monkeypatch ):
 def testShutdownRetry( tmp_path ):
     from unittest.mock import Mock
     import subprocess
-    from mininet.vm import CloudHypervisor
     vm = object.__new__( CloudHypervisor )
     vm.directory, vm.disk, vm.process = tmp_path, None, Mock()
     process = vm.process
@@ -227,7 +214,6 @@ def testForwarding( tmp_path ):
 
 def testAgentCommand( monkeypatch ):
     from unittest.mock import Mock
-    from mininet.vm import CloudHypervisor
     vm = object.__new__( CloudHypervisor )
     vm.process, vm.state, vm.commandTimeout = Mock(), 'ready', 3
     vm.process.poll.return_value = None
@@ -247,14 +233,15 @@ def testAgentCommand( monkeypatch ):
         vm.cmd( 'hostname' )
 
 
-def testWindowsAgent( monkeypatch ):
+@pytest.mark.parametrize( 'backend', [ CloudHypervisor, QEMU ] )
+def testWindowsAgent( monkeypatch, backend ):
     import base64
     from contextlib import nullcontext
     from threading import Lock
     from time import monotonic
     from unittest.mock import Mock
-    from mininet.vm import CloudHypervisor
-    vm = object.__new__( CloudHypervisor )
+    vm = object.__new__( backend )
+    vm.name = 'vm1'
     vm.windows = vm.agent = True
     vm._serialLock = Lock()
     vm.process, vm.state, vm.commandTimeout = Mock(), 'booted', 3
@@ -270,7 +257,13 @@ def testWindowsAgent( monkeypatch ):
                               b'{"return":{"pid":7}}\n', b'{"return":{"exited":true,"exitcode":23}}\n',
                               b'\xff{"return":13}\n', b'{"return":{"pid":8}}\n',
                               b'{"return":{"exited":true,"exitcode":0}}\n' ]
+    with pytest.raises( TimeoutError, match='COM1' ):
+        vm._ready( monotonic() )
+    connect.assert_not_called()
+    pause = Mock()
+    monkeypatch.setattr( 'mininet.vm.sleep', pause )
     vm._ready( monotonic() + 3 )
+    pause.assert_not_called()
     assert vm.state == 'ready'
     assert connect.call_args.args[ 0 ] == vm.serialSocket
     reset, sync = sock.sendall.call_args_list[ 0 ].args[ 0 ].splitlines()
@@ -303,7 +296,6 @@ def testAgentDeadline():
 
 def testRemovalRetry():
     from unittest.mock import Mock
-    from mininet.vm import CloudHypervisor
     vm = object.__new__( CloudHypervisor )
     vm.process = Mock()
     vm.process.poll.return_value = None
@@ -371,7 +363,6 @@ def testPartialBoot( tmp_path, monkeypatch ):
 
 def testTapDeadline():
     from unittest.mock import Mock
-    from mininet.vm import CloudHypervisor
     vm = object.__new__( CloudHypervisor )
     vm.state, vm.bootDeadline, vm.netPexec = 'starting', 0, Mock()
     with pytest.raises( TimeoutError ):

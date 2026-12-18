@@ -74,6 +74,31 @@ without a newline. With the reset byte immediately followed by the sync
 request, the first reconnect timed out. Putting the reset byte on its
 own line let the first reconnect complete.
 
+### COM1 during UEFI boot
+
+QEMU can report the VM running while OVMF still accepts keyboard
+input on the serial port. To isolate the firmware, start QEMU with
+OVMF under nested KVM, with VGA, one ISA serial socket, no disks and
+`-trace enable=serial_read`. Send repeated `guest-sync-delimited`
+requests on the socket. Inspect reads of UART register zero.
+
+On Ubuntu 24.04 and 26.04, Debian 13 and Kali, the trace contained
+the request bytes at the default address, `0x3f8`. Repeating with
+`-global isa-serial.iobase=0x3e8` produced no UART reads. OVMF looks
+for its two ISA consoles at `0x3f8` and `0x2f8`. QEMU publishes the
+actual address through ACPI independently of the port number.
+
+On a Server Core disk, pause the vCPUs when OVMF reports loading
+the boot entry. With the default address, sending the first probe
+eight seconds later and resuming the vCPUs left Windows Boot Manager
+waiting for keyboard input. The trace showed the sync requests and
+the guest agent could not start.
+
+With the relocated UART, Windows reported COM1 at `0x3e8–0x3ef` on
+IRQ 4. Pausing the vCPUs for twelve seconds while the host probed the
+port still allowed unattended boot. The unchanged agent service
+answered ten reconnects and returned command output and exit code 23.
+
 ## Windows command timeouts
 
 Before the guest helper was added, a command and its child both wrote
@@ -148,8 +173,9 @@ display, checked the RFB greeting and disconnected before sampling.
   activity. Neither number includes all kernel, cache or lab costs.
 - **Boot** runs from hypervisor launch to guest-agent readiness.
   **Start** begins at `net.start()` and includes copying the disk.
-  QEMU waits eight seconds before probing COM1 on Windows. This wait
-  overlaps boot. Linux uses virtio-serial on QEMU and vsock on Cloud
+  These measurements predate the [COM1 change](#com1-during-uefi-boot).
+  At the time QEMU delayed the first Windows probe by eight seconds,
+  overlapping boot. Linux used virtio-serial on QEMU and vsock on Cloud
   Hypervisor.
 - **CPU** measures process CPU time over ten seconds, beginning 15 seconds
   after readiness on Linux and 65 seconds on Windows. One full core
