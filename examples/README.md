@@ -16,6 +16,13 @@ process running in a namespace. Doesn't use OpenFlow.
 This example shows how you can create private directories for each
 node in a Mininet topology.
 
+#### chvm.py:
+
+[chvm.py](chvm.py) boots an [integrated Linux VM](../doc/vm-integration.md#native-vm-nodes)
+from a prepared image, runs a guest command and tests connectivity to a
+Docker host. It uses QEMU/KVM by default. Pass `--gui` for the QEMU VNC
+console or `--backend cloud-hypervisor` to use Cloud Hypervisor.
+
 #### controllers.py:
 
 This example creates a network with multiple controllers, by
@@ -152,7 +159,8 @@ An example of how to subclass Host to use a VLAN on its primary interface.
 
 #### vmnet.py:
 
-This example attaches the networks of VMs to a lab with `net.addExternal()`.
+[vmnet.py](vmnet.py) connects [externally managed VMs](../doc/vm-integration.md#externally-managed-vms)
+to a lab with `net.addExternal()`. The guests keep running when the lab stops.
 Each attached switch is one segment with one container.
 A router connects the segments.
 A `dnsmasq` container can serve DHCP and DNS on the segments.

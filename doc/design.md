@@ -15,14 +15,19 @@ The heavy examples built very large images or images of an old stack, or they ne
 The code for Python 2, cgroup v1 and old Open vSwitch releases went too, because no supported system runs it.
 The section [Removed parts and their replacements](../README-beta.md#removed-parts-and-their-replacements) lists each removed part with its replacement.
 
-## Host devices and VMs join a lab through one method
+## Integrated VMs and external networks
 
-**Decision.** `net.addExternal( name, switch )` makes a device of the host a port of a lab switch.
-The device can be a plain interface, a tap device, a Linux bridge or a Docker network with the driver `bridge`.
-Containernet has no driver for a hypervisor. It does not start or configure VMs.
+**Decision.** `net.addVM()` registers a guest as a lab host. Containernet
+starts it after the switch ports are ready and stops it with the lab.
+It runs QEMU/KVM directly by default or Cloud Hypervisor on request.
+`net.addExternal()` attaches an existing interface or bridge to a lab
+switch and leaves the external guest under its own manager's control.
 
-**Why.** Each hypervisor gives a VM a network device or a bridge on the host.
-So one method serves libvirt, VMware Workstation and VirtualBox, with Containernet inside a VM or on the hypervisor host.
+**Why.** An integrated VM can use the same links and traffic control as
+other lab hosts. Its disposable disk gives each run a fresh starting point.
+For an external VM, the network device is enough to exchange traffic.
+The same attachment works with libvirt, VMware Workstation and VirtualBox,
+with Containernet inside a VM or on the hypervisor host.
 `mn -c` removes only the objects with the mark of Containernet, so the bridges of a hypervisor stay.
 The `NAT` node adds and removes only its own rules, so the firewall rules of Docker and libvirt stay.
 The method refuses a plain interface with an IPv4 address. This rule protects the management NIC.
@@ -34,7 +39,7 @@ The method refuses a plain interface with an IPv4 address. This rule protects th
 A small override file gives its network a fixed subnet and a bridge name, and `addExternal()` attaches a lab switch to that bridge.
 Containernet reads no Compose file and does not start a Compose project.
 
-**Why.** The method for VMs also serves Compose, so the project needs no second attachment code.
+**Why.** Compose uses the same bridge attachment as external VMs.
 The project needs no change for the lab, and it keeps running when the lab stops.
 [compose-networks.md](compose-networks.md) has the steps and the limits.
 

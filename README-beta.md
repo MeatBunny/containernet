@@ -6,8 +6,8 @@ Containernet is a fork of the [Mininet](http://mininet.org) network emulator. Mi
 
 This file describes the 4.x beta line of an unofficial fork of Containernet. Version 4 keeps the core Python API of Mininet and Containernet 3: `Containernet`, `addDocker()`, `addSwitch()`, `addLink()` and the command line interface (CLI). These are the main changes of version 4:
 
-- Native VMs can share a switch with containers and plain hosts. The playbook installs QEMU, Cloud Hypervisor and UEFI firmware on supported x86-64 hosts. Only native VMs need KVM. See [Native VM nodes](doc/vm-integration.md#native-vm-nodes).
-- Network devices of the machine, VMs and Docker Compose networks can join a lab. `net.addExternal()` attaches them to a lab switch, also while the lab runs, and `net.removeExternal()` takes them off. See [Devices of the machine and VMs on a lab switch](#devices-of-the-machine-and-vms-on-a-lab-switch) and [Docker Compose networks in a lab](#docker-compose-networks-in-a-lab).
+- `net.addVM()` adds an integrated VM that starts and stops with the lab. It can share a switch with containers, plain hosts and external VMs. The playbook installs QEMU, Cloud Hypervisor and UEFI firmware on supported x86-64 hosts. See [Integrated or external VMs?](doc/vm-integration.md#integrated-or-external-vms).
+- `net.addExternal()` connects an existing network device to a lab switch. External VMs stay under their own manager's control when the lab disconnects them. See [Devices of the machine and VMs on a lab switch](#devices-of-the-machine-and-vms-on-a-lab-switch) and [Docker Compose networks in a lab](#docker-compose-networks-in-a-lab).
 - `privatePids=True` lets a plain host run services as a separate machine does, without an image and without an engine. The host gets its own process list, host name and IPC objects, and its stop ends every process in it, also a daemon that detached itself. It also starts about twice as fast as a Docker host. See [Hosts with their own processes, host name and IPC](#hosts-with-their-own-processes-host-name-and-ipc).
 - Containernet holds the shell of each Docker host on its own connection to the engine. No `docker exec` program for each container stays on the machine, and a Docker host uses about 10 MB less memory. See [The shell of a Docker host](#the-shell-of-a-docker-host).
 - The image of a Docker host needs no network tools, and with `shell='sh'` no `bash`. A container publishes no port by default. New options of `addDocker()` run systemd as the main process, and `Containernet( dockerNetMode='none' )` keeps the containers off the Docker networks. `cmdDetached()` starts a service without the control shell, and `popen()` and `pexec()` of a Docker host run without a pty by default. See [Lab images without network tools](#lab-images-without-network-tools), [New options of addDocker()](#new-options-of-adddocker) and [Detached commands](#detached-commands).
@@ -337,7 +337,7 @@ net.addLink(s1, s2, cls=TCLink, delay='100ms', bw=1)
 
 A lab takes the addresses of its hosts from `10.0.0.0/8` by default. If the network of the machine also uses addresses from `10.0.0.0/8`, the two can clash, for example on a cloud machine whose name server is `10.0.0.2`. The machine or the lab then sends packets for such an address to the wrong side, so name resolution or other connections fail while the lab runs. `ip route` shows the networks of the machine, and `resolvectl dns` or the file `/etc/resolv.conf` its name servers. Give the lab a range that the machine does not use: `Containernet(ipBase='198.18.0.0/24')` in a script, or `sudo venv/bin/mn --ipbase 198.18.0.0/24`. The range `198.18.0.0/15` is reserved for network tests. `ipBase` changes only the addresses that Containernet chooses. Change the addresses that a script gives with `ip=` too, for example `ip='198.18.0.251'`.
 
-[examples/README.md](examples/README.md) describes the examples of Mininet and the Containernet examples `internetinabox.py` and `vmnet.py`. The `examples/` directory also has other Containernet examples, for example `containernet_volume_example.py` and `dockerhosts.py`.
+[examples/README.md](examples/README.md) describes the Mininet and Containernet examples, including `chvm.py` for integrated VMs and `vmnet.py` for external VM networks. The `examples/` directory also has `internetinabox.py`, `containernet_volume_example.py` and `dockerhosts.py`.
 
 ### Clean up a stopped lab
 
@@ -360,6 +360,7 @@ sudo venv/bin/mn -c
 For its lab, the cleanup removes these parts:
 
 - The shells of the nodes with their processes, and the `util/m` sessions in these shells.
+- Integrated VM processes and their temporary files, including disposable disk copies. Cleanup leaves the supplied images and externally managed VMs in place.
 - The log files of the lab in `/var/log/mininet`, and the directory when it is empty.
 - The X11 tunnels of the lab and their cookie files in `/tmp`. The tunnels let a node open a graphical window, for example an `xterm`.
 - The Open vSwitch bridges that Containernet created for the lab. Containernet marks each of its bridges with the key `external-ids:containernet`, and a bridge of a lab with an id also with `external-ids:containernet-lab=<id>`.
@@ -436,14 +437,15 @@ Each object of a lab with an id carries the id as a mark: a label on a container
 
 ## What is new in version 4
 
-Version 4 can attach network devices of the machine to a lab. It also removes parts that do not work on current systems and changes some defaults. This section shows the main new features. [Breaking changes](#breaking-changes) lists what a script for version 3 must change.
+Version 4 can boot integrated VMs and attach the networks of external VMs to the same lab. The [VM guide](doc/vm-integration.md) compares the two and shows how to use them together. [Breaking changes](#breaking-changes) lists what a script for version 3 must change.
 
 ### Native VM nodes
 
+An integrated VM is a native lab node. It requires KVM on the lab machine.
 Use `net.addVM('vm1', image='/path/to/guest.qcow2', ip='10.0.0.10/24')`
 and connect it with `net.addLink()` before `net.start()`. A VM defaults
 to direct QEMU/KVM, two vCPUs, 1 GiB RAM and a disposable copy of the disk.
-Set `gui=True` for a private [VNC console](doc/vm-integration.md#graphical-console).
+With QEMU, set `gui=True` for a private [VNC console](doc/vm-integration.md#graphical-console).
 Use `backend='cloud-hypervisor'` to select Cloud Hypervisor. Managed
 Linux guests need cloud-init and qemu-guest-agent in the image.
 Prepared [Windows guests](doc/vm-integration.md#windows-guest-commands)
@@ -462,7 +464,7 @@ net.addExternal( 'virbr5', s1 )
 
 If you call it after `net.start()`, it also adds the port to the running switch. The method refuses a plain interface that has an IPv4 address. This protects the network connection of the machine: you cannot attach it to a lab by mistake. To detach an external device at run time and allow re-attaching it later, call `net.removeExternal( name )` or `switch.detach( port )`.
 
-The example `examples/vmnet.py` attaches lab network cards, tap devices and bridges, and it can serve DHCP and DNS to them. [doc/vm-integration.md](doc/vm-integration.md) shows how to connect VMs to a lab, with Containernet inside a VM or on the machine that runs the VMs.
+The example [examples/vmnet.py](examples/vmnet.py) attaches lab network cards, tap devices and bridges, and it can serve DHCP and DNS to them. The [external VM guide](doc/vm-integration.md#externally-managed-vms) covers running Containernet inside a VM or on the hypervisor host.
 
 ### Docker Compose networks in a lab
 
@@ -696,13 +698,13 @@ Each OpenFlow switch has a datapath id (dpid), a number that identifies it to th
 
 ## Guides
 
-- [doc/vm-integration.md](doc/vm-integration.md): connect VMs and network devices of the machine to a lab with `addExternal()`.
+- The [VM guide](doc/vm-integration.md) covers integrated guests with `addVM()` and external networks with `addExternal()`.
 - [doc/compose-networks.md](doc/compose-networks.md): connect the network of a Docker Compose project to a lab.
 - [doc/internetinabox.md](doc/internetinabox.md): the fake internet example with FRR routers, IPv4 and IPv6.
 - [doc/podman.md](doc/podman.md): use Podman instead of Docker.
 - [doc/automation.md](doc/automation.md): run a lab in the background and drive it from a script or an AI agent with `mn --detach`, `mn --cmd` and the MCP server `mn --mcp`.
 - [doc/design.md](doc/design.md): the main design decisions and their reasons.
-- [examples/README.md](examples/README.md): the examples of Mininet and the Containernet examples `internetinabox.py` and `vmnet.py`.
+- [Mininet and Containernet examples](examples/README.md) include `chvm.py`, `vmnet.py` and `internetinabox.py`.
 - [checks/README.md](checks/README.md): how the checks run and how to add one.
 - The [Mininet website](http://mininet.org/) has the documentation of Mininet. `pydoc mininet.net` shows the API.
 
@@ -794,8 +796,8 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 
 ### Known limits
 
-- The guides [doc/vm-integration.md](doc/vm-integration.md) and [doc/compose-networks.md](doc/compose-networks.md) are drafts. A command block with the mark "not tested" did not run in a test. This includes the blocks for VMware Workstation and VirtualBox.
-- `addExternal()` attaches devices only to an `OVSSwitch`. Containernet does not start or configure VMs.
+- The [external VM instructions](doc/vm-integration.md#externally-managed-vms) and [Compose guide](doc/compose-networks.md) are drafts. A command block with the mark "not tested" did not run in a test. This includes the blocks for VMware Workstation and VirtualBox.
+- `addExternal()` requires an `OVSSwitch` and provides network access only. Use the external VM's own manager for power and console access.
 - The examples `vmnet.py` and `compose_network/lab.py` use IPv4 only. [doc/internetinabox.md](doc/internetinabox.md) describes a lab with IPv4 and IPv6. [doc/compose-networks.md](doc/compose-networks.md) lists the limits of a Compose network in a lab.
 - The option `--libvirt` of `examples/internetinabox.py` needs libvirt, which the install does not bring. Without the option, the example runs on plain Linux bridges, without VMs.
 - A `CPULimitedHost` needs cgroup v2. On a system that boots with cgroup v1, `CPULimitedHost` raises an error.

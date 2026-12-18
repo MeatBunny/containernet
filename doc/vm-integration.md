@@ -1,15 +1,38 @@
 # Containernet and virtual machines
 
-This guide connects VMs to a Containernet lab.
-The method `net.addExternal( name, switch )` makes a device of the host a port of a lab switch.
-The example `examples/vmnet.py` uses it.
+## Integrated or external VMs?
+
+Who should start and stop the guest? Choose an **integrated VM** (a native
+VM node) to let Containernet boot it with the lab. Choose an **external VM**
+to keep using libvirt, VMware, VirtualBox or another manager. For example,
+QEMU guests started by libvirt are external to Containernet.
+
+| | [Integrated VM](#native-vm-nodes) | [External VM](#externally-managed-vms) |
+| --- | --- | --- |
+| What you supply | A standalone raw or qcow2 disk image | An existing tap, lab NIC or Linux bridge on the lab machine |
+| What you get | `addVM()` returns a host node. Connect it with `addLink()`. | `addExternal()` returns a port on an `OVSSwitch`. |
+| What runs the VM | Direct QEMU/KVM by default, or Cloud Hypervisor. Both need KVM on the lab machine. | Your existing hypervisor. The network attachment needs no KVM on the lab machine. |
+| Guest access | Run commands through the guest agent, use a configured serial console or enable VNC on QEMU. | Use the existing console or a network service such as SSH or RDP. |
+| At `net.stop()` | The guest stops and the lab discards the disk copy. With `persistent=True`, writes go directly to the supplied image. | The lab disconnects the network. The guest keeps running and its manager retains the disk. |
+| Remove during a lab | `net.removeVM(vm)` stops the guest and removes its links. | `net.removeExternal('virbr5')` detaches the bridge. |
+| Example | [chvm.py](../examples/chvm.py) | [vmnet.py](../examples/vmnet.py) |
+
+Both can share a switch. For example, suppose `s1` is an `OVSBridge` in
+your lab and `virbr5` is a dedicated libvirt bridge for an existing guest.
+Before `net.start()`, connect a [prepared Linux image](#prepare-a-disk)
+and the bridge to `s1`.
+
+```python
+vm = net.addVM('vm1', image='/path/to/guest.qcow2', ip='10.0.0.10/24')
+net.addLink(vm, s1)
+port = net.addExternal('virbr5', s1)
+```
+
+The bridge connects **every guest on that segment** to the lab. Give the
+external guest a free address on the same subnet if it should talk directly
+to `vm1`. Only `vm1` appears as a VM node in the CLI.
 
 ## Native VM nodes
-
-Use `net.addVM()` when the lab should own the guest. Use
-[`net.addExternal()`](#the-method-addexternal) for a VM that libvirt,
-VMware or another system already manages. Both kinds can use the same
-lab switch.
 
 ### Prepare a disk
 
@@ -252,6 +275,10 @@ repeat the fresh installs and VM checks on every supported system.
 
 ## Externally managed VMs
 
+Start and configure the guest in its usual manager. Pass the name of
+its network device to [`net.addExternal()`](#the-method-addexternal).
+For a libvirt network, use the bridge name shown by `virsh net-info <network>`.
+
 The external attachment guide is a draft.
 Each command block has the mark "tested" or "not tested".
 A test ran each block with the mark "tested" in the same form, with other names and addresses.
@@ -468,4 +495,4 @@ For a lab with an id, it removes the Open vSwitch bridges and containers with th
 ## Limits
 
 - The example `vmnet.py` uses IPv4 only. [internetinabox.md](internetinabox.md) describes a lab with IPv4 and IPv6 on three libvirt networks.
-- Containernet does not start or configure VMs.
+- `addExternal()` provides network access only. For a guest that boots with the lab, use [`addVM()`](#native-vm-nodes).
