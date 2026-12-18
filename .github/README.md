@@ -19,7 +19,8 @@ The 4.x line goes further on its own: about 300 commits on top of upstream `mast
 
 ## What is new in 4.x
 
-- VMs, network devices of the machine and Docker Compose networks join a lab, also while it runs (`net.addExternal()`).
+- [Integrated VMs](/doc/vm-integration.md#native-vm-nodes) start and stop with the lab. `net.addVM()` runs QEMU/KVM by default or Cloud Hypervisor on request.
+- `net.addExternal()` connects [external VM networks](/doc/vm-integration.md#externally-managed-vms), host devices and Docker Compose networks to a lab switch. External VMs stay under their own manager's control.
 - `privatePids=True` gives a plain host its own processes, host name and IPC, so it runs services without an image.
 - Docker hosts need no network tools in their image and can run systemd as their main process.
 - Podman can replace Docker, as a best effort.
