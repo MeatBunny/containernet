@@ -136,7 +136,8 @@ The CLI command `state` prints the state of the lab as JSON. In a script, `net.s
 - `nodes` has each node by its name in the lab. `kind` is `host`, `switch` or `controller`, `class` the Python class, `name` the name on the machine and `pid` the process of the node shell.
 - A Docker host also has `container`, the name of its container, a switch `dpid` and `connected`, a controller `ip` and `port`.
 - The address, the MAC address and `up` of each interface are read at the moment of the command. `peer` is the interface at the other end of the link.
-- A `Containernet` lab also has `externals`, the devices of `addExternal()`.
+- [Integrated VMs](vm-integration.md#native-vm-nodes) appear in `nodes` with `kind` set to `host` and `class` set to `QEMU` or `CloudHypervisor`.
+- For an [external VM](vm-integration.md#externally-managed-vms), look in `externals` for the device, port and switch recorded by `addExternal()`. Guests behind the device have no individual entries in `nodes`.
 
 ## Stop a lab
 

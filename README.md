@@ -12,6 +12,7 @@ Containernet is a fork of the famous [Mininet](http://mininet.org) network emula
 - Add, remove Docker containers to Mininet topologies
 - Connect Docker containers to topology (to switches, other containers, or legacy Mininet hosts)
 - Execute commands inside containers by using the Mininet CLI
+- [Run integrated VMs or attach external VM networks](doc/vm-integration.md) alongside containers. Use `addVM()` to boot guests with the lab or `addExternal()` to connect guests managed elsewhere.
 - Dynamic topology changes
   - Add hosts/containers to a _running_ Mininet topology
   - Connect hosts/docker containers to a _running_ Mininet topology
