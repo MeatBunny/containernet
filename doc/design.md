@@ -117,6 +117,9 @@ The lab also works when the home or work network of the user has no working IPv6
 One command, `make testall`, runs the whole suite in one machine. It refuses to run outside of a VM.
 Each test machine is a fresh system without Containernet. It installs Containernet with the playbook, as [README-beta.md](../README-beta.md) says.
 Before each push, the suite passes on Ubuntu 24.04, Ubuntu 26.04, Debian 13 and Kali Linux.
+A passing run still covers later documentation edits that leave behavior unchanged.
+Some checks read commands from the guides, so changing those commands requires a new run.
+See [Contributing](../README-beta.md#contributing).
 
 **Why.** The tests need root rights and change the system. They create bridges, links and firewall rules, install helper packages and pull images.
 The playbook is the only install path, so the tests must cover the install too.
