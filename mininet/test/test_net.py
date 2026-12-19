@@ -3,6 +3,7 @@
 """Test methods of the class Mininet on small labs of process hosts and
    a bridge without a controller."""
 
+from pathlib import Path
 import signal
 import subprocess
 import sys
@@ -12,9 +13,9 @@ import unittest
 from mininet.clean import cleanup
 from mininet.link import Link
 from mininet.net import Mininet
-from mininet.node import OVSBridge
+from mininet.node import Host, OVSBridge
 from mininet.topo import SingleSwitchTopo
-from mininet.util import quietRun
+from mininet.util import numCores, quietRun
 
 # A TCP reset from argv[1] to port 80 of argv[2], for a connection that
 # nobody knows. conntrack marks it INVALID.
@@ -265,6 +266,44 @@ class testNet( unittest.TestCase ):
         net.stop()
         self.assertFalse( waiting )
 
+    def testHostLimits( self ):
+        "Plain hosts accept quotas and pinning before the first command."
+        net = Mininet( controller=None, autoPinCpus=True )
+        try:
+            host = net.addHost( 'h1', cpu=.1, period_us=50000 )
+            leaf = Path( host.cgroupPath )
+            limit = leaf / 'cpu.max'
+            self.assertEqual( limit.read_text().strip(), '%s 50000' % ( 5000 * numCores() ) )
+            self.assertEqual( ( leaf / 'cpuset.cpus' ).read_text().strip(), '0' )
+            start = host.cpuStat()[ 'usage_usec' ]
+            self.assertGreater( net.runCpuLimitTest( .1, duration=1 )[ 0 ], 0 )
+            self.assertGreater( host.cpuStat()[ 'usage_usec' ], start )
+            host.setCPUFrac( -1 )
+            self.assertEqual( limit.read_text().strip(), 'max 50000' )
+            with self.assertRaises( ValueError ):
+                host.setCPUs( [ 0 ], mems=99999 )
+            self.assertEqual( ( leaf / 'cpuset.mems' ).read_text().strip(), '0' )
+        finally:
+            net.stop()
+        self.assertFalse( leaf.exists() )
+
+    def testFailedHost( self ):
+        "A failed custom constructor leaves the name free to reuse."
+        def fail( name, **params ):
+            host = Host( name, **params )
+            groups.append( Path( host.cgroupPath ) )
+            raise RuntimeError( 'interrupted' )
+
+        groups = []
+        net = Mininet( controller=None )
+        try:
+            with self.assertRaisesRegex( RuntimeError, 'interrupted' ):
+                net.addHost( 'h1', cls=fail )
+            self.assertFalse( groups[ 0 ].exists() )
+            self.assertEqual( net.addHost( 'h1' ).cmd( 'echo ready' ).strip(), 'ready' )
+        finally:
+            net.stop()
+
     def testCpuLimitTestRefusal( self ):
         "runCpuLimitTest() refuses hosts without CPU limits before it starts"
         net = self.lab()
@@ -272,7 +311,7 @@ class testNet( unittest.TestCase ):
             net.runCpuLimitTest( cpu=0.1, duration=1 )
         jobs = net.get( 'h1' ).cmd( 'jobs -p' )
         net.stop()
-        self.assertIn( 'CPULimitedHost', str( cm.exception ) )
+        self.assertIn( 'has no CPU limit', str( cm.exception ) )
         self.assertEqual( jobs.strip(), '' )
 
 

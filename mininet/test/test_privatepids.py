@@ -75,9 +75,18 @@ class testPrivatePids( unittest.TestCase ):
         net.stop()
         self.assertEqual( socket.gethostname(), before )
 
+    def testCleanupBeforeStop( self ):
+        "After external cleanup, link deletion must not restart a host."
+        net, hosts = self.net( 2 )
+        cleanup()
+        net.stop()
+        for host in hosts:
+            self.assertIsNone( host.shell )
+            self.assertFalse( host.intfs )
+            self.assertFalse( os.path.exists( host.cgroupPath ) )
+
     def testDaemonEnds( self ):
-        """A daemon that detached itself ends with the stop of its host.
-           Without privatePids, it keeps running."""
+        "A detached daemon ends with its host in either PID mode."
         for private, tag in ( ( True, 'sleep 4711' ), ( False, 'sleep 4712' ) ):
             net = Mininet( controller=None )
             h1 = net.addHost( 'h1', privatePids=private )
@@ -91,7 +100,7 @@ class testPrivatePids( unittest.TestCase ):
             left = running( tag )
             subprocess.run( [ 'pkill', '-f', tag ] )
             self.assertTrue( started, tag )
-            self.assertEqual( bool( left ), not private, tag )
+            self.assertFalse( left, tag )
 
     def testPopenPexec( self ):
         """popen() and pexec() run in the namespaces of the host. A signal
@@ -197,13 +206,15 @@ class testPrivatePids( unittest.TestCase ):
         "A CPULimitedHost with privatePids runs in its cgroup"
         net, ( h1, ) = self.net( cls=CPULimitedHost, cpu=.2 )
         self.assertPrivatePids( h1 )
-        self.assertEqual( h1.cmd( 'cat /proc/1/cgroup' ).strip(), '0::/h1' )
+        path = h1.cgroupPath
+        group = '0::' + path.removeprefix( '/sys/fs/cgroup' )
+        self.assertEqual( h1.cmd( 'cat /proc/1/cgroup' ).strip(), group )
         out, _err, _code = h1.pexec( 'cat /proc/self/cgroup' )
-        self.assertEqual( out.strip(), '0::/h1' )
+        self.assertEqual( out.strip(), group )
         self.assertEqual( h1.cmd( 'ps -e -o comm= | sort' ).split(),
                           [ 'bash', 'ps', 'sort' ] )
         net.stop()
-        self.assertFalse( os.path.exists( '/sys/fs/cgroup/h1' ) )
+        self.assertFalse( os.path.exists( path ) )
 
     def testIpc( self ):
         """System V objects and POSIX message queues of a host with

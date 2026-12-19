@@ -148,7 +148,9 @@ The lab has five kinds of node:
 | Compose project and VMs | `web`, `worker`, the VMs on the libvirt networks | Services and machines that join the lab from outside |
 
 Each router but `homegw` is a plain Mininet host with `privatePids=True`: it has its own network, mount, PID, UTS and IPC namespaces.
-A router sees only its own processes in `/proc`, `hostname` prints the name of the router, and the stop of the lab ends each process of each router, also the daemons of FRR.
+A router sees only its own processes in `/proc` and `hostname` prints the name of the router.
+Each plain router has a [workload cgroup](../README-beta.md#workload-cgroups-and-cpu-limits) for its processes, including the daemons of FRR.
+Its `cpuStat()` counters include the routing programs. Kernel packet forwarding can consume additional CPU time outside the group.
 A router in a plain host starts about twice as fast as a router in a container and needs about the same memory.
 In a measurement on Ubuntu 26.04 with one FRR router in each node, a router in a plain host with `privatePids=True` cost about 37.2 MB of memory on the machine and started in 0.21 seconds, a router in a Docker host about 37.7 MB and 0.45 seconds.
 
@@ -163,7 +165,7 @@ The `InetboxRouter` runs the programs of the router image `containernet_example:
 `cgnhomegw` is a `LinuxRouter` with `privatePids=True`: it runs the programs of the host.
 It has static default routes, the NAT rule and the firewall rules.
 A small Python program of the example sends its router advertisements on `cnet-cgn`: they give the VMs their IPv6 default route.
-`privatePids=True` ends this program with the stop of the lab.
+The program runs in the router's cgroup and ends with the router.
 
 `homegw` is OpenWrt in a Docker host. [The OpenWrt home](#the-openwrt-home) explains it.
 

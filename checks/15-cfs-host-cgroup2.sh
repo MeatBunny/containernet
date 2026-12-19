@@ -7,8 +7,9 @@ n=$(grep -c processor /proc/cpuinfo)   # as numCores() counts
 want_max="$((50000 * n)) 100000" want_h2=$((1 % n))
 echo "cores $n: want h1 cpu.max '$want_max', h1 pinned to 0, h2 pinned to $want_h2"
 out=$(root timeout 180 mn --host cfs,cpu=.5 --pin <<EOF 2>&1
-sh echo CHK h1max \$(cat /sys/fs/cgroup/h1/cpu.max)
-sh echo CHK cpus \$(cat /sys/fs/cgroup/h1/cpuset.cpus) \$(cat /sys/fs/cgroup/h2/cpuset.cpus)
+py 'CHK path ' + h1.cgroupPath
+py 'CHK h1max ' + open(h1.cgroupPath + '/cpu.max').read().strip()
+py 'CHK cpus ' + ' '.join(open(h.cgroupPath + '/cpuset.cpus').read().strip() for h in (h1,h2))
 h1 echo CHK h1shell \$(cat /proc/self/cgroup) \$(grep Cpus_allowed_list /proc/self/status)
 h2 echo CHK h2shell \$(grep Cpus_allowed_list /proc/self/status)
 py 'CHK popen ' + h1.popen( 'cat /proc/self/cgroup' ).communicate()[ 0 ].decode()
@@ -21,10 +22,14 @@ echo "$out" | grep -E 'CHK|\(cfs|dropped|rror|xception'
 v() { echo "$out" | sed -n "s/^.*CHK $1 //p" | head -n 1 | tr -d '\r'; }
 [ "$(v h1max)" = "$want_max" ] || fail "h1 cpu.max is '$(v h1max)'"
 [ "$(v cpus)" = "0 $want_h2" ] || fail "cpuset.cpus of h1 h2 is '$(v cpus)'"
-[ "$(v h1shell)" = "0::/h1 Cpus_allowed_list: 0" ] || fail "h1 shell: '$(v h1shell)'"
+path=$(v path)
+[[ $path == /sys/fs/cgroup/*/* ]] || fail "missing delegated host group: '$path'"
+group=0::${path#/sys/fs/cgroup}
+[ "$(v h1shell)" = "$group Cpus_allowed_list: 0" ] || fail "h1 shell: '$(v h1shell)'"
 [ "$(v h2shell)" = "Cpus_allowed_list: $want_h2" ] || fail "h2 shell: '$(v h2shell)'"
-[ "$(v popen)" = "0::/h1" ] || fail "h1.popen() runs in '$(v popen)'"
-[ "$(v utilm)" = "0::/h1" ] || fail "util/m h1 runs in '$(v utilm)'"
+[ "$(v popen)" = "$group" ] || fail "h1.popen() runs in '$(v popen)'"
+[ "$(v utilm)" = "$group" ] || fail "util/m h1 runs in '$(v utilm)'"
+[ ! -e "$path" ] || fail "h1 cgroup survived stop"
 echo "$out" | grep -q 'Results: 0% dropped' || fail "pingall of the cfs hosts"
 
 cat > "$CHECK_DIR/cg.py" <<'EOF'
@@ -47,14 +52,21 @@ h1 = net.addHost( 'h1' )
 net.start()
 cores = '0-1' if numCores() > 1 else '0'
 h1.setCPUs( [ 0, 1 ] if numCores() > 1 else [ 0 ] )
-print( 'CHK list %s %s' % ( quietRun( 'cat /sys/fs/cgroup/h1/cpuset.cpus' ).strip(),
+print( 'CHK list %s %s' % ( quietRun( 'cat ' + h1.cgroupPath + '/cpuset.cpus' ).strip(),
                             h1.cmd( 'grep Cpus_allowed_list /proc/self/status' ).split()[ -1 ] ) )
 print( 'CHK want %s' % cores, flush=True )
-h1.setCPUs( 99 )
-net.stop()
+try:
+    h1.setCPUs( 99 )
+except ValueError as exc:
+    print( exc )
+else:
+    raise AssertionError( 'invalid cores accepted' )
+finally:
+    net.stop()
 EOF
-out=$(root timeout 120 python3 "$CHECK_DIR/cg.py" 2>&1)
+out=$(root timeout 120 python3 "$CHECK_DIR/cg.py" 2>&1); rc=$?
 echo "$out"
+[ "$rc" = 0 ] || fail "setCPUs test"
 echo "$(v rt)" | grep -q "CPULimitedHost has only sched='cfs'" || fail "sched=rt: '$(v rt)'"
 [ "$(v rtshells)" = "''" ] || fail "sched=rt left the shell $(v rtshells)"
 [ "$(v list)" = "$(v want) $(v want)" ] || fail "setCPUs list: cpuset.cpus and shell '$(v list)', want '$(v want)'"

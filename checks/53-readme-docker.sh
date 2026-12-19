@@ -28,8 +28,9 @@ grep -qx "mnexec -v: $v" "$CHECK_DIR/img.log" || fail "mnexec -v in the image is
 grep -qx "import pexpect: ok" "$CHECK_DIR/img.log" || fail "the image lacks the Python packages of the extra test"
 
 echo "== \$ ${r/ -it / -i } (input pingall, exit; -i: the check has no terminal)"
-printf 'pingall\nexit\n' | eval "${r/ -it / -i }" > "$CHECK_DIR/run.log" 2>&1; rc=$?
+printf 'py "controller-group " + c0.cgroupPath + " " + open("/proc/"+str(c0.pid)+"/cgroup").read().strip()\npingall\nexit\n' | eval "${r/ -it / -i }" > "$CHECK_DIR/run.log" 2>&1; rc=$?
 grep -E 'Results|rror' "$CHECK_DIR/run.log"; echo "exit code $rc"
 [ "$rc" = 0 ] || { tail -n 5 "$CHECK_DIR/run.log"; fail "docker run of the default example failed"; }
+grep -Eq 'controller-group /sys/fs/cgroup(/cn-default-[a-f0-9]+/c0) 0::\1' "$CHECK_DIR/run.log" || fail "controller outside its group"
 [ "$(grep -c 'Results: 0% dropped' "$CHECK_DIR/run.log")" = 2 ] || fail "the default example or its pingall lost packets"
 pass "README docker build ($((SECONDS / 60)) min), image content, default example 0% dropped"

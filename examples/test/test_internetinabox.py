@@ -865,9 +865,9 @@ class testInternetinabox( unittest.TestCase ):
                         '240.0.1.0/24' ), ( ttl, src ) )
         # The CPU limit: cpu=0.25 is a quarter of all cores of the host.
         # And the host without tools.
-        self.assertEqual( quietRun( 'cgget -n -v -r cpu.max /cpulimited'
-                                    ).strip(),
-                          '%d 100000' % ( 25000 * numCores() ) )
+        with open( net[ 'cpulimited' ].cgroupPath + '/cpu.max' ) as quota:
+            self.assertEqual( quota.read().strip(),
+                              '%d 100000' % ( 25000 * numCores() ) )
         self.assertEqual( net[ 'notools' ].cmd( 'command -v ip' ).strip(),
                           '' )
         # dockerNetMode='none': a container has no interface of a Docker

@@ -22,6 +22,7 @@ xwininfo -root > /dev/null 2>&1 || fail "precondition: the user cannot connect t
 # when stop-<id> exists
 cat > "$CHECK_DIR/lab.py" << 'EOF'
 import os, sys, time
+from pathlib import Path
 from mininet.net import Mininet
 from mininet.log import setLogLevel
 setLogLevel( 'warning' )
@@ -32,6 +33,13 @@ net.start()
 open( '%s/ready-%s' % ( d, lab ), 'w' ).close()
 while not os.path.exists( '%s/stop-%s' % ( d, lab ) ):
     time.sleep( 0.2 )
+host = net[ 'h1' ]
+group = Path( '/proc/%s/cgroup' % host.pid ).read_text()
+assert len( net.terms ) == 2, net.terms
+for proc in net.terms:
+    actual = Path( '/proc/%s/cgroup' % proc.pid ).read_text()
+    print( lab, proc.pid, actual.strip() )
+    assert actual == group, ( actual, group )
 net.stop()
 EOF
 # start <id>: start the lab, wait until it is ready

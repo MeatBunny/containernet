@@ -120,7 +120,11 @@ class LinuxRouter( Node ):
         # A kernel without IPv6 has no IPv6 key: it stays out
         state = ( ( k, self.cmd( 'sysctl -n -e', k ).strip() )
                   for k in self.keys )
-        self.forwardState = { k: v for k, v in state if v }
+        try:
+            self.forwardState = { k: v for k, v in state if v }
+        except BaseException:
+            self._close()
+            raise
 
     # pylint: disable=arguments-differ
     def config( self, **params ):
@@ -128,9 +132,12 @@ class LinuxRouter( Node ):
         self.cmd( 'sysctl -qw', *( '%s=1' % k for k in self.forwardState ) )
 
     def terminate( self ):
-        self.cmd( 'sysctl -qw', *( '%s=%s' % kv
-                                   for kv in self.forwardState.items() ) )
-        super( LinuxRouter, self ).terminate()
+        try:
+            if self.shell and self.shell.poll() is None:
+                self.cmd( 'sysctl -qw', *( '%s=%s' % kv
+                                           for kv in self.forwardState.items() ) )
+        finally:
+            super( LinuxRouter, self ).terminate()
 
 
 # The forwarding state of the machine before its first NAT
@@ -153,6 +160,8 @@ def natLock():
 
 class NAT( Node ):
     "NAT: Provides connectivity to external network"
+
+    _managed = False
 
     def __init__( self, name, subnet='10.0/8',
                   localIntf=None, **params):

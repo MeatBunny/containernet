@@ -87,7 +87,7 @@ import docker
 from mininet.cli import CLI
 from mininet.log import info, error, debug, output, warn
 from mininet.node import ( Node, Docker, Host, OVSKernelSwitch,
-                           DefaultController, Controller, OVSSwitch )
+                           DefaultController, Controller, OVSSwitch, createNode )
 from mininet.nodelib import NAT
 from mininet.vm import CloudHypervisor, QEMU, VM, VMIntf
 from mininet.link import Link, Intf
@@ -123,7 +123,7 @@ class Mininet:
            cleanup: obsolete, use mininet.clean.cleanup() explicitly
            autoSetMacs: set MAC addrs automatically like IP addresses?
            autoStaticArp: set all-pairs static MAC addrs?
-           autoPinCpus: pin hosts to (real) cores (requires CPULimitedHost)?
+           autoPinCpus: pin local hosts to (real) cores?
            listenPort: base listening port to open; will be incremented for
                each additional switch in the net
            waitConnected: wait for switches to Connect?
@@ -138,6 +138,7 @@ class Mininet:
         if lab is None:
             lab = os.environ.get( 'CONTAINERNET_LAB', '' )
         self.lab = checkLab( lab )
+        self._owner = object()  # Even two unnamed networks need separate groups.
         # A second lab with this id raises LabInUse before it creates anything
         self.labLock = lockLab( lab ) if lab else None
         self.topo = topo
@@ -248,7 +249,7 @@ class Mininet:
         defaults.update( params )
         if not cls:
             cls = self.host
-        h = cls( name, **defaults )
+        h = createNode( self._owner, cls, name, **defaults )
         self.hosts.append( h )
         self.nameToNode[ name ] = h
         return h
@@ -346,7 +347,7 @@ class Mininet:
         else:
             if self.lab:
                 params.setdefault( 'lab', self.lab )
-            controller_new = controller( name, **params )
+            controller_new = createNode( self._owner, controller, name, **params )
         # Add new controller to net
         if controller_new:  # allow controller-less setups
             self.controllers.append( controller_new )
@@ -645,6 +646,16 @@ class Mininet:
 
     def start( self ):
         "Start controller and switches."
+        try:
+            self._start()
+        except BaseException:
+            try:
+                self.stop()
+            except Exception as exc:
+                error( 'Cleanup after failed startup: %s\n' % exc )
+            raise
+
+    def _start( self ):
         if not self.built:
             self.build()
         info( '*** Starting controller\n' )
@@ -1073,50 +1084,35 @@ class Mininet:
         pct = cpu * 100
         info( '*** Testing CPU %.0f%% bandwidth limit\n' % pct )
         hosts = self.hosts
-        # Only a CPULimitedHost has a cgroup that we can read
-        from mininet.node import CPULimitedHost
-        for h in hosts:
-            if not isinstance( h, CPULimitedHost ):
-                raise Exception( 'runCpuLimitTest: %s is not a '
-                                 'CPULimitedHost' % h )
-        cores = int( quietRun( 'nproc' ) )
-        # number of processes to run a while loop on per host
-        num_procs = int( ceil( cores * cpu ) )
-        pids = {}
-        for h in hosts:
-            pids[ h ] = []
-            for _core in range( num_procs ):
-                h.cmd( 'while true; do a=1; done &' )
-                pids[ h ].append( h.cmd( 'echo $!' ).strip() )
-        outputs = {}
-        time = {}
-
-        def cpuUsage( host ):
-            "Return the CPU time of host's cgroup in ns"
-            with open( '/sys/fs/cgroup/%s/cpu.stat' % host.labName,
-                       'r' ) as f:
-                stat = dict( line.split() for line in f )
-            # usage_usec is in us
-            return float( stat[ 'usage_usec' ] ) * 1000
-
-        # get the initial cpu time for each host
         for host in hosts:
-            outputs[ host ] = []
-            time[ host ] = cpuUsage( host )
-        for _ in range( duration ):
-            sleep( 1 )
+            path = host.cgroupPath and host.cgroupPath + '/cpu.max'
+            if path and os.path.exists( path ):
+                with open( path ) as limits:
+                    if limits.read().split()[ 0 ] != 'max':
+                        continue
+            raise ValueError( 'runCpuLimitTest: %s has no CPU limit' % host )
+
+        cores = numCores()
+        num_procs = int( ceil( cores * cpu ) )
+        pids = []
+        outputs = { h: [] for h in hosts }
+        try:
             for host in hosts:
-                readTime = cpuUsage( host )
-                outputs[ host ].append( ( ( readTime - time[ host ] )
-                                        / 1000000000 ) / cores * 100 )
-                time[ host ] = readTime
-        for h, pids in pids.items():
-            for pid in pids:
-                h.cmd( 'kill -9 %s' % pid )
-        cpu_fractions = []
-        for _host, outputs in outputs.items():
-            for pct in outputs:
-                cpu_fractions.append( pct )
+                for _ in range( num_procs ):
+                    host.cmd( 'while true; do a=1; done &' )
+                    pids.append( ( host, host.cmd( 'echo $!' ).strip() ) )
+            usage = { h: h.cpuStat()[ 'usage_usec' ] for h in hosts }
+            for _ in range( duration ):
+                sleep( 1 )
+                for host in hosts:
+                    current = host.cpuStat()[ 'usage_usec' ]
+                    outputs[ host ].append( ( current - usage[ host ] )
+                                            / 1000000 / cores * 100 )
+                    usage[ host ] = current
+        finally:
+            for host, pid in pids:
+                host.cmd( 'kill -9 %s' % pid )
+        cpu_fractions = [ pct for h in hosts for pct in outputs[ h ] ]
         output( '*** Results: %s\n' % cpu_fractions )
         return cpu_fractions
 
@@ -1235,20 +1231,12 @@ class Containernet( Mininet ):
         vm.shutdown()
         return self.removeHost( vm )
 
-    def start( self ):
+    def _start( self ):
         "Start the switches and their ports before booting guests."
-        guests = [ h for h in self.hosts if isinstance( h, VM ) ]
-        try:
-            super().start()
-            for vm in guests:
-                vm.start()
-        except BaseException:
-            if guests:
-                try:
-                    self.stop()
-                except Exception as exc:
-                    error( 'Cleanup after failed VM startup: %s\n' % exc )
-            raise
+        super()._start()
+        for host in self.hosts:
+            if isinstance( host, VM ):
+                host.start()
 
     def addDocker( self, name, cls=Docker, **params ):
         """

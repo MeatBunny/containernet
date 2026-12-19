@@ -162,13 +162,13 @@ The lab sends the start notice when the line of the connection is next, after th
 
 ## Without systemd
 
-`mn --detach` only starts the lab. The lab serves its socket when the variable `CONTAINERNET_SERVE` is set: then `CLI( net )` serves the socket in place of the prompt, until `exit` or SIGTERM. A process that runs without systemd can start such a lab in the background:
+`mn --detach` starts the lab. When `CONTAINERNET_SERVE` is set, `CLI( net )` serves the socket in place of the prompt until `exit` or SIGTERM. You can also start the server from a shell. The [workload cgroup requirements](../README-beta.md#workload-cgroups-and-cpu-limits) still apply. A direct installation uses a delegated systemd scope. Without systemd, use the nested Docker deployment below.
 
 ```bash
 sudo env CONTAINERNET_SERVE=1 CONTAINERNET_LAB=ab venv/bin/python3 examples/containernet_example.py > /tmp/lab-ab.log 2>&1 &
 ```
 
-`mn --cmd` then works as above. Without systemd, nothing cleans up after a crash: run `mn -c --lab ab`.
+`mn --cmd` then works as above. After a crash of a server started from the shell, run `mn -c --lab ab`.
 
 The nested Docker deployment has no systemd. Start the Containernet container with a shell, as [Option 2](../README-beta.md#option-2-nested-docker-deployment) shows. Then, from the machine, start a lab in it with `docker exec` and send it lines (not tested):
 

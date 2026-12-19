@@ -8,7 +8,8 @@ This file describes the 4.x beta line of an unofficial fork of Containernet. Ver
 
 - `net.addVM()` adds an integrated VM that starts and stops with the lab. It can share a switch with containers, plain hosts and external VMs. The playbook installs QEMU, Cloud Hypervisor and UEFI firmware on supported x86-64 hosts. See [Integrated or external VMs?](doc/vm-integration.md#integrated-or-external-vms).
 - `net.addExternal()` connects an existing network device to a lab switch. External VMs stay under their own manager's control when the lab disconnects them. See [Devices of the machine and VMs on a lab switch](#devices-of-the-machine-and-vms-on-a-lab-switch) and [Docker Compose networks in a lab](#docker-compose-networks-in-a-lab).
-- `privatePids=True` lets a plain host run services as a separate machine does, without an image and without an engine. The host gets its own process list, host name and IPC objects, and its stop ends every process in it, also a daemon that detached itself. It also starts about twice as fast as a Docker host. See [Hosts with their own processes, host name and IPC](#hosts-with-their-own-processes-host-name-and-ipc).
+- `privatePids=True` lets a plain host run services as a separate machine does, without an image and without an engine. The host gets its own process list, host name and IPC objects. It also starts about twice as fast as a Docker host. See [Hosts with their own processes, host name and IPC](#hosts-with-their-own-processes-host-name-and-ipc).
+- Each plain host, router, local controller and integrated VM gets a cgroup. You can read CPU usage, set CPU limits on plain hosts and stop detached processes with their node. See [Workload cgroups and CPU limits](#workload-cgroups-and-cpu-limits).
 - Containernet holds the shell of each Docker host on its own connection to the engine. No `docker exec` program for each container stays on the machine, and a Docker host uses about 10 MB less memory. See [The shell of a Docker host](#the-shell-of-a-docker-host).
 - The image of a Docker host needs no network tools, and with `shell='sh'` no `bash`. A container publishes no port by default. New options of `addDocker()` run systemd as the main process, and `Containernet( dockerNetMode='none' )` keeps the containers off the Docker networks. `cmdDetached()` starts a service without the control shell, and `popen()` and `pexec()` of a Docker host run without a pty by default. See [Lab images without network tools](#lab-images-without-network-tools), [New options of addDocker()](#new-options-of-adddocker) and [Detached commands](#detached-commands).
 - Podman can replace Docker as the engine, as a best effort. See [Podman as a second engine](#podman-as-a-second-engine).
@@ -64,7 +65,7 @@ Two systems are unofficial. Containernet works on them, but they are not part of
 - A user with `sudo` rights. Containernet needs root rights to create the network.
 - Internet access, to download the packages and the container images.
 - Python 3. The tests pass with Python 3.12 on Ubuntu 24.04, 3.13 on Debian 13 and 3.14 on Ubuntu 26.04 and Kali.
-- cgroup v2, if you use hosts with CPU limits (`CPULimitedHost`). cgroup v2 is the Linux kernel interface for resource limits. Each supported system uses it by default.
+- cgroup v2 at `/sys/fs/cgroup` with writable delegation for local workloads. Direct installations use systemd. Each supported system uses cgroup v2 by default.
 
 The playbook installs everything else: Docker, Open vSwitch, the network tools, `mnexec` and the example image. `mnexec` is a small helper program of Mininet that runs commands in the network namespace of a node.
 
@@ -175,6 +176,8 @@ Then create the venv and run `pip install` as above. On Rocky Linux, the playboo
 Containernet can run inside a privileged Docker container. This setup is a nested Docker deployment: Containernet in a container starts the containers of the lab. This branch does not publish a ready-made image, so you build the image from your clone.
 
 **Attention:** The nested Docker deployment does not support resource limits for containers, for example CPU share limits. If you need these limits, use a direct installation.
+
+The image needs a private cgroup v2 namespace with a writable `/sys/fs/cgroup`. Keep Docker's private namespace setting or pass `--cgroupns=private`. Leave the machine's cgroup hierarchy outside the container. A plain host in the nested lab can use quotas or pinning only if its parent already provides the corresponding controller.
 
 The machine needs Docker. Run this command in the directory of the clone to build the image:
 
@@ -377,6 +380,7 @@ sudo venv/bin/mn -c
 For its lab, the cleanup removes these parts:
 
 - The shells of the nodes with their processes, and the `util/m` sessions in these shells.
+- The marked cgroups of the lab, including processes that detached from their shells. Cleanup leaves unmarked cgroups alone.
 - Integrated VM processes and their temporary files, including disposable disk copies. Cleanup leaves the supplied images and externally managed VMs in place.
 - The log files of the lab in `/var/log/mininet`, and the directory when it is empty.
 - The X11 tunnels of the lab and their cookie files in `/tmp`. The tunnels let a node open a graphical window, for example an `xterm`.
@@ -385,18 +389,20 @@ For its lab, the cleanup removes these parts:
 - The iptables firewall rules of the `NAT` nodes of the lab, by their comment `mininet-nat:<node>`, and the iptables and ip6tables rules of its `LinuxBridge` switches, by their comment `mininet-lxbr:<node>`, see the table in [Several labs on one machine](#several-labs-on-one-machine).
 - The containers with the label `com.containernet`, together with their anonymous volumes. A container of a lab with an id also has the label `com.containernet.lab=<id>`.
 
+Run `mn -c` on the lab machine for full cleanup. Inside a host such as `h1`, the private `/sys` hides the cgroup hierarchy. There, cleanup keeps the calling shell alive and can miss daemons that have detached. Stop the lab or run cleanup from the lab machine to remove them.
+
 In the lab without an id, two of these steps find their targets by name only, so they can also remove things that Containernet did not create:
 
 - `mn -c` deletes each interface of the machine (in the root network namespace) in the default device group whose name has the form `<text>-eth<n>`, no matter which program created it.
 - `mn -c` kills each shell of the form `bash --norc -is mininet:<name>` whose name does not start with a lab id and a dot. This includes the shells of a plain Mininet on the same machine.
 
-`mn -c` does not remove the cgroups of a `CPULimitedHost`. It also does not restore the settings `net.ipv4.ip_forward` and `net.ipv6.conf.all.forwarding`, which `NAT` and `LinuxRouter` change. Only a normal stop with `net.stop()` removes them and restores these settings. After `mn -c` has removed the rules of a `NAT` that did not stop, the stop of the next `NAT` restores `net.ipv4.ip_forward` to its value at the start of that `NAT`.
+`mn -c` does not restore the settings `net.ipv4.ip_forward` and `net.ipv6.conf.all.forwarding`, which `NAT` and `LinuxRouter` change. A normal stop with `net.stop()` restores these settings. After `mn -c` has removed the rules of a `NAT` that did not stop, the stop of the next `NAT` restores `net.ipv4.ip_forward` to its value at the start of that `NAT`.
 
 Versions before 4 did not mark their Open vSwitch bridges, so `mn -c` keeps them. To remove a bridge that such a version left, run `sudo ovs-vsctl del-br <bridge>`.
 
 ### Several labs on one machine
 
-Several labs can run on one machine at the same time, also with the same node names such as `h1`, `s1` and `c0`. Give each lab an id: two characters of `a-z` and `0-9`, for example `ab`, `x9` or `01`. Containernet refuses the id `io`, because the cgroup `io.<node>` of a node could get the name of a file of the cgroup root.
+Several labs can run on one machine at the same time, also with the same node names such as `h1`, `s1` and `c0`. Give each lab an id: two characters of `a-z` and `0-9`, for example `ab`, `x9` or `01`. The id `io` remains reserved for compatibility with earlier versions.
 
 Start two labs with the same topology, each in its own shell:
 
@@ -427,7 +433,7 @@ Inside the lab, nothing changes: the CLI and the script use the names `h1` and `
 | Host name and interfaces inside a node | `h1`, `h1-eth0` | the same |
 | Container of a Docker host | `mn.d1` | `mn.ab.d1` |
 | Shell of a node in `ps` | `mininet:h1` | `mininet:ab.h1` |
-| cgroup of a `CPULimitedHost` | `/sys/fs/cgroup/h1` | `/sys/fs/cgroup/ab.h1` |
+| End of the cgroup path of a plain host | `cn-default-<token>/h1` | `cn-ab-<token>/h1` |
 | Bridge of a switch, Open vSwitch and `LinuxBridge` | `s1` | `ab.s1` |
 | Interface in the root network namespace: switch port, `NAT`, other node without a namespace | `s1-eth1`, `nat0-eth0` | `ab.s1-eth1`, `ab.nat0-eth0` |
 | Temporary interface pair of a link | `cnxvl<n>a` | `ab.cnxvl<n>a` |
@@ -645,6 +651,38 @@ for node in net.hosts + net.switches:
 
 `mn --detach` starts `mn` or a topology script as the systemd unit `containernet-lab-<id>` and returns when the lab is up. `mn --cmd '<line>'` runs one line of the CLI in the lab, prints its output and ends with the exit code of the line, also of a command in a node. The CLI command `state` prints the state of the lab as JSON. Each call has a time limit, so a script or an AI agent never waits for a lab without end. systemd keeps the log of the lab and runs the cleanup when the lab process ends without its stop. `mn --mcp` serves the same actions as MCP tools over stdin and stdout. [doc/automation.md](doc/automation.md) has the details.
 
+### Workload cgroups and CPU limits
+
+A cgroup is a set of processes the kernel can account for and stop together. Each plain host, custom host derived from `Node`, local router, local controller and integrated VM gets one. A node joins its cgroup before starting its shell. The same group covers commands from the CLI, `popen()`, `pexec()`, `util/m` and terminals, including daemons that start a new session. Removing a node or calling `net.stop()` ends these processes even without `privatePids=True`. For a standalone node such as `Host( 'h1' )`, call `h1.stop()` when done.
+
+`node.cgroupPath` gives the absolute directory on the lab machine. `node.cpuStat()` reads `cpu.stat` and returns a dictionary of integer counters. The counter `usage_usec` measures CPU time in microseconds across the group. Subtract two readings to measure an interval. These counters cannot account for all kernel work on forwarded packets.
+
+```python
+from mininet.net import Mininet
+
+net = Mininet( controller=None )
+try:
+    h1 = net.addHost( 'h1', cpu=0.25, period_us=100000 )
+    net.start()
+    print( h1.cgroupPath )
+    before = h1.cpuStat()[ 'usage_usec' ]
+    h1.cmd( 'ip link show' )
+    print( h1.cpuStat()[ 'usage_usec' ] - before )
+    h1.setCPUs( [ 0 ] )
+    h1.setCPUFrac( -1 )
+finally:
+    net.stop()
+```
+
+- By default a host has no quota or pinning. `cpu=0.25` or `setCPUFrac( 0.25 )` allows a quarter of the machine's total CPU time. On a four-CPU machine that is one CPU's worth of time. `setCPUFrac( -1 )` removes the quota and keeps the pinning.
+- `cores=0`, `cores=[ 0, 1 ]` and `cores='0-1'` select allowed CPUs, as does `setCPUs()` at run time. `autoPinCpus=True` or `mn --pin` assigns hosts to CPUs in turn.
+- Only requested controls are enabled. Enabling a controller makes its files visible to siblings in the lab. Each sibling keeps its own settings. A missing controller, an invalid limit or a failed placement raises an error.
+- `CPULimitedHost` and `mn --host cfs,cpu=.25` still work. The scheduler must be `cfs`. `net.runCpuLimitTest()` requires a finite quota on every host.
+
+Docker and Podman manage their containers' own cgroups and limits. Switches, bridges, `NAT` and `RemoteController` also have no Containernet workload group. For these nodes `cgroupPath` is `None`. External VMs and Compose networks stay under their existing managers.
+
+**Migration.** Replace paths such as `/sys/fs/cgroup/h1` and `/sys/fs/cgroup/ab.h1` with `h1.cgroupPath`. Each lab gets a fresh token in its path. Read it from the live node, for example with `py h1.cgroupPath` in the CLI. Use `py h1.cpuStat()` to read the counters directly. A script launching commands can use `h1.popen()` or `util/m ab.h1`. For direct use of `mnexec -g`, give the path relative to `/sys/fs/cgroup` before any namespace options.
+
 ### Hosts with their own processes, host name and IPC
 
 A host of Mininet has its own network and its own mounts, but it shares the process list, the host name and the IPC objects of the machine. `privatePids=True` gives a host its own PID, UTS and IPC namespaces:
@@ -656,7 +694,6 @@ r1 = net.addHost( 'r1', privatePids=True )
 - `ps` in the host shows only the processes of the host. Its shell is process 1, and the host gets its own `/proc`.
 - `hostname` in the host prints `r1`, the name of the node. The host name of the machine does not change.
 - System V IPC objects (`ipcs`) and POSIX message queues of the host are its own. The host gets its own `/dev/mqueue`, if the machine has that directory.
-- The stop of the host ends each of its processes, also a daemon that detached itself. Without the option, such a daemon keeps running after `net.stop()`.
 - `cmd()`, `popen()`, `pexec()` and an `xterm` of the CLI run inside the namespaces. `host.pid` is the number of the shell on the machine. `host.lastPid` and `$!` are numbers inside the host: use them with commands in the host, for example `host.cmd( 'kill', host.lastPid )`. The `pid` of a `Popen` object from `popen()` is a helper process on the machine that passes signals on to the command and ends it when it dies.
 - Process 1 of a PID namespace gets a signal from inside the host only if it has a handler for it, so `kill 1` in the host does nothing.
 - `CPULimitedHost` takes the option too. A Docker host has its own PID and UTS namespaces, and its own IPC namespace unless `ipc_mode` of `addDocker()` shares one, so it ignores the option.
@@ -665,12 +702,11 @@ When to use it instead of a Docker host:
 
 - The host needs no image and no engine. It runs the programs that are installed on the machine, so there is nothing to build or pull, and a lab of `Mininet` without Docker or Podman can use it.
 - The files of the machine are there. Scripts, configuration files, capture files and tools such as `tcpdump` or `strace` work in the host without a volume or a copy. `privateDirs` gives the host its own version of single directories, for example of `/var/run`.
-- A service ends with its host. A routing daemon or `dnsmasq` that detaches itself stops at `net.stop()`.
 - `ps`, `pkill` and `killall` in the host see and signal only the processes of that host. So a `pkill` in one host does not stop the same service in another host.
 - Programs that print or log the host name show the name of the node.
 - Programs that use System V shared memory, semaphores or POSIX message queues do not collide between hosts.
 - It suits labs with many nodes: such a host starts about twice as fast as a Docker host and needs about the same memory. [doc/internetinabox.md](doc/internetinabox.md) has the figures of a lab with 35 such routers.
-- `CPULimitedHost` gives such a host a share of the CPU or its own cores. When the programs should come from an image after all, `InetboxRouter` of `examples/internetinabox.py` shows how: the example unpacks the image once, and each host uses it as its root.
+- A plain host can also run programs from an image. `InetboxRouter` in `examples/internetinabox.py` unpacks the image once and each router uses it as its root.
 
 A Docker host is the better choice when a node needs its own distribution, its own packages or its own file system, when the software ships as an image, when a node needs a memory limit (`mem_limit`, `memswap_limit`) or another option of the engine, or when systemd must be the main process.
 
@@ -704,7 +740,7 @@ Each OpenFlow switch has a datapath id (dpid), a number that identifies it to th
 ### Current system tools
 
 - Containernet runs on Python 3 only.
-- `CPULimitedHost` and `mnexec -g` use cgroup v2, the default of each supported system.
+- `mnexec -g` places local processes in their [workload cgroups](#workload-cgroups-and-cpu-limits).
 - Containernet sets links and addresses with the `ip` command of `iproute2`, not with `ifconfig`. The install has no `net-tools` and no `bridge-utils`. `intf.ifconfig( 'up' )` and `intf.ifconfig( 'down' )` still work, and they use `ip`.
 - `Controller` runs `ovs-testcontroller`, the test controller of Open vSwitch.
 - There is one install path: the playbook `ansible/install.yml`, then `pip install` in a venv.
@@ -772,6 +808,8 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 
 ### Changed behavior
 
+- Local workloads require cgroup v2 even when they have no resource limits. A node fails to start if it cannot create or join its group. See [Workload cgroups and CPU limits](#workload-cgroups-and-cpu-limits) for the path change and CPU API.
+- Use letters, digits, dots, underscores and hyphens for local workload names. The names `.` and `..` are invalid. A node name must fit in one cgroup directory name.
 - A switch refuses to replace a device from outside the lab. A custom Open vSwitch class that creates its own bridge must set the ownership marks from `bridgeOpts()` for automatic removal.
 - `Mininet( cleanup=True )` and `Containernet( cleanup=True )` now raise `ValueError`. This option used to do nothing. To remove a stopped lab before building another, call `mininet.clean.cleanup( lab )` explicitly with its id, or `cleanup()` for the lab without an id.
 - `mn --version` prints the version of Containernet, `4.0.0b2`. Version 3 printed the Mininet version `2.3.1b1`.
@@ -817,11 +855,10 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - `addExternal()` requires an `OVSSwitch` and provides network access only. Use the external VM's own manager for power and console access.
 - The examples `vmnet.py` and `compose_network/lab.py` use IPv4 only. [doc/internetinabox.md](doc/internetinabox.md) describes a lab with IPv4 and IPv6. [doc/compose-networks.md](doc/compose-networks.md) lists the limits of a Compose network in a lab.
 - The option `--libvirt` of `examples/internetinabox.py` needs libvirt, which the install does not bring. Without the option, the example runs on plain Linux bridges, without VMs.
-- A `CPULimitedHost` needs cgroup v2. On a system that boots with cgroup v1, `CPULimitedHost` raises an error.
 - The nested Docker deployment does not support resource limits for containers.
 - With `shell='sh'` and BusyBox ash, as in Alpine and OpenWrt images, `cmd()` can hang when a background command of the host ends at the moment ash prints its prompt: ash then prints no prompt. After a `kill` of such a command, this happened up to about once in 100 times. End a background command with `kill <pid>; wait <pid> 2>/dev/null` in one command, or use an image with bash or dash.
 - Several labs on one machine, see [Several labs on one machine](#several-labs-on-one-machine):
-  - Only one lab without an id runs at a time. Give each other lab an id.
+  - Only one `mn` without an id runs at a time. Separate unnamed Python networks have separate cgroups but share the names of other resources. `mn -c` covers all unnamed networks. Give labs distinct ids for separate cleanup.
   - Labs with a node in the root namespace, such as a `NAT`, need different address ranges: `--ipbase` or `ipBase=`.
   - A port that a Docker host publishes is a port of the machine, so two labs cannot publish the same port.
   - The Docker hosts of all labs share the default network of the engine, so they can reach each other through it. `Containernet( dockerNetMode='none' )` keeps them off it.

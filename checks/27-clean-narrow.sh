@@ -28,6 +28,9 @@ net.addLink( h1, net.addSwitch( 's1', cls=OVSSwitch ) )
 net.addLink( h2, net.addSwitch( 's2', cls=OVSSwitch ) )
 net.start()
 h1.cmd( 'ping -q 10.0.0.1 > /dev/null 2>&1 &' )
+h1.cmd( '( setsid sleep 68733 </dev/null >/dev/null 2>&1 & )' )
+with open( sys.argv[ 1 ] + '.group', 'w' ) as f:
+    f.write( h1.cgroupPath )
 with open( sys.argv[ 1 ], 'w' ) as f:
     f.write( str( os.getpid() ) )
 time.sleep( 600 )
@@ -60,7 +63,7 @@ lab() {
 }
 # pgrep -x compares only the first 15 characters of a name: -f for the controller
 PROGS=( "node shells:-f:bash --norc" "controller:-f:^ovs-testcontroller "
-        "ping of h1:-f:^ping -q 10[.]0[.]0[.]1" )
+        "detached daemon:-f:^sleep 68733$" "ping of h1:-f:^ping -q 10[.]0[.]0[.]1" )
 bad=()
 echo "with the script hung:"
 for p in "${PROGS[@]}"; do
@@ -78,6 +81,7 @@ root mn -c > "$CHECK_DIR/clean.log" 2>&1 || bad+=( "mn -c failed" )
 tail -n 3 "$CHECK_DIR/clean.log"
 
 echo "after mn -c:"
+sudo test ! -e "$(cat "$CHECK_DIR/pid.group")" || bad+=( "host group left after mn -c" )
 sudo ovs-vsctl br-exists "$FB" && echo "  foreign bridge $FB: kept" || bad+=( "mn -c removed the foreign bridge $FB" )
 [ -e "$FF" ] && echo "  foreign file $FF: kept" || bad+=( "mn -c removed the foreign file $FF" )
 kill -0 "$FP" 2> /dev/null && echo "  foreign ping $FP: kept" || bad+=( "mn -c killed the foreign ping" )

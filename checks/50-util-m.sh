@@ -18,11 +18,15 @@ net.addController( 'c0' )
 d1 = net.addDocker( 'd1', ip='10.0.0.1', dimage='containernet_example:debian13' )
 h1 = net.addHost( 'h1', ip='10.0.0.2' )
 h2 = net.addHost( 'h2', ip='10.0.0.3', cls=CPULimitedHost, cpu=0.5 )
+h3 = net.addHost( 'h3', privatePids=True )
 s1 = net.addSwitch( 's1' )
 net.addLink( d1, s1 ); net.addLink( h1, s1 ); net.addLink( h2, s1 )
 net.addHost( 'abxh1' )
 net.addDocker( 'abxd1', dimage='containernet_example:debian13' )
 net.start()
+for host in h1, h2, h3:
+    with open( '$CHECK_DIR/' + host.name, 'w' ) as f:
+        print( host.pid, host.cgroupPath, file=f )
 open( '$up', 'w' ).close()
 while not os.path.exists( '$stop' ):
     time.sleep( 1 )
@@ -47,8 +51,22 @@ echo "loop over d1 h1 with stdin from a file: $l"
 o=$(input=x util/m d1 hostname 2>&1); echo "input=x util/m d1 hostname: $o"; [ "$o" = d1 ] || fail "the variable input of the environment changed the docker exec command"
 o=$(cgexec=x util/m h1 hostname 2>&1); echo "cgexec=x util/m h1 hostname: $o"
 [ "$o" = "$(hostname)" ] || fail "the variable cgexec of the environment changed the mnexec command"
-o=$(util/m h2 cat /proc/self/cgroup 2>&1); echo "util/m h2 cat /proc/self/cgroup (CPULimitedHost): $o"
-[ "$o" = 0::/h2 ] || fail "util/m h2 did not run the command in the cgroup of h2"
+for h in h1 h2 h3; do
+    read -r pid group < "$CHECK_DIR/$h"
+    o=$(MN_CGROUP=x util/m "$h" cat /proc/self/cgroup 2>&1); echo "util/m $h cat /proc/self/cgroup: $o"
+    [ "$o" = "0::${group#/sys/fs/cgroup}" ] && [ "$o" = "$(cat "/proc/$pid/cgroup")" ] ||
+        fail "util/m $h did not join the shell in $group"
+done
+o=$(util/m h3 'hostname; cat /proc/self/cgroup'); echo "compound command in h3: $o"
+[ "$o" = "h3"$'\n'"0::${group#/sys/fs/cgroup}" ] || fail "a compound command escaped h3"
+read -r pid group < "$CHECK_DIR/h1"
+read -r _ other < "$CHECK_DIR/h2"
+echo "$pid" | sudo tee "$other/cgroup.procs" >/dev/null || fail "cannot move the shell of h1"
+o=$(util/m h1 touch "$CHECK_DIR/ran" 2>&1); rc=$?
+echo "$pid" | sudo tee "$group/cgroup.procs" >/dev/null || fail "cannot restore the shell of h1"
+echo "util/m h1 after migration: $rc, '$o'"
+[ "$rc" = 4 ] && [ ! -e "$CHECK_DIR/ran" ] || fail "util/m ran a command after the shell of h1 moved"
+util/m s1 true || fail "util/m could not enter an exempt switch"
 o=$(echo hostname | util/m d1); echo "shell from a pipe: $o"; [ "$o" = d1 ] || fail "the shell of util/m d1 did not read the pipe"
 # The bash of a current image writes terminal control sequences (bracketed paste) around the output
 o=$(printf 'hostname\nexit\n' | script -qec "util/m d1" /dev/null | tr -d '\r' | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' | grep -x d1); echo "shell at a terminal: $o"

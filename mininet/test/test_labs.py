@@ -292,20 +292,27 @@ class testLabs( unittest.TestCase ):
         self.assertEqual( d1.cmd( 'hostname' ).strip(), 'd1' )
 
     def testCgroups( self ):
-        """Two labs with the CPULimitedHost h1 have the cgroups ab.h1 and
-           cd.h1, and both stop without an exception. util/m ab.h2 runs
-           its command in the cgroup ab.h2"""
+        "Two labs have distinct host groups. util/m joins the selected one."
         nets = [ self.lab( lab, host=CPULimitedHost )
                  for lab in ( 'ab', 'cd' ) ]
-        for name in 'ab.h1', 'ab.h2', 'cd.h1', 'cd.h2':
-            self.assertTrue( os.path.isdir( '/sys/fs/cgroup/' + name ),
-                             name )
+        paths = { h.cgroupPath for net in nets for h in net.hosts }
+        self.assertEqual( len( paths ), 4 )
+        for net in nets:
+            h1, h2 = net.hosts
+            self.assertEqual( os.path.dirname( h1.cgroupPath ),
+                              os.path.dirname( h2.cgroupPath ) )
+            for host in net.hosts:
+                self.assertTrue( os.path.isdir( host.cgroupPath ) )
+                self.assertEqual( host.cmd( 'cat /proc/self/cgroup' ).strip(),
+                                  '0::' + host.cgroupPath.removeprefix( '/sys/fs/cgroup' ) )
         out = subprocess.check_output( [ M, 'ab.h2', 'cat',
                                          '/proc/self/cgroup' ],
                                        universal_newlines=True )
-        self.assertEqual( out.strip(), '0::/ab.h2' )
+        path = nets[ 0 ][ 'h2' ].cgroupPath
+        self.assertEqual( out.strip(), '0::' + path.removeprefix( '/sys/fs/cgroup' ) )
         for net in nets:
             net.stop()
+        self.assertFalse( any( os.path.exists( path ) for path in paths ) )
 
     def testControllers( self ):
         """The default controllers of the lab ab and of a lab without an

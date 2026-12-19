@@ -15,8 +15,7 @@ Host: a virtual host. By default, a host is simply a shell; commands
     hosts share the root file system, but they may also specify private
     directories.
 
-CPULimitedHost: a virtual host whose CPU bandwidth is limited by
-    CFS bandwidth limiting.
+CPULimitedHost: compatibility subclass of Host for CFS bandwidth limits.
 
 Switch: superclass for switch nodes.
 
@@ -46,6 +45,8 @@ import shlex
 import socket
 import termios
 import docker
+from contextlib import ExitStack
+from contextvars import ContextVar
 from functools import wraps
 from re import findall
 from subprocess import Popen, PIPE, TimeoutExpired
@@ -53,8 +54,9 @@ from sys import exit  # pylint: disable=redefined-builtin
 from time import sleep
 
 from mininet.log import info, error, warn, debug
+from mininet import cgroup
 from mininet.util import ( quietRun, errRun, errFail, moveIntf, isShellBuiltin,
-                           numCores, retry, mountCgroups,
+                           numCores,
                            getincrementaldecoder, which, removedAttr,
                            canonicalIntfName, IFNAMELEN, checkLab )
 from mininet.moduledeps import pathCheck
@@ -64,13 +66,31 @@ from mininet.link import Link, Intf, TCIntf, OVSIntf
 # pylint: disable=too-many-arguments
 
 
+_construction = ContextVar( 'construction', default=( None, None ) )
+
+
+def createNode( owner, factory, name, **params ):
+    """Pass the lab to Node even through factories that take only a name.
+       Roll back if the factory raises after creating the node."""
+    with ExitStack() as rollback:
+        token = _construction.set( ( owner, rollback ) )
+        try:
+            node = factory( name, **params )
+            rollback.pop_all()
+            return node
+        finally:
+            _construction.reset( token )
+
+
 class Node:
     """A virtual network node is simply a shell in a network namespace.
        We communicate with it using pipes."""
 
     portBase = 0  # Nodes always start with eth0/port0, even in OF 1.0
+    _managed = True
 
-    def __init__( self, name, inNamespace=True, **params ):
+    def __init__( self, name, inNamespace=True, cpu=None, cores=None,
+                  period_us=100000, sched='cfs', **params ):
         """name: name of node
            inNamespace: in network namespace?
            privateDirs: list of private directory strings or tuples
@@ -79,6 +99,9 @@ class Node:
              as host name, and its stop ends all its processes. A
              Docker host has them anyway and ignores it.
            lab: the id of the lab of the node, or empty
+           cpu: fraction of all CPUs, -1 for unlimited
+           period_us: CFS period in microseconds
+           cores: allowed CPU number, list or range
            params: Node parameters (see config() for details)"""
 
         # Make sure class actually works
@@ -119,10 +142,51 @@ class Node:
         # Incremental decoder for buffered reading
         self.decoder = getincrementaldecoder()
 
-        # Start command interpreter shell
-        self.master, self.slave = None, None  # pylint
-        self.startShell()
-        self.mountPrivateDirs()
+        self.master, self.slave = None, None
+        self.cgroupPath = None
+        self._terminated = False
+        self.period_us, self.sched = period_us, sched
+        owner, rollback = _construction.get()
+        try:
+            if self._managed:
+                self._checkSched( sched )
+                self.cgroupPath = cgroup.createGroup( self.lab, self.name, owner )
+                self._configureCPU( cpu, cores )
+            self.startShell()
+            self.mountPrivateDirs()
+            if self._managed and rollback:
+                rollback.callback( self._close )
+        except BaseException:
+            self._close()
+            raise
+
+    def _close( self ):
+        "A partially constructed node may have no usable command shell."
+        try:
+            self.cleanup()
+        finally:
+            if self.cgroupPath and not self._terminated:
+                cgroup.removeGroup( self.cgroupPath )
+                self._terminated = True
+
+    def _group( self, controller=None ):
+        if not self.cgroupPath or self._terminated:
+            raise RuntimeError( '%s has no active cgroup' % self.name )
+        if controller:
+            return cgroup.enableController( self.cgroupPath, controller )
+        return cgroup.checkGroup( self.cgroupPath )
+
+    def mnexec( self ):
+        "Join the group before mnexec changes mounts or forks."
+        cmd = [ 'mnexec' ]
+        if self._managed:
+            cmd += [ '-g', str( self._group().relative_to( cgroup.ROOT ) ) ]
+        return cmd
+
+    def cpuStat( self ):
+        "Return the current integer counters from the node's cpu.stat."
+        with ( self._group() / 'cpu.stat' ).open() as stats:
+            return { k: int( v ) for k, v in ( line.split() for line in stats ) }
 
     @staticmethod
     def checkName( name, lab ):
@@ -160,7 +224,7 @@ class Node:
         opts = '-cd' if mnopts is None else mnopts
         if self.inNamespace:
             opts += 'n'
-        cmd = [ 'mnexec', opts ]
+        cmd = self.mnexec() + [ opts ]
         if self.privatePids:
             if not self.inNamespace:
                 raise Exception( '%s: privatePids needs inNamespace'
@@ -172,7 +236,8 @@ class Node:
         # -s: pass $* to shell, and make process easy to find in ps
         # prompt is set to sentinel chr( 127 )
         # NO_COLOR: ip and tc print no color codes on the pty
-        cmd += [ 'env', 'PS1=' + chr( 127 ), 'NO_COLOR=1',
+        cmd += [ 'env', 'MN_CGROUP=' + ( self.cgroupPath or '' ),
+                 'PS1=' + chr( 127 ), 'NO_COLOR=1',
                  'bash', '--norc', '--noediting',
                  '-is', 'mininet:' + self.labName ]
 
@@ -180,12 +245,12 @@ class Node:
         # in the subprocess and insulate it from signals (e.g. SIGINT)
         # received by the parent
         self.master, self.slave = pty.openpty()
+        self.stdin = self.stdout = os.fdopen( self.master, 'r' )
         self.shell = self._popen( cmd, stdin=self.slave, stdout=self.slave,
                                   stderr=self.slave, close_fds=False )
-        # XXX BL: This doesn't seem right, and we should also probably
-        # close our files when we exit...
-        self.stdin = os.fdopen( self.master, 'r' )
-        self.stdout = self.stdin
+        # Otherwise a failed mnexec leaves the prompt reader waiting forever.
+        os.close( self.slave )
+        self.slave = None
         self.pid = self.shell.pid
         self.pollOut = select.poll()
         # Only input: the pty is always ready for output
@@ -201,12 +266,17 @@ class Node:
         self.readbuf = ''
         # Wait for prompt
         out = ''
-        while True:
-            data = self.read( 1024 )
+        while not out.endswith( chr( 127 ) ):
+            if not self.pollOut.poll( 30000 ):
+                raise TimeoutError( '%s: no shell prompt: %s' % ( self.name, out ) )
+            try:
+                data = self.read( 1024 )
+            except OSError as exc:
+                raise RuntimeError( '%s: shell startup failed: %s' %
+                                    ( self.name, out.strip() ) ) from exc
+            if not data:
+                raise RuntimeError( '%s: shell exited: %s' % ( self.name, out ) )
             out += data
-            if data[ -1 ] == chr( 127 ):
-                break
-            self.pollOut.poll()
         if self.privatePids:
             # The pid of the shell outside its PID namespace, from
             # mnexec -i: it holds the namespaces of the node
@@ -267,7 +337,7 @@ class Node:
             self.inToNode.pop( self.stdin.fileno(), None )
             self.outToNode.pop( self.stdout.fileno(), None )
             self.stdin.close()
-        if self.slave:
+        if self.slave is not None:
             os.close( self.slave )
         if self.shell and self.waitExited:
             debug( 'waiting for', self.pid, 'to terminate\n' )
@@ -322,14 +392,15 @@ class Node:
 
     def terminate( self ):
         "Send kill signal to Node and clean up after it."
-        self.unmountPrivateDirs()
-        if self.shell:
-            if self.shell.poll() is None:
-                # PGID is the same as the PID of the first process in the process group.
-                # This ID is used for signaling related processes.
-                # If a command starts just one process, its PID and PGID are the same.
-                os.killpg( self.shell.pid, signal.SIGHUP )
-        self.cleanup()
+        try:
+            if self.shell and self.shell.poll() is None:
+                self.unmountPrivateDirs()
+                try:
+                    os.killpg( self.shell.pid, signal.SIGHUP )
+                except ProcessLookupError:
+                    pass
+        finally:
+            self._close()
 
     def stop( self, deleteIntfs=False ):
         """Stop node.
@@ -453,7 +524,7 @@ class Node:
             self.shell.poll()
             if self.shell.returncode is not None:
                 print("shell died on ", self.name)
-                self.shell = None
+                self.cleanup()
                 self.startShell()
             self.sendCmd( *args, **kwargs )
             return self.waitOutput( verbose )
@@ -470,9 +541,7 @@ class Node:
         """Return a Popen() object in our namespace
            args: Popen() args, single list, or string
            kwargs: Popen() keyword args"""
-        defaults = { 'stdout': PIPE, 'stderr': PIPE,
-                     'mncmd':
-                     [ 'mnexec', '-da', str( self.pid ) ] }
+        defaults = { 'stdout': PIPE, 'stderr': PIPE }
         defaults.update( kwargs )
         shell = defaults.pop( 'shell', False )
         if len( args ) == 1:
@@ -492,10 +561,12 @@ class Node:
             if not isinstance( shell, str ):
                 shell = os.environ[ 'SHELL' ]
             cmd = [ shell, '-c' ] + [ ' '.join( cmd ) ]
-        # Attach to our namespace  using mnexec -a
-        cmd = defaults.pop( 'mncmd' ) + cmd
-        popen = self._popen( cmd, **defaults )
-        return popen
+        mncmd = defaults.pop( 'mncmd', None )
+        if mncmd is None:
+            mncmd = self.mnexec() + [ '-da', str( self.pid ) ]
+        elif self._managed:
+            mncmd = self.mnexec() + mncmd
+        return self._popen( mncmd + cmd, **defaults )
 
     def pexec( self, *args, **kwargs ):
         """Execute a command using popen
@@ -719,8 +790,81 @@ class Node:
         results[ name ] = result
         return result
 
+    def _checkSched( self, sched ):
+        if sched != 'cfs':
+            raise ValueError( "sched=%r: %s has only sched='cfs'" %
+                              ( sched, type( self ).__name__ ) )
+
+    def cfsInfo( self, f ):
+        "CFS takes wall-clock time for period and CPU time for quota."
+        period = self.period_us
+        if not isinstance( period, int ) or not 1000 <= period <= 1000000:
+            raise ValueError( 'period_us must be between 1000 and 1000000' )
+        if f < 0:
+            return period, -1
+        if not f:
+            raise ValueError( 'cpu must be positive or -1 for unlimited' )
+        quota = int( period * f * numCores() )
+        # The minimum quota is 1 ms. Lengthen the period for small shares.
+        if quota < 1000:
+            quota = 1000
+            period = int( quota / f / numCores() )
+        return period, quota
+
+    def setCPUFrac( self, f, sched=None ):
+        "Limit CPU time to a fraction of all CPUs, or -1 for unlimited."
+        self._checkSched( self.sched if sched is None else sched )
+        period, quota = self.cfsInfo( f )
+        value = '%s %s' % ( 'max' if quota < 0 else quota, period )
+        path = self._group( 'cpu' ) / 'cpu.max'
+        try:
+            path.write_text( value )
+            actual = path.read_text().strip()
+        except OSError as exc:
+            raise ValueError( 'error: setCPUFrac: cpu.max=%s: %s' %
+                              ( value, exc ) ) from exc
+        if actual != value:
+            raise RuntimeError( 'setCPUFrac: cpu.max set to %s instead of %s'
+                                % ( actual, value ) )
+        info( '(cfs %d/%dus) ' % ( quota, period ) )
+
+    def setCPUs( self, cores, mems=0 ):
+        "Pin the entire group to a CPU number, list or range."
+        if cores is None:
+            return
+        directory = self._group( 'cpuset' )
+        if isinstance( cores, ( list, tuple ) ):
+            cores = ','.join( str( c ) for c in cores )
+        with ExitStack() as rollback:
+            for param, value in ( ( 'cpuset.cpus', cores ), ( 'cpuset.mems', mems ) ):
+                path = directory / param
+                try:
+                    if not str( value ).strip():
+                        raise ValueError( 'empty placement' )
+                    previous = path.read_text()
+                    path.write_text( str( value ) )
+                    rollback.callback( path.write_text, previous )
+                    # Both files use the same canonical ranges, e.g. 0-1 for 0,1.
+                    effective = directory / ( param + '.effective' )
+                    if path.read_text() != effective.read_text():
+                        raise ValueError( 'requested placement is unavailable' )
+                except ( OSError, ValueError ) as exc:
+                    raise ValueError( 'error: setCPUs: %s=%s: %s' %
+                                      ( param, value, exc ) ) from exc
+            rollback.pop_all()
+
+    def _configureCPU( self, cpu, cores ):
+        results = {}
+        self.setParam( results, 'setCPUFrac', cpu=cpu )
+        if isinstance( cores, list ):
+            # A list of cores is one argument, unlike a list for setParam.
+            results[ 'cores' ] = self.setCPUs( cores )
+        else:
+            self.setParam( results, 'setCPUs', cores=cores )
+        return results
+
     def config( self, mac=None, ip=None,
-                defaultRoute=None, lo='up', **_params ):
+                defaultRoute=None, lo='up', cpu=None, cores=None, **_params ):
         """Configure Node according to (optional) parameters:
            mac: MAC address for default interface
            ip: IP address for default interface
@@ -729,7 +873,7 @@ class Node:
         # If we were overriding this method, we would call
         # the superclass config method here as follows:
         # r = Parent.config( **_params )
-        r = {}
+        r = self._configureCPU( cpu, cores )
         self.setParam( r, 'setMAC', mac=mac )
         self.setParam( r, 'setIP', ip=ip )
         self.setParam( r, 'setDefaultRoute', defaultRoute=defaultRoute )
@@ -811,6 +955,8 @@ class Docker ( Host ):
     http://techandtrains.com/2014/08/21/docker-container-as-mininet-host/
     We use the docker-py client library to control docker.
     """
+
+    _managed = False
 
     # One client for all containers: a new client asks the engine for its
     # version, which takes seconds with Podman
@@ -1560,138 +1706,14 @@ class Docker ( Host ):
 
 
 class CPULimitedHost( Host ):
-
-    "CPU limited host"
+    "Compatibility name and positional scheduler for CPU-limited hosts."
 
     def __init__( self, name, sched='cfs', **kwargs ):
-        # Initialize class if necessary
-        if not CPULimitedHost.inited:
-            CPULimitedHost.init()
-        if sched != 'cfs':
-            raise Exception( "sched=%r: CPULimitedHost has only"
-                             " sched='cfs'\n" % sched )
-        Host.__init__( self, name, **kwargs )
-        # Create a cgroup and move shell into it
-        self.cgroup = 'cpu,cpuset:/' + self.labName
-        errFail( 'cgcreate -g ' + self.cgroup )
-        # We don't add ourselves to a cpuset because you must
-        # specify the cpu and memory placement first
-        errFail( 'cgclassify -g cpu:/%s %s' % ( self.labName, self.pid ) )
-        # BL: Setting the correct period/quota is tricky.
-        # CFS has a mininimum quota of 1 ms, but
-        # still does better with larger period values.
-        self.period_us = kwargs.get( 'period_us', 100000 )
-        self.sched = sched
+        super().__init__( name, sched=sched, **kwargs )
 
-    def cgroupDel( self ):
-        "Clean up our cgroup"
-        # info( '*** deleting cgroup', self.cgroup, '\n' )
-        _out, _err, exitcode = errRun( 'cgdelete -r ' + self.cgroup )
-        # Sometimes cgdelete returns a resource busy error but still
-        # deletes the group; next attempt will give "no such file"
-        return exitcode == 0 or ( 'no such file' in _err.lower() )
-
-    def popen( self, *args, **kwargs ):
-        """Return a Popen() object in node's namespace
-           args: Popen() args, single list, or string
-           kwargs: Popen() keyword args"""
-        # Execute the command in our cgroup. cgexec takes each host
-        # name, mnexec -g only names of letters and digits
-        mncmd = [ 'cgexec', '-g', 'cpu:/' + self.labName,
-                  'mnexec', '-da', str( self.pid ) ]
-        mncmd = kwargs.pop( 'mncmd', mncmd )
-        return Host.popen( self, *args, mncmd=mncmd, **kwargs )
-
-    def cleanup( self ):
-        "Clean up Node, then clean up our cgroup"
-        super( CPULimitedHost, self ).cleanup()
-        retry( retries=3, delaySecs=.1, fn=self.cgroupDel )
-
-    def cfsInfo( self, f ):
-        "Internal method: return parameters for CFS bandwidth"
-        # CFS uses wall clock time for period and CPU time for quota.
-        quota = int( self.period_us * f * numCores() )
-        period = self.period_us
-        if f > 0 and quota < 1000:
-            debug( '(cfsInfo: increasing default period) ' )
-            quota = 1000
-            period = int( quota / f / numCores() )
-        # Reset to unlimited on negative quota
-        if quota < 0:
-            quota = -1
-        return period, quota
-
-    # BL comment:
-    # This may not be the right API,
-    # since it doesn't specify CPU bandwidth in "absolute"
-    # units the way link bandwidth is specified.
-    # We should use MIPS or SPECINT or something instead.
-    # Alternatively, we should change from system fraction
-    # to CPU seconds per second, essentially assuming that
-    # all CPUs are the same.
-
-    def setCPUFrac( self, f, sched=None ):
-        """Set overall CPU fraction for this host
-           f: CPU bandwidth limit (positive fraction, or -1 for cfs unlimited)
-           sched: 'cfs'
-           Note 'cfs' requires CONFIG_CFS_BANDWIDTH"""
-        if not sched:
-            sched = self.sched
-        if sched != 'cfs':
-            raise Exception( "sched=%r: CPULimitedHost has only"
-                             " sched='cfs'\n" % sched )
-        period, quota = self.cfsInfo( f )
-        # Set cgroup's period and quota: cgroup v2 has both in cpu.max:
-        # '<quota> <period>', where quota 'max' means unlimited
-        value = '%s %s' % ( 'max' if quota < 0 else quota, period )
-        quietRun( [ 'cgset', '-r', 'cpu.max=' + value, '/' + self.labName ] )
-        nvalue = quietRun( 'cgget -n -v -r cpu.max /' + self.labName ).strip()
-        if nvalue != value:
-            error( '*** error: setCPUFrac: cpu.max set to %s'
-                   ' instead of %s\n' % ( nvalue, value ) )
-        setQuota, setPeriod = [ -1 if v == 'max' else int( v )
-                                for v in nvalue.split() ]
-        info( '(%s %d/%dus) ' % ( sched, setQuota, setPeriod ) )
-
-    def setCPUs( self, cores, mems=0 ):
-        "Specify (real) cores that our cgroup can run on"
-        if cores is None:
-            return
-        if isinstance( cores, list ):
-            cores = ','.join( [ str( c ) for c in cores ] )
-        # Memory placement is probably not relevant, but we
-        # must specify it anyway. The kernel shows a list such as
-        # '0,1' as '0-1', so check the exit code, not the value.
-        for param, value in ( ( 'cpus', cores ), ( 'mems', mems ) ):
-            _out, err, exitcode = errRun( 'cgset -r cpuset.%s=%s /%s' % (
-                param, value, self.labName ) )
-            if exitcode:
-                error( '*** error: setCPUs: cpuset.%s=%s: %s\n' % (
-                    param, value, err.strip() ) )
-        # We have to do this here after we've specified
-        # cpus and mems
-        errFail( 'cgclassify -g cpuset:/%s %s' % (
-                 self.labName, self.pid ) )
-
-    # pylint: disable=arguments-differ
-    def config( self, cpu=-1, cores=None, **params ):
-        """cpu: desired overall system CPU fraction
-           cores: (real) core(s) this host can run on
-           params: parameters for Node.config()"""
-        r = Node.config( self, **params )
-        # Was considering cpu={'cpu': cpu , 'sched': sched}, but
-        # that seems redundant
-        self.setParam( r, 'setCPUFrac', cpu=cpu )
-        self.setParam( r, 'setCPUs', cores=cores )
-        return r
-
-    inited = False
-
-    @classmethod
-    def init( cls ):
-        "Initialization for CPULimitedHost class"
-        mountCgroups()
-        cls.inited = True
+    def config( self, cpu=None, cores=None, **params ):
+        "Preserve positional CPU arguments."
+        return super().config( cpu=cpu, cores=cores, **params )
 
 
 # Some important things to note:
@@ -1718,6 +1740,7 @@ class Switch( Node ):
     """A Switch is a Node that is running (or has execed?)
        an OpenFlow switch."""
 
+    _managed = False
     portBase = 1  # Switches start with port 1 in OpenFlow
     dpidLen = 16  # digits in dpid passed to switch
 
@@ -2154,8 +2177,12 @@ class Controller( Node ):
         self.protocol = protocol
         Node.__init__( self, name, inNamespace=inNamespace,
                        ip=ip, **params  )
-        self.port = port if port is not None else self.defaultPort()
-        self.checkListening()
+        try:
+            self.port = port if port is not None else self.defaultPort()
+            self.checkListening()
+        except BaseException:
+            self._close()
+            raise
 
     def defaultPort( self ):
         """The default port: 6653, in a lab with an id a port of its own,
@@ -2192,10 +2219,12 @@ class Controller( Node ):
 
     # pylint: disable=arguments-differ,signature-differs
     def stop( self, *args, **kwargs ):
-        "Stop controller."
-        self.cmd( 'kill %' + self.command )
-        self.cmd( 'wait %' + self.command )
-        super( Controller, self ).stop( *args, **kwargs )
+        "Signal the controller. Group cleanup bounds the wait for it to exit."
+        try:
+            if self.shell and self.shell.poll() is None:
+                self.cmd( 'kill %' + self.command )
+        finally:
+            super( Controller, self ).stop( *args, **kwargs )
 
     def IP( self, intf=None ):
         "Return IP address of the Controller"
@@ -2232,6 +2261,8 @@ class OVSController( Controller ):
 
 class RemoteController( Controller ):
     "Controller running outside of Mininet's control."
+
+    _managed = False
 
     def __init__( self, name, ip='127.0.0.1',
                   port=None, **kwargs):

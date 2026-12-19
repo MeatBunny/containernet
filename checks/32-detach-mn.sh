@@ -65,10 +65,12 @@ out=$(bash -c 'sudo venv/bin/mn --lab cd --host cfs,cpu=.5 --topo single,2 --det
 echo "  exit code $rc"; expect 0 "the start of the lab cd"
 o=$(cmd cd nodes | tail -n 1); echo "  nodes: $o"
 [ "$o" = 'c0 h1 h2 s1' ] || bad+=( "the lab cd has the nodes $o" )
-o=$(cmd cd 'sh cat /sys/fs/cgroup/cd.h1/cpu.max'); echo "  cpu.max of h1: $o"
+path=$(cmd cd 'py h1.cgroupPath')
+[[ $path == /sys/fs/cgroup/system.slice/containernet-lab-cd.service/cn-cd-*/h1 ]] || bad+=( "unexpected group $path" )
+o=$(cmd cd 'py open(h1.cgroupPath + "/cpu.max").read().strip()'); echo "  cpu.max of h1: $o"
 [ "$o" = "$((50000 * n)) 100000" ] || bad+=( "cpu.max of h1 of the lab cd is $o" )
 o=$(cmd cd 'h1 cat /proc/self/cgroup'); echo "  the cgroup of the shell of h1: $o"
-[ "$o" = 0::/cd.h1 ] || bad+=( "the shell of h1 of the lab cd is in the cgroup $o" )
+[ "$o" = "0::${path#/sys/fs/cgroup}" ] || bad+=( "the shell of h1 of the lab cd is in the cgroup $o" )
 cmd cd 'h1 ping -c1 h2' > /dev/null || bad+=( "the lab cd does not ping" )
 
 echo "== stop the lab ab"
