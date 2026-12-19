@@ -105,6 +105,13 @@ def _constructor( init ):
     return guarded
 
 
+def _disableEcho( fd ):
+    "Keep the terminal from returning the command along with its output."
+    attrs = termios.tcgetattr( fd )
+    attrs[ 3 ] &= ~termios.ECHO
+    termios.tcsetattr( fd, termios.TCSANOW, attrs )
+
+
 class Node:
     """A virtual network node is simply a shell in a network namespace.
        We communicate with it using pipes."""
@@ -266,9 +273,9 @@ class Node:
         # -s: pass $* to shell, and make process easy to find in ps
         # prompt is set to sentinel chr( 127 )
         # NO_COLOR: ip and tc print no color codes on the pty
-        cmd += [ 'env', 'MN_CGROUP=' + ( self.cgroupPath or '' ),
-                 'PS1=' + chr( 127 ), 'NO_COLOR=1',
-                 'bash', '--norc', '--noediting',
+        env = dict( os.environ, MN_CGROUP=self.cgroupPath or '',
+                    PS1=chr( 127 ), NO_COLOR='1' )
+        cmd += [ 'bash', '--norc', '--noediting',
                  '-is', 'mininet:' + self.labName ]
 
         # Spawn a shell subprocess in a pseudo-tty, to disable buffering
@@ -276,7 +283,8 @@ class Node:
         # received by the parent
         self.master, self.slave = pty.openpty()
         self.stdin = self.stdout = os.fdopen( self.master, 'r' )
-        self.shell = self._popen( cmd, stdin=self.slave, stdout=self.slave,
+        _disableEcho( self.slave )
+        self.shell = self._popen( cmd, env=env, stdin=self.slave, stdout=self.slave,
                                   stderr=self.slave, close_fds=False )
         # Otherwise a failed mnexec leaves the prompt reader waiting forever.
         os.close( self.slave )
@@ -316,7 +324,7 @@ class Node:
 
     def _setupShell( self ):
         # +m: disable job control notification
-        self.cmd( 'unset HISTFILE; stty -echo; set +m' )
+        self.cmd( 'unset HISTFILE; set +m' )
 
     def mountPrivateDirs( self ):
         "mount private directories"
@@ -1399,9 +1407,7 @@ class Docker ( Host ):
         fd = os.open( '/proc/%d/root/proc/%d/fd/0' % (
             self.pid, int( line.strip() ) ), os.O_RDWR | os.O_NOCTTY )
         try:
-            attrs = termios.tcgetattr( fd )
-            attrs[ 3 ] &= ~termios.ECHO
-            termios.tcsetattr( fd, termios.TCSANOW, attrs )
+            _disableEcho( fd )
         finally:
             os.close( fd )
         self.shell.sendall( b'\n' )

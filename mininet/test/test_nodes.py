@@ -516,6 +516,22 @@ class testNodes( unittest.TestCase ):
         finally:
             net.stop()
 
+    def testShellEnvironment( self ):
+        "Local shells set up the pty and group marker without external tools."
+        net = Mininet( controller=None )
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                for name in 'env', 'stty':
+                    os.symlink( shutil.which( 'false' ), directory + '/' + name )
+                path = directory + ':' + os.environ[ 'PATH' ]
+                with mock.patch.dict( os.environ, PATH=path, MN_CGROUP='stale' ):
+                    for i in range( 2 ):
+                        host = net.addHost( 'h%d' % i, privatePids=bool( i ) )
+                        self.assertEqual( host.cmd( 'echo "$MN_CGROUP:$NO_COLOR"' ),
+                                          host.cgroupPath + ':1\r\n' )
+        finally:
+            net.stop()
+
     def testShellOutputHasNoColor( self ):
         """cmd() of a host, a host with privatePids, a node in the root
            namespace and a Docker host returns ip output without color
