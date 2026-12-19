@@ -58,8 +58,6 @@ class testBareSSHD( unittest.TestCase ):
         self.assertTrue( result )
 
     def tearDown( self ):
-        # kill the ssh process
-        sh( "ps aux | grep ssh |grep Banner| awk '{ print $2 }' | xargs kill" )
         cleanup()
         # remove public key pair
         sh( 'rm -rf /tmp/ssh' )

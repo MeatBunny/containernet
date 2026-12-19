@@ -8,6 +8,9 @@ import unittest
 import pexpect
 
 from mininet.clean import cleanup
+from mininet.cgroup import cgroupLabs
+from mininet.examples.scratchnet import scratchNet
+from mininet.node import Node
 from mininet.util import quietRun
 
 class testScratchNet( unittest.TestCase ):
@@ -23,6 +26,14 @@ class testScratchNet( unittest.TestCase ):
 
     def testPingKernel( self ):
         self.pingTest( 'mininet.examples.scratchnet' )
+
+    def testReuse( self ):
+        "A caller can run the example again without keeping the old nodes."
+        before = set( Node.outToNode )
+        for _ in range( 2 ):
+            scratchNet()
+            self.assertEqual( set( Node.outToNode ), before )
+            self.assertNotIn( '', cgroupLabs() )
 
     def testCleanupRemovesBridge( self ):
         "mn -c removes the bridge dp0 of a scratchnet.py that did not end"
