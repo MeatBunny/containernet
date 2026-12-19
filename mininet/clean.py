@@ -10,6 +10,7 @@ It may also get rid of 'false positives', but hopefully
 nothing irreplaceable!
 """
 
+from contextlib import ExitStack, suppress
 from subprocess import ( Popen, PIPE, DEVNULL, check_output as co,
                          CalledProcessError )
 from subprocess import call
@@ -17,6 +18,7 @@ import json
 import time
 import os
 import re
+import signal
 from glob import glob
 
 from mininet.log import info
@@ -71,15 +73,28 @@ def shells( lab=None ):
     return [ pid for pid, args in procs( SHELL ) if lab is None or
              nameLab( args.rsplit( 'mininet:', 1 )[ 1 ] ) == lab ]
 
-def nodeProcs( lab=None ):
-    """Return the PIDs of the node shells of lab and of all their
-       descendants. The programs of a network, also the controller and
-       ping, are children of node shells."""
-    pids, found = shells( lab ), []
-    while pids:
-        found += pids
-        pids = pgrep( '-P', ','.join( pids ) )
-    return found
+def stopShells( pids, mine ):
+    "Walk only trees outside cgroup cleanup. Never escalate by a reused PID."
+    with ExitStack() as close:
+        handles = []
+        while pids:
+            parents = [ pid for pid in pids if ungrouped( pid ) ]
+            if not parents:
+                break
+            for pid in parents:
+                if pid not in mine:
+                    with suppress( ProcessLookupError ):
+                        fd = os.pidfd_open( int( pid ) )
+                        close.callback( os.close, fd )
+                        handles.append( fd )
+            pids = pgrep( '-P', ','.join( parents ) )
+        if handles:
+            for sig in signal.SIGTERM, signal.SIGKILL:
+                if sig == signal.SIGKILL:
+                    time.sleep( 1 )
+                for fd in handles:
+                    with suppress( ProcessLookupError ):
+                        signal.pidfd_send_signal( fd, sig )
 
 def containers():
     "Return ( ID, lab id ) of each container of Containernet"
@@ -177,25 +192,19 @@ class Cleanup:
         info( "*** Killing the node shells and their processes\n" )
         # A cleanup that a node shell started (h1 mn -c) must not end
         # itself or the shell it runs in, so that it finishes its work
-        mine = ancestors()
         targets = set( shells( lab ) )
-        kill = [ pid for pid in nodeProcs( lab )
-                 if pid not in mine and ungrouped( pid ) ]
-        if kill:
-            # SIGTERM first: the programs of the lab can then end
-            # cleanly. The node shells ignore it and go with SIGKILL.
-            pids = ' '.join( kill )
-            sh( 'kill %s 2> /dev/null' % pids )
-            time.sleep( 1 )
-            sh( 'kill -9 %s 2> /dev/null' % pids )
+        mine = ancestors() if targets else []
+        stopShells( targets, mine )
 
         cleanupLab( lab )
         cleanVMs( lab )
 
         # And kill off the sudo mnexec of util/m into these shells
-        for pid, args in procs( r'^sudo mnexec (-g \S+ )?-a [0-9]+' ):
-            if re.search( r' -a ([0-9]+)', args ).group( 1 ) in targets:
-                sh( 'kill -9 %s 2> /dev/null' % pid )
+        if targets:
+            for pid, args in procs( r'^sudo mnexec (-g \S+ )?-a [0-9]+' ):
+                if pid not in mine and re.search( r' -a ([0-9]+)', args )[ 1 ] in targets:
+                    with suppress( ProcessLookupError ):
+                        os.kill( int( pid ), signal.SIGKILL )
 
         info( "*** Removing the logs of %s in %s\n" % ( name, LOGDIR ) )
         for path in glob( LOGDIR + '/*' ):

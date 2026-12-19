@@ -29,6 +29,7 @@ net.addLink( h2, net.addSwitch( 's2', cls=OVSSwitch ) )
 net.start()
 h1.cmd( 'ping -q 10.0.0.1 > /dev/null 2>&1 &' )
 h1.cmd( '( setsid sleep 68733 </dev/null >/dev/null 2>&1 & )' )
+net[ 's1' ].cmd( 'sh -c \'trap "" TERM HUP; exec sleep 68734\' >/dev/null 2>&1 &' )
 with open( sys.argv[ 1 ] + '.group', 'w' ) as f:
     f.write( h1.cgroupPath )
 with open( sys.argv[ 1 ], 'w' ) as f:
@@ -63,6 +64,7 @@ lab() {
 }
 # pgrep -x compares only the first 15 characters of a name: -f for the controller
 PROGS=( "node shells:-f:bash --norc" "controller:-f:^ovs-testcontroller "
+        "switch child ignoring TERM:-f:^sleep 68734$"
         "detached daemon:-f:^sleep 68733$" "ping of h1:-f:^ping -q 10[.]0[.]0[.]1" )
 bad=()
 echo "with the script hung:"

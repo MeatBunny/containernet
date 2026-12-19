@@ -2,6 +2,7 @@
 """Ownership and recovery of delegated cgroup v2 subtrees."""
 
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import unittest
@@ -9,6 +10,7 @@ from unittest.mock import patch
 
 from mininet import cgroup
 from mininet.clean import cleanup, shells
+from mininet.node import Host, Switch
 
 
 class testCgroup( unittest.TestCase ):
@@ -49,6 +51,33 @@ class testCgroup( unittest.TestCase ):
         with patch( 'mininet.cgroup.subprocess.check_output', return_value=b'no' ):
             with self.assertRaisesRegex( RuntimeError, 'Delegate=yes' ):
                 self.leaf( 'h1' )
+
+    def testShellCleanup( self ):
+        "Only exempt shells need a tree walk and escalation by process handle."
+        from mininet import clean
+        host = Host( 'h1', lab='cg' )
+        self.addCleanup( host.terminate )
+        switch = Switch( 's1', lab='cg' )
+        self.addCleanup( switch.terminate )
+        for node in host, switch:
+            node.cmd( 'sleep 1937 &' )
+        with subprocess.Popen( [ 'sleep', '1937' ] ) as foreign:
+            try:
+                with patch.object( clean, 'pgrep', wraps=clean.pgrep ) as children, \
+                     patch.object( signal, 'pidfd_send_signal',
+                                   wraps=signal.pidfd_send_signal ) as send:
+                    cleanup( 'cg' )
+                self.assertIsNone( foreign.poll() )
+            finally:
+                foreign.kill()
+        self.assertIsNotNone( host.shell.poll() )
+        self.assertIsNotNone( switch.shell.poll() )
+        walked = { pid for call in children.call_args_list
+                   for pid in call.args[ 1 ].split( ',' ) }
+        self.assertIn( str( switch.pid ), walked )
+        self.assertNotIn( str( host.pid ), walked )
+        self.assertNotIn( str( host.lastPid ), walked )
+        self.assertIn( signal.SIGKILL, [ call.args[ 1 ] for call in send.call_args_list ] )
 
     def testReplaced( self ):
         "A directory at the right path without the marker is not ours."
