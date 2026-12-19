@@ -134,3 +134,53 @@ def testPrebuiltController( lab ):
         net.stop()
         controller.stop()
         other.stop()
+
+
+def testSharedGrace( tmp_path ):
+    "Both services must receive TERM before either one can shut down."
+    net = Mininet( controller=None )
+    workers = []
+    try:
+        for name, peer in ( ( 'h1', 'h2' ), ( 'h2', 'h1' ) ):
+            host = net.addHost( name )
+            child = host.popen( [
+                'sh', '-c', 'trap \'touch "$1"; while ! test -e "$2"; do '
+                'sleep .01; done; exit 0\' TERM; echo ready; '
+                'while :; do sleep .02; done',
+                'service', str( tmp_path / name ), str( tmp_path / peer ) ] )
+            workers.append( child )
+            assert child.stdout.readline() == b'ready\n'
+        net.stop()
+        for child in workers:
+            assert child.wait( timeout=3 ) == 0
+    finally:
+        net.stop()
+        for child in workers:
+            child.kill()
+            child.wait()
+
+
+def testRetryGroupRemoval():
+    "A failed group remains retryable without blocking its siblings."
+    net = Mininet( controller=None )
+    try:
+        h1 = net.addHost( 'h1' )
+        h2 = net.addHost( 'h2' )
+        remove = Path.rmdir
+
+        def busy( leaf ):
+            if str( leaf ) == h1.cgroupPath:
+                raise OSError( 'busy' )
+            remove( leaf )
+
+        with patch.object( Path, 'rmdir', busy ):
+            with pytest.raises( OSError, match='busy' ):
+                net.stop()
+        assert h1.shell is h2.shell is None
+        assert Path( h1.cgroupPath ).exists()
+        assert not Path( h2.cgroupPath ).exists()
+        net.stop()
+        for host in ( h1, h2 ):
+            assert not Path( host.cgroupPath ).exists()
+    finally:
+        net.stop()

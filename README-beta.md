@@ -661,6 +661,8 @@ On the supported systems a foreground lab asks systemd for a delegated scope aut
 
 On a dedicated machine without systemd, you can run an installed venv script or the foreground CLI as root at the root of an unmanaged cgroup v2 hierarchy. Containernet creates only its own subtree. It leaves the machine's controllers unchanged, so the administrator must already have enabled any requested CPU or cpuset controller. See [Without systemd](doc/automation.md#without-systemd) for socket commands. Nested Docker still needs a writable private cgroup namespace.
 
+When `net.stop()` closes several ordinary hosts, their remaining services receive `SIGTERM` and share a one-second grace period. Containernet then kills any processes still in those groups. Integrated VMs keep their own guest shutdown sequence.
+
 `node.cgroupPath` gives the absolute directory on the lab machine. `node.cpuStat()` reads `cpu.stat` and returns a dictionary of integer counters. The counter `usage_usec` measures CPU time in microseconds across the group. Subtract two readings to measure an interval. These counters cannot account for all kernel work on forwarded packets.
 
 ```python

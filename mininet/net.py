@@ -755,10 +755,31 @@ class Mininet:
         info( '*** Stopping %i hosts\n' % len( self.hosts ) )
         # A container that shares a namespace of another one comes later.
         # Podman refuses to remove the other one first.
+        batch = []
         for host in reversed( self.hosts ):
             info( host.name + ' ' )
-            if host not in pending:
+            if host in pending or host in finished:
+                continue
+            # VMs, containers and custom shutdown hooks retain their ordering.
+            if ( host.cgroupPath and not host._terminated and
+                 getattr( host.terminate, '__func__', None ) is Node.terminate ):
+                finish( host._stopShell, host._stopShell )
+                if host._stopShell in finished:
+                    batch.append( host )
+                else:
+                    finish( host._releaseGroup, host._releaseGroup )
+            else:
                 finish( host, host.terminate )
+        if batch:
+            try:
+                Node._releaseGroups( batch )
+            except Exception as exc:
+                # A stale or inaccessible group must not block its siblings.
+                failures.append( exc )
+                for host in batch:
+                    finish( host, host._releaseGroup )
+            else:
+                finished.update( batch )
         if failures:
             raise failures[ 0 ]
         self.stopped = True
