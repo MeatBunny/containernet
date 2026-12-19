@@ -8,9 +8,11 @@ This is the 4.x beta line, a fork of [Containernet](https://github.com/container
 **[Quick start](/QUICKSTART.md) · [Full documentation](/README-beta.md)**
 
 > [!IMPORTANT]
-> **The security boundary is the machine, not the lab.**
-> Every node of the lab shares the kernel of the machine, so containers and network namespaces are not a security boundary, and the `--sealed` option of the example below closes network paths only.
-> For untrusted code such as AI agents, run the lab on a dedicated, locked-down VM or bare-metal host. When the lab itself runs VMs, that is a bare-metal host or a VM with nested virtualization.
+> **Containernet is not a security boundary**
+> Now that AI agent support has been added and people other than networking nerds might use this, this is worth emphasizing.
+> Regular Docker and podman containers are not security boundaries. Containernet nodes are **absolutely** not security boundaries.
+> Default nodes only have ~240KB of overhead but run with full access to the host except for their own `/sys` and network namespace (IP address, routing, etc).
+> For more information about Linux namespaces and what each one isolates, see [Linux namespaces(7)](https://man7.org/linux/man-pages/man7/namespaces.7.html). 
 
 ## Why this fork exists
 
