@@ -379,9 +379,9 @@ sudo venv/bin/mn -c
 
 For its lab, the cleanup removes these parts:
 
-- The shells of the nodes with their processes, and the `util/m` sessions in these shells.
-- The marked cgroups of the lab, including processes that detached from their shells. Cleanup leaves unmarked cgroups alone.
-- Integrated VM processes and their temporary files, including disposable disk copies. Cleanup leaves the supplied images and externally managed VMs in place.
+- Each marked workload cgroup and its processes, including the node shell, `util/m` sessions and detached daemons. Cleanup leaves unmarked cgroups in place.
+- The shells and descendants of exempt nodes and older labs without workload cgroups. Cleanup follows the process tree for these shells.
+- Integrated VM processes and their temporary files, including disposable disk copies. Cleanup leaves the supplied images and externally managed VMs in place. If the Python script is still running, call `net.stop()` to release its disk locks and lab id.
 - The log files of the lab in `/var/log/mininet`, and the directory when it is empty.
 - The X11 tunnels of the lab and their cookie files in `/tmp`. The tunnels let a node open a graphical window, for example an `xterm`.
 - The Open vSwitch bridges that Containernet created for the lab. Containernet marks each of its bridges with the key `external-ids:containernet`, and a bridge of a lab with an id also with `external-ids:containernet-lab=<id>`.

@@ -438,7 +438,9 @@ class VM( Node ):
                         monotonic() + 10, 'removal of ' + device )
         if self.process and self.process.poll() is None:
             self._releaseNIC( device )
-        self._net( 'ip', 'tuntap', 'del', self.taps[ intf ], 'mode', 'tap' )
+        # External cleanup may already have ended the private namespace.
+        if self.shell and self.shell.poll() is None:
+            self._net( 'ip', 'tuntap', 'del', self.taps[ intf ], 'mode', 'tap' )
         self.removing.discard( intf )
         del self.taps[ intf ]
 
@@ -653,7 +655,11 @@ class VM( Node ):
             self.disk.close()
             self.disk = None
         if self.directory:
-            shutil.rmtree( self.directory )
+            try:
+                shutil.rmtree( self.directory )
+            except FileNotFoundError:
+                if self.directory.exists():
+                    raise  # Only a fully removed workspace counts as cleaned.
             self.directory = None
         self.state = 'stopped'
 

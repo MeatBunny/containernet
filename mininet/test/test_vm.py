@@ -187,6 +187,41 @@ def testShutdownRetry( tmp_path ):
     assert not tmp_path.exists()
 
 
+@pytest.mark.parametrize( 'remove', [ False, True ] )
+def testExternalCleanup( tmp_path, monkeypatch, remove ):
+    "The manager can still release a VM after mn -c removed its workspace."
+    import subprocess
+    from mininet.net import Containernet
+    from mininet.vm import Disk
+    image = tmp_path / 'base'
+    image.write_bytes( bytes( 512 ) )
+    net = Containernet( controller=None, lab='vm' if remove else 'vn' )
+    try:
+        vm = net.addVM( 'vm1', image, firmware=image, executable='/bin/sleep',
+                        persistent=True, seed=False )
+        net.addLink( vm, net.addHost( 'h1' ) )
+        monkeypatch.setattr( Path, 'is_char_device', lambda path: True )
+        monkeypatch.setattr( 'mininet.vm.os.access', lambda path, mode: True )
+        monkeypatch.setattr( vm, '_launch', lambda *_: [ 'sleep', '120' ] )
+        monkeypatch.setattr( vm, '_running', lambda _: True )
+        net.start()
+        folder, group = vm.directory, Path( vm.cgroupPath )
+        assert folder.exists() and group.exists() and vm.taps
+        subprocess.run( [ 'mn', '-c', '--lab', net.lab ], check=True )
+        assert not folder.exists() and not group.exists()
+        with pytest.raises( BlockingIOError ):
+            Disk( image, tmp_path, persistent=True )
+        if remove:
+            assert net.removeVM( vm ) and not vm.taps
+    finally:
+        net.stop()
+    net.stop()
+    assert vm.shell is vm.process is vm.directory is vm.disk is None
+    assert image.read_bytes() == bytes( 512 )
+    Disk( image, tmp_path, persistent=True ).close()
+    Containernet( controller=None, lab=net.lab ).stop()
+
+
 def testForwarding( tmp_path ):
     from mininet.net import Containernet
     from mininet.link import TCLink
@@ -297,6 +332,8 @@ def testAgentDeadline():
 def testRemovalRetry():
     from unittest.mock import Mock
     vm = object.__new__( CloudHypervisor )
+    vm.shell = Mock()
+    vm.shell.poll.return_value = None
     vm.process = Mock()
     vm.process.poll.return_value = None
     vm.taps, vm.ports, vm.removing = { 'a': 'tap1' }, { 'a': 1 }, set()
@@ -309,6 +346,7 @@ def testRemovalRetry():
     vm._net.assert_not_called()
     vm.detachNIC( 'a' )
     vm._api.assert_called_once_with( 'remove-device', { 'id': 'nic1' } )
+    vm._net.assert_called_once_with( 'ip', 'tuntap', 'del', 'tap1', 'mode', 'tap' )
     assert not vm.taps and not vm.removing
 
 

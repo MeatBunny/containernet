@@ -202,6 +202,28 @@ def exercise(backend, second):
     assert checksum() == before
 
 
+def externalCleanup(backend):
+    print('== External cleanup with a live manager', backend)
+    before = checksum()
+    net = Containernet(controller=None, lab='vm')
+    try:
+        vm = net.addVM('vm1', image, seed=False, backend=backend)
+        net.addLink(vm, net.addHost('h1'))
+        net.start()
+        folder, group = vm.directory, Path(vm.cgroupPath)
+        assert folder.exists() and group.exists()
+        subprocess.run(['mn', '-c', '--lab', net.lab], check=True)
+        assert not folder.exists() and not group.exists()
+        if backend == 'qemu':
+            assert net.removeVM(vm) and not vm.taps
+    finally:
+        net.stop()
+    net.stop()
+    assert vm.shell is vm.process is vm.directory is None
+    assert checksum() == before
+    Containernet(controller=None, lab=net.lab).stop()
+
+
 def interrupt(backend):
     net = lab()
     vm = net.addVM('vm3', image, seed=False, backend=backend)
@@ -225,6 +247,7 @@ prepare()
 for first, second in [('qemu', 'cloud-hypervisor'), ('cloud-hypervisor', 'qemu')]:
     print('== Boot two copies', first, second)
     exercise(first, second)
+    externalCleanup(first)
 print('== Recover a stopped lab driver without disturbing another hypervisor')
 with subprocess.Popen(['/usr/local/bin/cloud-hypervisor', '--api-socket', 'path=' + str(work / 'foreign'),
                        '--firmware', '/usr/local/share/cloud-hypervisor/CLOUDHV.fd',
