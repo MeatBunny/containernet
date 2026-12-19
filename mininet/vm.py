@@ -106,7 +106,7 @@ def _file( path ):
 class Disk:
     "Hold a shared lock during copy or an exclusive lock throughout persistent use."
 
-    def __init__( self, image, directory, persistent=False, timeout=120 ):
+    def __init__( self, image, directory, persistent=False, timeout=120, prefix=() ):
         image = _file( image )
         self.path = image if persistent else directory / 'guest.img'
         self.lock = image.open( 'r+b' if persistent else 'rb' )
@@ -115,7 +115,7 @@ class Disk:
             fcntl.flock( self.lock, mode | fcntl.LOCK_NB )
             self.kind = _diskType( image )
             if not persistent:
-                subprocess.run( [ 'cp', '--reflink=auto', '--sparse=always', '--',
+                subprocess.run( [ *prefix, 'cp', '--reflink=auto', '--sparse=always', '--',
                                   image, self.path ], check=True, timeout=timeout )
                 self.lock.close()
         except BaseException:
@@ -455,7 +455,8 @@ class VM( Node ):
         directory = self.directory
         self.apiSocket = directory / 'api'
         self.serialSocket = directory / 'serial'
-        self.disk = Disk( self.image, directory, self.persistent, _remaining( deadline ) )
+        self.disk = Disk( self.image, directory, self.persistent,
+                          _remaining( deadline ), self.mnexec() )
         nics = self._interfaces()
         seed = self.seed
         if seed is True:

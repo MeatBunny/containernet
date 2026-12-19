@@ -48,6 +48,12 @@ enable nested virtualization on the outer hypervisor and expose the CPU
 virtualization extensions.
 A missing KVM device leaves plain hosts, containers and external links usable.
 
+Each integrated VM has a [workload cgroup](../README-beta.md#workload-cgroups-and-cpu-limits).
+`vm.cgroupPath` locates it on the lab machine. `vm.cpuStat()[ 'usage_usec' ]`
+counts CPU time for the hypervisor, its threads and the VM's local helpers.
+This includes preparing the disk copy. For CPU use by individual programs
+inside the guest, read the guest's own process counters.
+
 Choose a trusted 64-bit UEFI image with virtio block and network drivers.
 Use a standalone raw or qcow2 file. Flatten backing chains before use.
 For guest commands, prepare Ubuntu or Debian with cloud-init, systemd,
@@ -487,6 +493,7 @@ sudo iptables -I DOCKER-USER -i virbr5 -o virbr5 -j ACCEPT
 - The interfaces with names of the form `<text>-eth<number>`.
 - The veth pairs `cnxv<n>a` and `cnxv<n>b`.
 - The containers with the label `com.containernet`, with their anonymous volumes.
+- The marked workload cgroups, including integrated VM processes, and the temporary VM files.
 
 For a lab with an id, it removes the Open vSwitch bridges and containers with the mark of that lab, and each interface in the device group of the lab, also the veth pairs `<id>.cnxv<n>a` and `<id>.cnxv<n>b`.
 

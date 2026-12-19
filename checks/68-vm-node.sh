@@ -105,6 +105,22 @@ def exercise(backend, second):
             net.addLink(switch, node)
         net.start()
         folders = [vm.directory, other.directory]
+        groups = {Path(node.cgroupPath) for node in (vm, other, host)}
+        assert len(groups) == 3 and peer.cgroupPath is switch.cgroupPath is None
+        for node in vm, other:
+            expected = '0::/' + str(Path(node.cgroupPath).relative_to('/sys/fs/cgroup'))
+            # The launcher waits outside the guest's PID namespace.
+            pid = str(node.process.pid)
+            launcher = Path('/proc', pid)
+            assert (launcher / 'cgroup').read_text().strip() == expected
+            child, = (launcher / 'task' / pid / 'children').read_text().split()
+            hypervisor = Path('/proc', child)
+            assert (hypervisor / 'exe').samefile(node.executable)
+            for task in (hypervisor / 'task').iterdir():
+                try:
+                    assert (task / 'cgroup').read_text().strip() == expected
+                except FileNotFoundError:
+                    assert not task.exists()
         if backend == 'qemu':
             with socket.socket(socket.AF_UNIX) as viewer:
                 viewer.settimeout(3)
@@ -170,6 +186,7 @@ def exercise(backend, second):
         assert not subprocess.check_output(['ovs-vsctl', 'list-ports', 's2']).strip()
         net.removeLink(net.addLink(vm, spare))
         assert net.removeVM(other) and 'vm2' not in net
+        assert not Path(other.cgroupPath).exists() and Path(vm.cgroupPath).exists()
         vm.process.kill()
         vm.process.wait(timeout=5)
         try:
@@ -180,6 +197,7 @@ def exercise(backend, second):
     finally:
         net.stop()
         net.stop()
+    assert not any(group.exists() for group in groups)
     assert not any(folder.exists() for folder in folders)
     assert checksum() == before
 
@@ -195,6 +213,7 @@ def interrupt(backend):
         raise AssertionError('prepared guest unexpectedly accepted commands')
     except RuntimeError as exc:
         assert 'qemu-ga' in str(exc)
+    (work / 'group').write_text(vm.cgroupPath)
     (work / 'left').write_text(str(vm.directory))
     os._exit(0)
 
@@ -216,6 +235,7 @@ with subprocess.Popen(['/usr/local/bin/cloud-hypervisor', '--api-socket', 'path=
             assert foreign.poll() is None and (work / 'foreign').is_socket()
             subprocess.run(['mn', '-c'], check=True)
             assert foreign.poll() is None
+            assert not Path((work / 'group').read_text()).exists()
             assert not Path((work / 'left').read_text()).exists() and '' not in vmLabs()
     finally:
         foreign.kill()
