@@ -28,8 +28,8 @@ Containernet is a fork of the famous [Mininet](http://mininet.org) network emula
 
 ## Installation and examples
 
-Follow the [4.x beta installation guide](README-beta.md#installation) for this fork.
-It covers the supported systems, the Ansible playbook and the Python virtual environment.
+Follow the [quick start](QUICKSTART.md) to install this fork and run your first Docker lab.
+The [4.x beta installation guide](README-beta.md#installation) covers the supported systems, the Ansible playbook and the Python virtual environment.
 
 See [Get started](README-beta.md#get-started) for the first lab and
 [the guides](README-beta.md#guides) for Docker Compose, virtual machines and automation.
