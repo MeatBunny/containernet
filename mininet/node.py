@@ -66,20 +66,30 @@ from mininet.link import Link, Intf, TCIntf, OVSIntf
 # pylint: disable=too-many-arguments
 
 
-_construction = ContextVar( 'construction', default=( None, None ) )
+_construction = ContextVar( 'construction', default=None )
 
 
-def createNode( owner, factory, name, **params ):
+def createNode( owner, factory, /, *args, **params ):
     """Pass the lab to Node even through factories that take only a name.
        Roll back if the factory raises after creating the node."""
     with ExitStack() as rollback:
         token = _construction.set( ( owner, rollback ) )
         try:
-            node = factory( name, **params )
+            node = factory( *args, **params )
             rollback.pop_all()
             return node
         finally:
             _construction.reset( token )
+
+
+def _constructor( init ):
+    "The outermost constructor or network factory owns the rollback."
+    @wraps( init )
+    def guarded( *args, **params ):
+        if _construction.get() is None:
+            return createNode( None, init, *args, **params )
+        return init( *args, **params )
+    return guarded
 
 
 class Node:
@@ -89,6 +99,13 @@ class Node:
     portBase = 0  # Nodes always start with eth0/port0, even in OF 1.0
     _managed = True
 
+    def __init_subclass__( cls, **kwargs ):
+        super().__init_subclass__( **kwargs )
+        init = cls.__dict__.get( '__init__' )
+        if init and cls._managed:
+            cls.__init__ = _constructor( init )
+
+    @_constructor
     def __init__( self, name, inNamespace=True, cpu=None, cores=None,
                   period_us=100000, sched='cfs', **params ):
         """name: name of node
@@ -147,18 +164,13 @@ class Node:
         self._terminated = False
         self.period_us, self.sched = period_us, sched
         owner, rollback = _construction.get()
-        try:
-            if self._managed:
-                self._checkSched( sched )
-                self.cgroupPath = cgroup.createGroup( self.lab, self.name, owner )
-                self._configureCPU( cpu, cores )
-            self.startShell()
-            self.mountPrivateDirs()
-            if self._managed and rollback:
-                rollback.callback( self._close )
-        except BaseException:
-            self._close()
-            raise
+        rollback.callback( self._close )
+        if self._managed:
+            self._checkSched( sched )
+            self.cgroupPath = cgroup.createGroup( self.lab, self.name, owner )
+            self._configureCPU( cpu, cores )
+        self.startShell()
+        self.mountPrivateDirs()
 
     def _close( self ):
         "A partially constructed node may have no usable command shell."
@@ -2177,12 +2189,8 @@ class Controller( Node ):
         self.protocol = protocol
         Node.__init__( self, name, inNamespace=inNamespace,
                        ip=ip, **params  )
-        try:
-            self.port = port if port is not None else self.defaultPort()
-            self.checkListening()
-        except BaseException:
-            self._close()
-            raise
+        self.port = port if port is not None else self.defaultPort()
+        self.checkListening()
 
     def defaultPort( self ):
         """The default port: 6653, in a lab with an id a port of its own,

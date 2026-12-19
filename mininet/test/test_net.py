@@ -3,6 +3,8 @@
 """Test methods of the class Mininet on small labs of process hosts and
    a bridge without a controller."""
 
+from abc import ABCMeta
+from inspect import signature
 from pathlib import Path
 import signal
 import subprocess
@@ -286,6 +288,30 @@ class testNet( unittest.TestCase ):
         finally:
             net.stop()
         self.assertFalse( leaf.exists() )
+
+    def testFailedDirectHost( self ):
+        "An interrupted subclass releases even a detached daemon."
+        class Broken( Host, metaclass=ABCMeta ):
+            def __init__( self, name ):
+                super().__init__( name )
+                hosts.append( self )
+                self.cmd( '(setsid sleep 166 </dev/null >/dev/null 2>&1 &)' )
+                raise KeyboardInterrupt()
+
+        class Derived( Broken ):
+            pass
+
+        hosts = []
+        self.assertEqual( str( signature( Derived ) ), '(name)' )
+        self.assertIs( Derived.__init__, Broken.__init__ )
+        with self.assertRaises( KeyboardInterrupt ):
+            Derived( 'h1' )
+        host = hosts[ 0 ]
+        self.addCleanup( host.terminate )
+        self.assertFalse( Path( host.cgroupPath ).exists() )
+        self.assertIsNone( host.shell )
+        self.assertNotIn( host, Host.inToNode.values() )
+        self.assertNotIn( host, Host.outToNode.values() )
 
     def testFailedHost( self ):
         "A failed custom constructor leaves the name free to reuse."
