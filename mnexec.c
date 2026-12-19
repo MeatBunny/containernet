@@ -15,6 +15,8 @@
 
 #define _GNU_SOURCE
 #include <stdio.h>
+#include <linux/magic.h>
+#include <linux/openat2.h>
 #include <linux/sched.h>
 #include <unistd.h>
 #include <limits.h>
@@ -22,7 +24,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <sched.h>
-#include <ctype.h>
+#include <sys/vfs.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
@@ -51,7 +53,8 @@ void usage(char *name)
            "  -a pid: attach to pid's network and mount namespaces, and to\n"
            "     its PID, UTS and IPC namespaces if its PID namespace is not\n"
            "     ours\n"
-           "  -g group: add to cgroup v2 group /sys/fs/cgroup/group\n"
+           "  -g group: join a cgroup v2 path relative to /sys/fs/cgroup,\n"
+           "     before -n, -i or -a changes namespaces\n"
            "  -v: print version\n",
            name);
 }
@@ -141,36 +144,53 @@ int nsopen(int pid, char *nsname)
     return open(path, O_RDONLY|O_CLOEXEC);
 }
 
-/* Validate alphanumeric path foo1/bar2/baz */
-void validate(char *path)
+/* Join before changing mount or PID namespaces. Forks inherit the group. */
+void cgroup(const char *group)
 {
-    char *s;
-    for (s=path; *s; s++) {
-        if (!isalnum(*s) && *s != '/') {
-            fprintf(stderr, "invalid path: %s\n", path);
+    char path[PATH_MAX];
+    const char *part = group;
+    struct statfs fs;
+    struct open_how how = {
+        .flags = O_WRONLY | O_CLOEXEC,
+        .resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV
+    };
+    int root, fd;
+
+    for (;;) {
+        size_t n = strspn(part, "abcdefghijklmnopqrstuvwxyz"
+                               "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-");
+        if (!n || n > NAME_MAX || (n == 1 && part[0] == '.') ||
+            (n == 2 && !strncmp(part, "..", 2)) ||
+            (part[n] && part[n] != '/')) {
+            fprintf(stderr, "invalid cgroup path: %s\n", group);
             exit(1);
         }
+        if (!part[n])
+            break;
+        part += n + 1;
     }
-}
-
-/* Add our pid to cgroup v2 group */
-void cgroup(char *gname)
-{
-    static char path[PATH_MAX];
-    FILE *f;
-    int ok = 0;
-    validate(gname);
-    snprintf(path, PATH_MAX, "/sys/fs/cgroup/%s/cgroup.procs", gname);
-    f = fopen(path, "w");
-    if (f) {
-        fprintf(f, "%d\n", getpid());
-        ok = fclose(f) == 0;
+    if (snprintf(path, sizeof(path), "%s/cgroup.procs", group) >= PATH_MAX) {
+        errno = ENAMETOOLONG;
+        goto fail;
     }
-    if (!ok) {
-        fprintf(stderr, "cgroup: could not add to cgroup %s\n",
-            gname);
+    root = open("/sys/fs/cgroup", O_DIRECTORY | O_CLOEXEC);
+    if (root < 0 || fstatfs(root, &fs) < 0)
+        goto fail;
+    if (fs.f_type != CGROUP2_SUPER_MAGIC) {
+        fprintf(stderr, "cgroup v2 required at /sys/fs/cgroup\n");
         exit(1);
     }
+    fd = syscall(SYS_openat2, root, path, &how, sizeof(how));
+    /* Zero names the writing process in cgroup.procs. */
+    if (fd < 0 || write(fd, "0", 1) != 1)
+        goto fail;
+    close(fd);
+    close(root);
+    return;
+
+fail:
+    fprintf(stderr, "could not add to cgroup %s: %s\n", group, strerror(errno));
+    exit(1);
 }
 
 int main(int argc, char *argv[])
