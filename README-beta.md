@@ -840,7 +840,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - After an error or Ctrl-C, `mn` removes only its own lab, and nothing when it stops before it holds the id of its lab. Version 3 ran the cleanup of the whole machine.
 - A lab without an id refuses a node name that starts with two characters of `a-z` and `0-9` and a dot, such as `gw.lan`, with an error that names the rule. Such a name has the form of a node of a lab with an id, and the cleanup would take it for a node of the lab `gw`. Version 3 took such a name. Rename the node, for example `gw-lan`, or give the lab an id.
 - A second `mn` without `--lab` stops before it changes anything while the first one runs. Version 3 failed at the port of the controller and then removed the first lab.
-- `Mininet.iperf()` kills only the `iperf` processes in the network namespace of the server host. A Docker host and a host with `privatePids=True` see only their own processes, and there it kills each `iperf` as before. Version 3 killed each `iperf` of the machine.
+- `Mininet.iperf()` stops only the server it starts. Other servers keep running, even in the same network namespace. Select a free port for each measurement.
 - `mountCgroups()` is deprecated. A local workload now verifies cgroup v2 delegation and placement when it starts.
 - A start of xterms keeps the X11 tunnels and the cookie files of other labs. Version 3 removed them all.
 - A `NAT` refuses to start when an interface of another lab already has a route for an address range that overlaps its own. The message names the interface. Give the lab another range with `--ipbase` or `ipBase=`.

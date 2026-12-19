@@ -1013,11 +1013,6 @@ class Mininet:
         client, server = hosts
         output( '*** Iperf: testing', l4Type, 'bandwidth between',
                 client, 'and', server, '\n' )
-        # A plain host sees all processes: kill only the iperf of its netns
-        if server.privatePids or isinstance( server, Docker ):
-            server.cmd( 'killall -9 iperf' )
-        else:
-            server.cmd( 'pkill -9 --ns $$ --nslist net -x iperf' )
         iperfArgs = 'iperf -p %d ' % port
         bwArgs = ''
         if l4Type == 'UDP':
@@ -1027,40 +1022,38 @@ class Mininet:
             raise Exception( 'Unexpected l4 type: %s' % l4Type )
         if fmt:
             iperfArgs += '-f %s ' % fmt
-        server.sendCmd( iperfArgs + '-s' )
-        if l4Type == 'TCP':
-            if not waitListening( client, server.IP(), port ):
-                if server.waiting:
-                    server.sendInt()
-                    server.waitOutput()
-                raise Exception( 'Could not connect to iperf on port %d'
-                                 % port )
-        cliout = client.cmd( iperfArgs + '-t %d -c ' % seconds +
-                             server.IP() + ' ' + bwArgs )
-        debug( 'Client output: %s\n' % cliout )
-        # The port of the client, to find its connection at the server
-        conn = re.search( r'local \S+ port (\d+) connected', cliout )
         servout = ''
-        # We want the first full report from the iperf server output.
-        # For TCP, iperf < 2.0.14 also reports the waitListening probe
-        # with a zero interval (0.0- 0.0 sec); newer iperf does not
-        # report it at all. So wait for a report with a nonzero interval.
-        report = r'-\s*[\d.]*[1-9][\d.]* sec.*/sec'
-        while not re.search( report, servout ):
-            # The server has printed the connection of the client before
-            # the client ends. After it, the loop waits for the report
-            # as long as it takes.
-            data = server.monitor( timeoutms=1000 )
-            servout += data
-            connected = conn and re.search( r'port %s\b' % conn.group( 1 ),
-                                            servout )
-            if not ( data or server.waiting and connected ):
-                # The client has ended, and the server has ended too or
-                # has no connection from it, so no report comes
-                break
-        if server.waiting:
-            server.sendInt()
-            servout += server.waitOutput()
+        server.sendCmd( iperfArgs + '-s' )
+        try:
+            if l4Type == 'TCP' and not waitListening( client, server.IP(), port ):
+                raise Exception( 'Could not connect to iperf on port %d' % port )
+            cliout = client.cmd( iperfArgs + '-t %d -c ' % seconds +
+                                 server.IP() + ' ' + bwArgs )
+            debug( 'Client output: %s\n' % cliout )
+            # The port of the client, to find its connection at the server
+            conn = re.search( r'local \S+ port (\d+) connected', cliout )
+            # We want the first full report from the iperf server output.
+            # For TCP, iperf < 2.0.14 also reports the waitListening probe
+            # with a zero interval (0.0- 0.0 sec); newer iperf does not
+            # report it at all. So wait for a report with a nonzero interval.
+            report = r'-\s*[\d.]*[1-9][\d.]* sec.*/sec'
+            while not re.search( report, servout ):
+                # The server has printed the connection of the client before
+                # the client ends. After it, the loop waits for the report
+                # as long as it takes.
+                data = server.monitor( timeoutms=1000 )
+                servout += data
+                connected = conn and re.search( r'port %s\b' % conn.group( 1 ),
+                                                servout )
+                if not ( data or server.waiting and connected ):
+                    # The client has ended, and the server has ended too or
+                    # has no connection from it, so no report comes
+                    break
+        finally:
+            # Interrupt only the foreground command in this node's shell.
+            if server.waiting:
+                server.sendInt()
+                servout += server.waitOutput()
         debug( 'Server output: %s\n' % servout )
         # Parse that first report: iperf 2.1.5 reports the client's late
         # end-of-test UDP datagrams as a new, very short connection

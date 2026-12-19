@@ -210,17 +210,24 @@ class testNet( unittest.TestCase ):
         self.assertIn( 'fast=False', logs.output[ 0 ] )
 
     def testIperfKeepsOtherIperf( self ):
-        """iperf() of plain hosts leaves an iperf of the machine alone:
-           it kills only the iperf of the network namespace of the server"""
+        "An independent server survives even in a shared network namespace."
         other = subprocess.Popen( [ 'iperf', '-s', '-p', '5002' ],
                                   stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL )
         self.addCleanup( other.wait )
         self.addCleanup( other.kill )
-        net = self.lab()
-        net.iperf( seconds=1 )
-        net.stop()
-        self.assertIsNone( other.poll() )
+        for private in True, False:
+            with self.subTest( inNamespace=private ):
+                net = Mininet( controller=None )
+                try:
+                    net.addLink( net.addHost( 'h1' ), net.addHost(
+                        'h2', inNamespace=private ) )
+                    net.start()
+                    result = net.iperf( seconds=1 )
+                    self.assertTrue( all( result ), result )
+                    self.assertIsNone( other.poll() )
+                finally:
+                    net.stop()
 
     def testIntfIfconfig( self ):
         "The old Mininet name Intf.ifconfig() sets a link down and up"
