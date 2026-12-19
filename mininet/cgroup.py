@@ -106,7 +106,7 @@ def _delegate( lab, token ):
             [ 'systemd-run', '--quiet', '--collect', '--scope',
               '--unit=' + parent.name, '-p', 'Delegate=yes',
               '-p', 'TasksMax=infinity', '--expand-environment=no',
-              'sh', '-c', 'echo $$; exec cat >/dev/null 2>&1' ],
+              'sh', '-c', 'echo $$; read -r line || :' ],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True )
     try:
         if keeper:
