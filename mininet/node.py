@@ -69,17 +69,29 @@ from mininet.link import Link, Intf, TCIntf, OVSIntf
 _construction = ContextVar( 'construction', default=None )
 
 
-def createNode( owner, factory, /, *args, **params ):
+def createNode( net, factory, /, *args, **params ):
     """Pass the lab to Node even through factories that take only a name.
        Roll back if the factory raises after creating the node."""
     with ExitStack() as rollback:
-        token = _construction.set( ( owner, rollback ) )
+        token = _construction.set( ( net, rollback ) )
         try:
             node = factory( *args, **params )
+            if net is not None and node is not None:
+                net._checkLab( node.lab )
             rollback.pop_all()
             return node
         finally:
             _construction.reset( token )
+
+
+def _nodeLab( params ):
+    "A factory may omit lab= or pass its own defaults to a constructor."
+    context = _construction.get()
+    net = context and context[ 0 ]
+    if net is None:
+        return params.get( 'lab', '' )
+    net._checkLab( params.get( 'lab', net.lab ) )
+    return net.lab
 
 
 def _constructor( init ):
@@ -129,7 +141,7 @@ class Node:
         self.inNamespace = params.get( 'inNamespace', inNamespace )
         self.privatePids = params.get( 'privatePids', False )
         # The name of the node outside the lab: lab.name, or the name
-        self.lab = self.checkName( self.name, params.get( 'lab', '' ) )
+        self.lab = self.checkName( self.name, _nodeLab( params ) )
         self.labName = self.lab + '.' + self.name if self.lab else self.name
         # The name of the devices and the bridge of the node in the machine
         self.deployed_name = self.labName
@@ -163,10 +175,11 @@ class Node:
         self.cgroupPath = None
         self._terminated = False
         self.period_us, self.sched = period_us, sched
-        owner, rollback = _construction.get()
+        net, rollback = _construction.get()
         rollback.callback( self._close )
         if self._managed:
             self._checkSched( sched )
+            owner = net._owner if net is not None else None
             self.cgroupPath = cgroup.createGroup( self.lab, self.name, owner )
             self._configureCPU( cpu, cores )
         self.startShell()
@@ -1006,7 +1019,7 @@ class Docker ( Host ):
         """
         self.dimage = dimage
         # The container is mn.<name>, in a lab with an id mn.<id>.<name>
-        lab = self.checkName( name, kwargs.get( 'lab', '' ) )
+        lab = self.checkName( name, _nodeLab( kwargs ) )
         self.dnameprefix = "mn." + lab if lab else "mn"
         self.dshell = shell
         # bash by any path: the other shells take the path of a POSIX shell
@@ -1759,7 +1772,7 @@ class Switch( Node ):
                  a name without a number gives hashDpid())
            opts: additional switch options
            listenPort: port to listen on for dpctl connections"""
-        lab = checkLab( params.get( 'lab', '' ) )
+        lab = checkLab( _nodeLab( params ) )
         full = lab + '.' + name if lab else name
         if len( full ) > IFNAMELEN:
             # The device of the switch has its name
@@ -1857,10 +1870,10 @@ class OVSSwitch( Switch ):
            batch: enable batch startup (False)
            prefix: deprecated, a text in front of the bridge name"""
         prefix = params.get( 'prefix' )
-        if prefix and params.get( 'lab' ):
+        if prefix and _nodeLab( params ):
             # The bridge name would not start with the id of the lab
             raise Exception( 'OVSSwitch %s: prefix does not go with the '
-                             'lab id %s' % ( name, params[ 'lab' ] ) )
+                             'lab id %s' % ( name, _nodeLab( params ) ) )
         Switch.__init__( self, name, **params )
         self.failMode = failMode
         self.datapath = datapath

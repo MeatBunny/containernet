@@ -423,7 +423,9 @@ In a script, give the id to `Containernet` or `Mininet`:
 net = Containernet( controller=Controller, lab='ab' )
 ```
 
-`addHost()`, `addDocker()`, `addSwitch()` and `addController()` give the id to each node. A node that a script creates itself, without these methods, takes `lab='ab'` too.
+`addHost()`, `addDocker()`, `addSwitch()` and `addController()` give the network's id to each node, even when a custom factory omits `lab=` in the constructor. A conflicting `lab=` raises `ValueError`. This also applies to an unnamed network, whose id is `''`.
+
+To create a controller in the network's subtree, use `net.addController( 'c0', controller=Controller )`. You can also pass an existing controller with the same lab id. It keeps its original cgroup and stops with the network. If its id differs, the network rejects it and the caller remains responsible for stopping it.
 
 Inside the lab, nothing changes: the CLI and the script use the names `h1` and `s1`, and a node has its own name as host name and `h1-eth0` as the name of its interface. Outside the lab, on the machine, the node `h1` of the lab `ab` is `ab.h1`:
 
@@ -818,6 +820,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - Removing a host also removes its links and the corresponding switch ports. Scripts that remove the links first still work.
 - `Controller` and the default controller of `mn` run `ovs-testcontroller` of Open vSwitch. Version 3 ran `controller` of the OpenFlow reference code.
 - If a cleanup step fails, `net.stop()` still stops independent nodes and raises the error. After correcting the cause, call `net.stop()` again to finish the remaining work.
+- `net.run()` and `net.interact()` call `net.stop()` even when a callback fails or the user interrupts it. A successful stop is final. You can call `stop()` again, but starting another lab or adding nodes or links requires a new network object.
 - The controllers write their logs to `/var/log/mininet`, for example `c0.log`. Version 3 wrote them to `/tmp`.
 - `mn` ends with exit code 1 after an error in the lab. Version 3 ended with exit code 0.
 - `addDocker( ..., rm=True )` replaces an existing container only when the name and the Containernet labels match this lab.

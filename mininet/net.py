@@ -227,12 +227,29 @@ class Mininet:
         self.nextIP += 1
         return ip
 
+    def _checkActive( self ):
+        if self.stopped:
+            raise RuntimeError( 'This network has stopped. Create a new network.' )
+
+    def _checkLab( self, lab ):
+        if lab != self.lab:
+            raise ValueError( 'Node lab %r differs from network lab %r' %
+                              ( lab, self.lab ) )
+
+    def _nodeParams( self, params ):
+        "Check ownership before invoking a factory or allocating addresses."
+        self._checkActive()
+        self._checkLab( params.get( 'lab', self.lab ) )
+        if self.lab:
+            params[ 'lab' ] = self.lab
+
     def addHost( self, name, cls=None, **params ):
         """Add host.
            name: name of host to add
            cls: custom host class/constructor (optional)
            params: parameters for host
            returns: added host"""
+        self._nodeParams( params )
         # Default IP and MAC addresses
         defaults = { 'ip': ipAdd( self.nextIP,
                                   ipBaseNum=self.ipBaseNum,
@@ -244,12 +261,10 @@ class Mininet:
             defaults[ 'cores' ] = self.nextCore
             self.nextCore = ( self.nextCore + 1 ) % self.numCores
         self.nextIP += 1
-        if self.lab:
-            defaults[ 'lab' ] = self.lab
         defaults.update( params )
         if not cls:
             cls = self.host
-        h = createNode( self._owner, cls, name, **defaults )
+        h = createNode( self, cls, name, **defaults )
         self.hosts.append( h )
         self.nameToNode[ name ] = h
         return h
@@ -302,13 +317,12 @@ class Mininet:
            side effect: increments listenPort ivar .
            A derived dpid that another switch has becomes a hash of the
            name, an explicit one raises an exception."""
+        self._nodeParams( params )
         defaults = { 'listenPort': self.listenPort, 'inNamespace': False }
-        if self.lab:
-            defaults[ 'lab' ] = self.lab
         defaults.update( params )
         if not cls:
             cls = self.switch
-        sw = cls( name, **defaults )
+        sw = createNode( self, cls, name, **defaults )
         # Two switches of the network never share a datapath id
         others = { int( s.dpid, 16 ): s for s in self.switches }
         n = 0
@@ -334,20 +348,20 @@ class Mininet:
     def addController( self, name='c0', controller=None, **params ):
         """Add controller.
            controller: Controller class"""
+        self._nodeParams( params )
         # Get controller class
         if not controller:
             controller = self.controller
         # Construct new controller if one is not given
         if isinstance( name, Controller ):
             controller_new = name
+            self._checkLab( controller_new.lab )
             # Pylint thinks controller is a str()
             # pylint: disable=maybe-no-member
             name = controller_new.name
             # pylint: enable=maybe-no-member
         else:
-            if self.lab:
-                params.setdefault( 'lab', self.lab )
-            controller_new = createNode( self._owner, controller, name, **params )
+            controller_new = createNode( self, controller, name, **params )
         # Add new controller to net
         if controller_new:  # allow controller-less setups
             self.controllers.append( controller_new )
@@ -453,6 +467,7 @@ class Mininet:
             cls: link class (optional)
             params: additional link params (optional)
             returns: link object"""
+        self._checkActive()
         # Accept node objects or names
         node1 = node1 if not isinstance( node1, str ) else self[ node1 ]
         node2 = node2 if not isinstance( node2, str ) else self[ node2 ]
@@ -576,6 +591,7 @@ class Mininet:
            At the end of this function, everything should be connected
            and up."""
 
+        self._checkActive()
         info( '*** Creating network\n' )
 
         if not self.controllers and self.controller:
@@ -611,6 +627,7 @@ class Mininet:
 
     def build( self ):
         "Build mininet."
+        self._checkActive()
         if self.topo:
             self.buildFromTopo( self.topo )
         info( '*** Configuring hosts\n' )
@@ -623,6 +640,7 @@ class Mininet:
 
     def startTerms( self ):
         "Start a terminal for each node."
+        self._checkActive()
         if 'DISPLAY' not in os.environ:
             error( "Error starting terms: Cannot connect to display\n" )
             return
@@ -646,6 +664,7 @@ class Mininet:
 
     def start( self ):
         "Start controller and switches."
+        self._checkActive()
         try:
             self._start()
         except BaseException:
@@ -750,11 +769,13 @@ class Mininet:
 
     def run( self, test, *args, **kwargs ):
         "Perform a complete start/test/stop cycle."
-        self.start()
-        info( '*** Running test\n' )
-        result = test( *args, **kwargs )
-        self.stop()
-        return result
+        try:
+            self.start()
+            if test is not CLI:
+                info( '*** Running test\n' )
+            return test( *args, **kwargs )
+        finally:
+            self.stop()
 
     def monitor( self, hosts=None, timeoutms=-1 ):
         """Monitor a set of hosts (or all hosts by default),
@@ -1173,10 +1194,7 @@ class Mininet:
 
     def interact( self ):
         "Start network and run our simple CLI."
-        self.start()
-        result = CLI( self )
-        self.stop()
-        return result
+        return self.run( CLI, self )
 
     inited = False
 
@@ -1209,6 +1227,7 @@ class Containernet( Mininet ):
 
     def addVM( self, name, image, backend='qemu', **params ):
         "Register an isolated guest. Boot it after the switches start."
+        self._checkActive()
         if name in self.nameToNode:
             raise ValueError( 'Duplicate node ' + name )
         providers = { 'qemu': QEMU, 'cloud-hypervisor': CloudHypervisor }
@@ -1256,6 +1275,7 @@ class Containernet( Mininet ):
            away and came back can be attached again.
            switch: OVSSwitch or its name
            returns: the switch port (Intf)"""
+        self._checkActive()
         switch = switch if not isinstance( switch, str ) else self[ switch ]
         if not isinstance( switch, OVSSwitch ):
             raise Exception( 'addExternal: switch %s is not an OVSSwitch'
