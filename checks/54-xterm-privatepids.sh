@@ -38,7 +38,7 @@ names = []
 for pid in ( group / 'cgroup.procs' ).read_text().split():
     try:
         names.append( Path( '/proc', pid, 'comm' ).read_text().strip() )
-    except FileNotFoundError:
+    except ( FileNotFoundError, ProcessLookupError ):
         pass  # The second tunnel can exit when its port is already in use.
 print( group, names )
 assert names.count( 'xterm' ) == 2 and 'socat' in names, names

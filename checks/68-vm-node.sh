@@ -119,7 +119,7 @@ def exercise(backend, second):
             for task in (hypervisor / 'task').iterdir():
                 try:
                     assert (task / 'cgroup').read_text().strip() == expected
-                except FileNotFoundError:
+                except (FileNotFoundError, ProcessLookupError):
                     assert not task.exists()
         if backend == 'qemu':
             with socket.socket(socket.AF_UNIX) as viewer:
