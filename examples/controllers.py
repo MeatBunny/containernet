@@ -13,14 +13,6 @@ from mininet.cli import CLI
 
 setLogLevel( 'info' )
 
-# Two local and one "external" controller (which is actually c0)
-# Ignore the warning message that the remote isn't (yet) running
-c0 = Controller( 'c0', port=6633 )
-c1 = Controller( 'c1', port=6634 )
-c2 = RemoteController( 'c2', ip='127.0.0.1', port=6633 )
-
-cmap = { 's1': c0, 's2': c1, 's3': c2 }
-
 class MultiSwitch( OVSSwitch ):
     "Custom Switch() subclass that connects to different controllers"
     def start( self, controllers ):
@@ -28,10 +20,16 @@ class MultiSwitch( OVSSwitch ):
 
 
 topo = TreeTopo( depth=2, fanout=2 )
-net = Mininet( topo=topo, switch=MultiSwitch, build=False, waitConnected=True )
-for c in [ c0, c1 ]:
-    net.addController(c)
-net.build()
-net.start()
-CLI( net )
-net.stop()
+net = Mininet( topo=topo, switch=MultiSwitch, controller=Controller,
+               build=False, waitConnected=True )
+try:
+    c0 = net.addController( 'c0', port=6633 )
+    c1 = net.addController( 'c1', port=6634 )
+    # The remote points to c0, which starts with the network.
+    c2 = net.addController( 'c2', controller=RemoteController,
+                            ip='127.0.0.1', port=6633 )
+    cmap = { 's1': c0, 's2': c1, 's3': c2 }
+    net.start()
+    CLI( net )
+finally:
+    net.stop()

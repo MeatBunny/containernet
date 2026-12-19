@@ -15,7 +15,7 @@ import unittest
 from mininet.clean import cleanup
 from mininet.link import Link
 from mininet.net import Mininet
-from mininet.node import Host, OVSBridge
+from mininet.node import Host, OVSBridge, RemoteController
 from mininet.topo import SingleSwitchTopo
 from mininet.util import errFail, numCores, quietRun
 
@@ -83,6 +83,14 @@ class testNet( unittest.TestCase ):
             self.assertEqual( net.links, [] )
         finally:
             net.stop()
+
+    def testNameOnlyController( self ):
+        "A controller factory that takes only a name works in a lab with an id"
+        net = Mininet( topo=SingleSwitchTopo( 1 ), lab='ab', controller=lambda name:
+                       RemoteController( name, ip='127.0.0.1', port=6699 ) )
+        lab = net[ 'c0' ].lab
+        net.stop()
+        self.assertEqual( lab, 'ab' )
 
     def testForeignRemoval( self ):
         "A node or link of another lab stays intact, even with the same names."
