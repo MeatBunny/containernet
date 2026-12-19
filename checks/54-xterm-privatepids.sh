@@ -25,6 +25,8 @@ o=$(sudo env -u XAUTHORITY HOME=/root DISPLAY=$DISPLAY xwininfo -root 2>&1); ech
 
 cat > "$CHECK_DIR/lab.py" << 'EOF'
 import sys
+from pathlib import Path
+from time import sleep
 from mininet.cli import CLI
 from mininet.net import Mininet
 net = Mininet( controller=None )
@@ -32,6 +34,24 @@ net.addHost( 'h1', privatePids=True )
 net.start()
 print( 'host name in h1:', net[ 'h1' ].cmd( 'hostname' ).strip() )
 CLI( net, script=sys.argv[ 1 ] )
+group = Path( net[ 'h1' ].cgroupPath )
+# The windows show before the terminals run their commands. Until then, the
+# fork of a terminal is one more xterm: wait for the bash and the sleep.
+for _ in range( 50 ):
+    names = []
+    for pid in ( group / 'cgroup.procs' ).read_text().split():
+        try:
+            names.append( Path( '/proc', pid, 'comm' ).read_text().strip() )
+        except ( FileNotFoundError, ProcessLookupError ):
+            pass  # The second tunnel can exit when its port is already in use.
+    # The other bash is the shell of h1
+    ready = ( names.count( 'xterm' ) == 2 and names.count( 'bash' ) >= 2 and
+              'sleep' in names and 'socat' in names )
+    if ready:
+        break
+    sleep( .2 )
+print( group, names )
+assert ready, names
 net.stop()
 EOF
 # The CLI waits until the watcher looked for the windows, at most 30 s.

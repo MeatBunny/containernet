@@ -70,6 +70,29 @@ A name does not say who owns an object, so the cleanup goes by the marks.
 The id is short because Linux limits a device name to 15 characters.
 [Several labs on one machine](../README-beta.md#several-labs-on-one-machine) describes the use.
 
+## One cgroup for each local workload
+
+**Decision.** The first local workload creates the lab's cgroup v2 subtree.
+On a systemd machine, a foreground lab requests a delegated scope. Detached labs and [administrator-managed labs](automation.md#run-a-lab-in-a-specific-slice) use their delegated service.
+Placement checks the service name, manager subgroup and delegation. Placement and crash recovery use the actual unit path, including the administrator's slice.
+Without systemd, a direct caller at the root of an unmanaged hierarchy creates its marked subtree there and leaves root controllers unchanged.
+The Python caller stays in its original group. The scope helper or detached manager has its own group outside the workload subtree.
+The nested Docker image uses the writable subtree of its private cgroup namespace.
+Each network has a distinct token, even when two Python networks have no id.
+A node created directly outside a network gets its own subtree.
+
+`mnexec -g` joins the node's group before switching namespaces or forking.
+This covers the first shell, hosts with a private PID namespace, routing daemons, local controllers and the host processes of integrated VMs.
+Containers stay under the engine's control. Switches, bridges, NAT, remote controllers and external networks keep their existing owners.
+CPU accounting is always available for managed nodes. Quotas and CPU pinning enable the corresponding controllers on demand.
+See [Workload cgroups and CPU limits](../README-beta.md#workload-cgroups-and-cpu-limits).
+
+**Why.** A daemon can leave the process tree of the shell, and a command launched with `popen()` starts outside that tree.
+Group membership survives both cases. Joining before the first fork also puts the namespace helper and PID 1 in the same group.
+On a normal stop the node first shuts down its services, including the VM's power-off request.
+Cleanup checks the ownership marks on the group and its parent, signals remaining members and uses `cgroup.kill` for processes that stay.
+It checks that the group is empty before removing it. The last node releases the subtree.
+
 ## A detached lab takes one command per action
 
 **Decision.** With the variable `CONTAINERNET_SERVE`, `CLI( net )` serves the lines of the CLI on a Unix socket in `/run/containernet` in place of the prompt, until `exit` or SIGTERM.

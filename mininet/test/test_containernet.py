@@ -179,6 +179,20 @@ class testContainernetConnectivity( simpleTestTopology ):
         self.net.addLink(self.d[0], self.s[0])
         # start Mininet network
         self.startNet()
+        # The engine chooses the container's group. Only local workloads
+        # share Containernet's lab subtree.
+        host, controller = self.h[0], self.net.controllers[0]
+        group = os.path.dirname(host.cgroupPath)
+        self.assertEqual(os.path.dirname(controller.cgroupPath), group)
+        self.assertNotEqual(host.cgroupPath, controller.cgroupPath)
+        for node in (controller, host, self.d[0], self.s[0]):
+            with open('/proc/%s/cgroup' % node.pid) as membership:
+                actual = membership.read().strip()
+            if node in (host, controller):
+                self.assertEqual(actual, '0::' + node.cgroupPath.removeprefix('/sys/fs/cgroup'))
+            else:
+                self.assertIsNone(node.cgroupPath)
+                self.assertNotIn(group.removeprefix('/sys/fs/cgroup') + '/', actual)
         # check number of running docker containers
         self.assertTrue(len(self.getContainernetContainers()) == 1)
         self.assertTrue(len(self.net.hosts) == 2)

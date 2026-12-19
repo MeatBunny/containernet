@@ -20,7 +20,9 @@ pytest checks -m 'not slow'            # without the slow checks
 pytest checks -rA                      # the output of each check in the report
 ```
 
-The checks change the system. They install helper packages, pull Docker images and start networks. Run them only on a test machine.
+The checks change the system. They install helper packages, pull Docker images and start networks. Run them only in a fresh throwaway VM.
+
+For CPU limits and cgroup placement, run `make testall SUITE=checks PYTEST_ARGS='-k "15-cfs-host-cgroup2 or 26-mnexec-cgroup"'` from the installed venv. Check 15 covers the host shell, `popen()`, `util/m`, quotas and pinning. Check 26 exercises `mnexec -g` directly. For new checks, read [the node's cgroup path](../README-beta.md#workload-cgroups-and-cpu-limits) from `node.cgroupPath` while the lab runs. Compare that path relative to `/sys/fs/cgroup` with the process's entry in `/proc/<pid>/cgroup`.
 
 ## How a check runs
 

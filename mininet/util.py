@@ -179,6 +179,11 @@ def canonicalIntfName( name, n ):
     return name[ :keep ] + intfTags[ name ] + suffix
 
 
+def systemdRunning():
+    "Use the same manager check for lab startup, control and recovery."
+    return os.path.isdir( '/run/systemd/system' )
+
+
 def checkLab( lab ):
     "Return lab, the id of a lab: empty, or two characters of a-z and 0-9"
     # io.<name> can be the name of an interface file of the cgroup root

@@ -465,12 +465,12 @@ class InetboxRouter( Node ):
 
     def netCmd( self, *args, **_kwargs ):
         "Run a command of the network setup with the programs of this machine"
-        return quietRun( [ 'nsenter', '-t', str( self.pid ), '-n', 'sh', '-c',
-                           ' '.join( str( arg ) for arg in args ) ] )
+        return quietRun( self.mnexec() + [ 'nsenter', '-t', str( self.pid ), '-n',
+                         'sh', '-c', ' '.join( str( arg ) for arg in args ) ] )
 
     def netPexec( self, cmd, **_kwargs ):
         "pexec() of the command list cmd, as netCmd() runs it"
-        return errRun( [ 'nsenter', '-t', str( self.pid ), '-n' ] + cmd )
+        return errRun( self.mnexec() + [ 'nsenter', '-t', str( self.pid ), '-n' ] + cmd )
 
     # pylint: disable=arguments-differ
     def config( self, **params ):
@@ -805,8 +805,7 @@ def addNodes( net, bridges, root, sealed ):
     # homegw is OpenWrt with its own init procd, not privileged: /proc/sys
     # is read-only, so the engine sets the forwarding that OpenWrt asks for.
     # The image has no bash. Its stop signal powers procd off. cgnhomegw
-    # needs no program of the image. privatePids: its stop ends the sender
-    # of its router advertisements.
+    # needs no program of the image.
     for name in ROUTERS:
         if name == 'homegw':
             ow = net.addDocker(

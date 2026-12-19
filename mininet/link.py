@@ -24,6 +24,7 @@ TCIntf: interface with bandwidth limiting and delay via tc
 Link: basic link class for creating veth pairs
 """
 
+import os
 import re
 
 from mininet.log import info, error, debug, warn
@@ -222,13 +223,15 @@ class Intf:
 
     def delete( self ):
         "Delete interface"
-        if not self.external:
+        node = self.node
+        # After mn -c the namespace is gone. Never restart it to delete a link.
+        group = getattr( node, 'cgroupPath', None )
+        if not self.external and ( not group or os.path.isdir( group ) ):
             self.cmd( 'ip link del ' + self.name )
         # We used to do this, but it slows us down:
         # if self.node.inNamespace:
         # Link may have been dumped into root NS
         # quietRun( 'ip link del ' + self.name )
-        node = self.node
         if node is not None:
             node.delIntf( self )
         self.link = None

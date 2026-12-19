@@ -1,5 +1,5 @@
 #!/bin/bash
-# mn --detach of a topology script: two labs of examples/containernet_example.py run at once with their Docker hosts; a script without a lab id takes the id of --lab and gets the environment and the working directory of the caller, also with a relative path from another directory; mn --cmd exit stops the lab and ends the unit; a lab in the background with CONTAINERNET_SERVE serves without systemd; the commands of the docs run as written
+# mn --detach of a topology script: two labs of examples/containernet_example.py run at once with their Docker hosts; a script without a lab id takes the id of --lab and gets the environment and the working directory of the caller, also with a relative path from another directory; mn --cmd exit stops the lab and ends the unit; a lab in the background with CONTAINERNET_SERVE serves without --detach; the commands of the docs run as written
 . "$CHECKS/lib.sh"
 finish() {
     sudo systemctl stop containernet-lab-ab containernet-lab-cd containernet-lab-ef 2> /dev/null
@@ -69,7 +69,7 @@ bash -c "sudo venv/bin/mn --lab cd --cmd 'd1 ping -c1 d2'" > /dev/null 2>&1 && e
 sudo systemctl stop containernet-lab-cd containernet-lab-ef
 gone cd "the stop of cd"; gone ef "the stop of ef"
 
-echo "== a lab in the background without systemd"
+echo "== a lab in the background without --detach"
 c='sudo env CONTAINERNET_SERVE=1 CONTAINERNET_LAB=ab venv/bin/python3 examples/containernet_example.py > /tmp/lab-ab.log 2>&1 &'
 echo "\$ $c"
 grep -Fq -- "$c" "${docs[@]}" || bad+=( "the docs have no line: $c" )
@@ -77,12 +77,12 @@ bash -c "$c"
 for _ in $(seq 120); do sudo test -S /run/containernet/lab-ab.sock && break; sleep 0.5; done
 o=$(sudo venv/bin/mn --lab ab --cmd 'd1 ping -c1 d2' 2>&1); rc=$?
 echo "  d1 ping -c1 d2: exit code $rc"
-[ "$rc" = 0 ] || { tail -n 10 /tmp/lab-ab.log; bad+=( "the lab without systemd: d1 ping -c1 d2 gave exit code $rc" ); }
+[ "$rc" = 0 ] || { tail -n 10 /tmp/lab-ab.log; bad+=( "the lab without --detach: d1 ping -c1 d2 gave exit code $rc" ); }
 sudo venv/bin/mn --lab ab --cmd exit > /dev/null 2>&1
 for _ in $(seq 120); do pgrep -f '^venv/bin/python3 examples/containernet_example.py' > /dev/null || break; sleep 0.5; done
-grep -q '^\*\*\* Stopping network' /tmp/lab-ab.log || bad+=( "the lab without systemd did not stop after exit" )
-gone ab "the exit of the lab without systemd"
+grep -q '^\*\*\* Stopping network' /tmp/lab-ab.log || bad+=( "the lab without --detach did not stop after exit" )
+gone ab "the exit of the lab without --detach"
 
 for b in "${bad[@]}"; do echo "BAD: $b"; done
 [ ${#bad[@]} = 0 ] || fail "${#bad[@]} faults (BAD lines above)"
-pass "two detached labs of containernet_example.py pinged, a script got the lab id, the environment and the directory of the caller, mn --cmd exit stopped the lab and ended the unit, and a lab in the background without systemd served"
+pass "two detached labs of containernet_example.py pinged, a script got the lab id, the environment and the directory of the caller, mn --cmd exit stopped the lab and ended the unit, and a lab in the background without --detach served"
