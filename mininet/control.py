@@ -226,12 +226,14 @@ def serve( cli ):
         os.unlink( path )
     sock = socket.socket( socket.AF_UNIX )
     sock.bind( path )
-    sock.listen()
-    old = signal.signal( signal.SIGTERM, stopSignal )
-    cli.serving = True
-    info( '*** Serving the CLI on %s\n' % path )
-    notify( b'READY=1' )
+    old = signal.getsignal( signal.SIGTERM )
     try:
+        # A client can send SIGTERM as soon as listen() succeeds.
+        signal.signal( signal.SIGTERM, stopSignal )
+        sock.listen()
+        cli.serving = True
+        info( '*** Serving the CLI on %s\n' % path )
+        notify( b'READY=1' )
         while True:
             try:
                 conn = sock.accept()[ 0 ]
@@ -243,11 +245,11 @@ def serve( cli ):
     except Stop:
         quiet( cli.mn )
     finally:
-        notify( b'STOPPING=1' )
         signal.signal( signal.SIGTERM, old )
         cli.serving = False
         sock.close()
         os.unlink( path )
+        notify( b'STOPPING=1' )
 
 
 def labs():

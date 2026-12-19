@@ -148,6 +148,26 @@ class testState( unittest.TestCase ):
 class testStop( unittest.TestCase ):
     "SIGTERM stops a lab that serves"
 
+    def testSigtermAtReadiness( self ):
+        "A client can stop the lab as soon as the socket accepts connections."
+        from unittest.mock import patch
+        old = signal.getsignal( signal.SIGTERM )
+        self.addCleanup( signal.signal, signal.SIGTERM, old )
+        cli = SimpleNamespace( mn=SimpleNamespace( lab='ab', values=lambda: () ) )
+
+        def stop( _message ):
+            self.assertIs( signal.getsignal( signal.SIGTERM ), stopSignal )
+            self.assertIn( 'ab', served() )
+            os.kill( os.getpid(), signal.SIGTERM )
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch( 'mininet.control.RUNDIR', directory ), \
+             patch( 'mininet.control.info', stop ):
+            serve( cli )
+            self.assertFalse( os.path.exists( sockPath( 'ab' ) ) )
+        self.assertFalse( cli.serving )
+        self.assertEqual( signal.getsignal( signal.SIGTERM ), old )
+
     def testLogWrite( self ):
         "A SIGTERM that arrives while the log writes is not lost"
         old = signal.signal( signal.SIGTERM, stopSignal )
