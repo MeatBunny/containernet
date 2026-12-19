@@ -48,6 +48,7 @@ import docker
 from contextlib import ExitStack
 from contextvars import ContextVar
 from functools import wraps
+from math import isfinite
 from re import findall
 from subprocess import Popen, PIPE, TimeoutExpired
 from sys import exit  # pylint: disable=redefined-builtin
@@ -69,11 +70,11 @@ from mininet.link import Link, Intf, TCIntf, OVSIntf
 _construction = ContextVar( 'construction', default=None )
 
 
-def createNode( owner, factory, /, *args, **params ):
+def createNode( owner, factory, /, *args, _autoPin=False, **params ):
     """Pass the lab to Node even through factories that take only a name.
        Roll back if the factory raises after creating the node."""
     with ExitStack() as rollback:
-        token = _construction.set( ( owner, rollback ) )
+        token = _construction.set( ( owner, rollback, _autoPin ) )
         try:
             node = factory( *args, **params )
             rollback.pop_all()
@@ -163,11 +164,16 @@ class Node:
         self.cgroupPath = None
         self._terminated = False
         self.period_us, self.sched = period_us, sched
-        owner, rollback = _construction.get()
+        owner, rollback, autoPin = _construction.get()
         rollback.callback( self._close )
         if self._managed:
             self._checkSched( sched )
             self.cgroupPath = cgroup.createGroup( self.lab, self.name, owner )
+            # Only now have CLI and factory defaults supplied any explicit cores.
+            if autoPin and cores is None:
+                cores = dict( index=net.nextCore )
+                rollback.callback( setattr, net, 'nextCore', net.nextCore )
+                net.nextCore += 1
             self._configureCPU( cpu, cores )
         self.startShell()
         self.mountPrivateDirs()
@@ -199,6 +205,13 @@ class Node:
         "Return the current integer counters from the node's cpu.stat."
         with ( self._group() / 'cpu.stat' ).open() as stats:
             return { k: int( v ) for k, v in ( line.split() for line in stats ) }
+
+    def hasCpuLimit( self ):
+        "Check for a finite quota without enabling the CPU controller."
+        if not self.cgroupPath:
+            return False
+        limit = self._group() / 'cpu.max'
+        return limit.exists() and limit.read_text().split()[ 0 ] != 'max'
 
     @staticmethod
     def checkName( name, lab ):
@@ -577,6 +590,8 @@ class Node:
         if mncmd is None:
             mncmd = self.mnexec() + [ '-da', str( self.pid ) ]
         elif self._managed:
+            if mncmd and mncmd[ 0 ] == 'mnexec':
+                mncmd = mncmd[ 1: ]
             mncmd = self.mnexec() + mncmd
         return self._popen( mncmd + cmd, **defaults )
 
@@ -810,17 +825,19 @@ class Node:
     def cfsInfo( self, f ):
         "CFS takes wall-clock time for period and CPU time for quota."
         period = self.period_us
-        if not isinstance( period, int ) or not 1000 <= period <= 1000000:
-            raise ValueError( 'period_us must be between 1000 and 1000000' )
-        if f < 0:
+        # The kernel skips a negative period without an error
+        if period < 0:
+            raise ValueError( 'period_us must not be negative' )
+        if f == -1:
             return period, -1
-        if not f:
+        if not isfinite( f ) or f <= 0:
             raise ValueError( 'cpu must be positive or -1 for unlimited' )
-        quota = int( period * f * numCores() )
-        # The minimum quota is 1 ms. Lengthen the period for small shares.
-        if quota < 1000:
+        cpus = f * numCores()
+        quota = int( period * cpus )
+        # The minimum quota is 1 ms. Lengthen a valid period for small shares.
+        if quota < 1000 <= period <= 1000000:
             quota = 1000
-            period = int( quota / f / numCores() )
+            period = int( quota / cpus )
         return period, quota
 
     def setCPUFrac( self, f, sched=None ):
@@ -831,30 +848,33 @@ class Node:
         path = self._group( 'cpu' ) / 'cpu.max'
         try:
             path.write_text( value )
-            actual = path.read_text().strip()
         except OSError as exc:
             raise ValueError( 'error: setCPUFrac: cpu.max=%s: %s' %
                               ( value, exc ) ) from exc
-        if actual != value:
-            raise RuntimeError( 'setCPUFrac: cpu.max set to %s instead of %s'
-                                % ( actual, value ) )
         info( '(cfs %d/%dus) ' % ( quota, period ) )
 
-    def setCPUs( self, cores, mems=0 ):
-        "Pin the entire group to a CPU number, list or range."
-        if cores is None:
+    def setCPUs( self, cores=None, mems=None, *, index=None ):
+        "Pin the group to specified CPUs or an index in the effective set."
+        if cores is None and index is None:
             return
         directory = self._group( 'cpuset' )
+        if cores is None:
+            available = []
+            for part in ( directory / 'cpuset.cpus.effective' ).read_text().split( ',' ):
+                start, _, end = part.partition( '-' )
+                available.extend( range( int( start ), int( end or start ) + 1 ) )
+            cores = available[ index % len( available ) ]
+        if mems is None:
+            mems = ( directory / 'cpuset.mems.effective' ).read_text().strip()
         if isinstance( cores, ( list, tuple ) ):
             cores = ','.join( str( c ) for c in cores )
         with ExitStack() as rollback:
             for param, value in ( ( 'cpuset.cpus', cores ), ( 'cpuset.mems', mems ) ):
                 path = directory / param
                 try:
-                    if not str( value ).strip():
-                        raise ValueError( 'empty placement' )
                     previous = path.read_text()
-                    path.write_text( str( value ) )
+                    # The newline also hands an empty value to the kernel
+                    path.write_text( str( value ) + '\n' )
                     rollback.callback( path.write_text, previous )
                     # Both files use the same canonical ranges, e.g. 0-1 for 0,1.
                     effective = directory / ( param + '.effective' )
@@ -986,10 +1006,8 @@ class Docker ( Host ):
         A command runs in this shell, so bash syntax works only in bash.
         Without dcmd, the shell is also the main process of the container.
 
-        Resource limitations based on CFS scheduler:
-        * cpu.cfs_quota_us: the total available run-time within a period (in microseconds)
-        * cpu.cfs_period_us: the length of a period (in microseconds)
-        (https://www.kernel.org/doc/Documentation/scheduler/sched-bwc.txt)
+        Docker applies cpu_quota and cpu_period (microseconds) through
+        cpu.max on cgroup v2. cpu_shares sets the relative CPU weight.
 
         Default Docker resource limitations:
         * cpu_shares: Relative amount of max. avail CPU for container
@@ -1666,7 +1684,7 @@ class Docker ( Host ):
         """
         Update CPU resource limitations.
         This method allows to update resource limitations at runtime through the Docker API,
-        which applies them to the container's cgroup (v1 or v2).
+        which owns the container's cgroup.
         Args:
             cpu_quota: cfs quota us
             cpu_period: cfs period us
@@ -1674,7 +1692,6 @@ class Docker ( Host ):
             cores: specifies which cores should be accessible for the container e.g. "0-2,16" represents
                 Cores 0, 1, 2, and 16
         """
-        # see https://www.kernel.org/doc/Documentation/scheduler/sched-bwc.txt
         resources = {}
         # also negative values can be set for cpu_quota (uncontrained setting)
         # just check if value is a valid integer
@@ -1693,14 +1710,13 @@ class Docker ( Host ):
         """
         Update Memory resource limitations.
         This method allows to update resource limitations at runtime through the Docker API,
-        which applies them to the container's cgroup (v1 or v2).
+        which owns the container's cgroup.
 
         Args:
             mem_limit: memory limit in bytes
             memswap_limit: swap limit in bytes
 
         """
-        # see https://www.kernel.org/doc/Documentation/scheduler/sched-bwc.txt
         resources = {}
         if mem_limit > 0:
             resources['mem_limit'] = mem_limit

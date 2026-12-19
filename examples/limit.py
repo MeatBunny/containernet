@@ -6,11 +6,10 @@ limit.py: example of using link and CPU limits
 
 from mininet.net import Mininet
 from mininet.link import TCIntf
-from mininet.node import CPULimitedHost
+from mininet.node import Host
 from mininet.topolib import TreeTopo
 from mininet.util import custom
 from mininet.log import setLogLevel, info
-from mininet.clean import cleanup
 
 
 def testLinkLimit( net, bw ):
@@ -24,36 +23,32 @@ def limit( bw=10, cpu=.1 ):
        cpu: cpu limit as fraction of overall CPU time"""
     intf = custom( TCIntf, bw=bw )
     myTopo = TreeTopo( depth=1, fanout=2 )
-    for sched in [ 'cfs' ]:
-        info( '*** Testing with', sched, 'bandwidth limiting\n' )
-        host = custom( CPULimitedHost, sched=sched, cpu=cpu )
-        try:
-            net = Mininet( topo=myTopo, intf=intf, host=host,
-                           waitConnected=True )
-        except Exception as e:  # pylint: disable=broad-except
-            info( '*** Skipping scheduler %s: %s\n' %
-                  ( sched, str( e ).strip() ) )
-            cleanup()
-            continue
+    info( '*** Testing with cfs bandwidth limiting\n' )
+    net = Mininet( topo=myTopo, intf=intf, host=custom( Host, cpu=cpu ),
+                   waitConnected=True )
+    try:
         net.start()
         testLinkLimit( net, bw=bw )
         net.runCpuLimitTest( cpu=cpu )
+    finally:
         net.stop()
 
 def verySimpleLimit( bw=150 ):
     "Absurdly simple limiting test"
     intf = custom( TCIntf, bw=bw )
     net = Mininet( intf=intf, waitConnected=True )
-    h1, h2 = net.addHost( 'h1' ), net.addHost( 'h2' )
-    net.addLink( h1, h2 )
-    net.start()
-    net.pingAll()
-    net.iperf()
-    h1.cmdPrint( 'tc -s qdisc ls dev', h1.defaultIntf() )
-    h2.cmdPrint( 'tc -d class show dev', h2.defaultIntf() )
-    h1.cmdPrint( 'tc -s qdisc ls dev', h1.defaultIntf() )
-    h2.cmdPrint( 'tc -d class show dev', h2.defaultIntf() )
-    net.stop()
+    try:
+        h1, h2 = net.addHost( 'h1' ), net.addHost( 'h2' )
+        net.addLink( h1, h2 )
+        net.start()
+        net.pingAll()
+        net.iperf()
+        h1.cmdPrint( 'tc -s qdisc ls dev', h1.defaultIntf() )
+        h2.cmdPrint( 'tc -d class show dev', h2.defaultIntf() )
+        h1.cmdPrint( 'tc -s qdisc ls dev', h1.defaultIntf() )
+        h2.cmdPrint( 'tc -d class show dev', h2.defaultIntf() )
+    finally:
+        net.stop()
 
 
 if __name__ == '__main__':

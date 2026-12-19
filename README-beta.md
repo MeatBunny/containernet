@@ -679,9 +679,12 @@ finally:
 ```
 
 - By default a host has no quota or pinning. `cpu=0.25` or `setCPUFrac( 0.25 )` allows a quarter of the machine's total CPU time. On a four-CPU machine that is one CPU's worth of time. `setCPUFrac( -1 )` removes the quota and keeps the pinning.
-- `cores=0`, `cores=[ 0, 1 ]` and `cores='0-1'` select allowed CPUs, as does `setCPUs()` at run time. `autoPinCpus=True` or `mn --pin` assigns hosts to CPUs in turn.
+- The kernel takes a `period_us` between 1,000 and 1,000,000 microseconds and a quota of at least 1,000 microseconds. For small fractions Containernet lengthens a valid period to reach this quota.
+- `cores=0`, `cores=[ 0, 1 ]` and `cores='0-1'` select allowed CPUs, as does `setCPUs()` at run time. Memory placement defaults to the group's effective NUMA nodes. Use `setCPUs( 1, mems=0 )` to request a particular memory node.
+- `autoPinCpus=True` or `mn --pin` rotates through the CPUs available to the workload. Hosts with explicit placement and hosts without a workload group take no turn. The quota still uses the machine's total CPU count.
 - Only requested controls are enabled. Enabling a controller makes its files visible to siblings in the lab. Each sibling keeps its own settings. A missing controller, an invalid limit or a failed placement raises an error.
-- `CPULimitedHost` and `mn --host cfs,cpu=.25` still work. The scheduler must be `cfs`. `net.runCpuLimitTest()` requires a finite quota on every host.
+- `CPULimitedHost` and `mn --host cfs,cpu=.25` still work. The scheduler must be `cfs`.
+- `net.runCpuLimitTest( cpu=.25 )` needs a finite quota on every host. It runs on locally managed hosts, including hosts with private PIDs. It excludes integrated VMs because the group measures the hypervisor and its helpers while commands run inside the guest. Results give percentages of total machine CPU time, grouped by host, including other work in that host's group.
 
 Docker and Podman manage their containers' own cgroups and limits. Switches, bridges, `NAT` and `RemoteController` also have no Containernet workload group. For these nodes `cgroupPath` is `None`. External VMs and Compose networks stay under their existing managers.
 
@@ -848,6 +851,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - A lab without an id refuses a node name that starts with two characters of `a-z` and `0-9` and a dot, such as `gw.lan`, with an error that names the rule. Such a name has the form of a node of a lab with an id, and the cleanup would take it for a node of the lab `gw`. Version 3 took such a name. Rename the node, for example `gw-lan`, or give the lab an id.
 - A second `mn` without `--lab` stops before it changes anything while the first one runs. Version 3 failed at the port of the controller and then removed the first lab.
 - `Mininet.iperf()` stops only the server it starts. Other servers keep running, even in the same network namespace. Select a free port for each measurement.
+- `mountCgroups()` is deprecated. A local workload now verifies cgroup v2 delegation and placement when it starts.
 - A start of xterms keeps the X11 tunnels and the cookie files of other labs. Version 3 removed them all.
 - A `NAT` refuses to start when an interface of another lab already has a route for an address range that overlaps its own. The message names the interface. Give the lab another range with `--ipbase` or `ipBase=`.
 - The stop of a `NAT` leaves `net.ipv4.ip_forward` on while another `NAT` still has its rules. The last `NAT` to stop puts back the value of before the first one, in `/run/mininet-nat-forward`. Version 3 restored the setting at each stop, also under a `NAT` of another lab that still ran.

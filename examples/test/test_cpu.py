@@ -1,53 +1,21 @@
-#!/usr/bin/env python3
+"""Test all five CPU limits in cpu.py."""
 
-"""
-Test for cpu.py
+import re
+import subprocess
+import sys
 
-results format:
-
-sched	cpu	received bits/sec
-cfs	50%	8.14e+09
-cfs	40%	6.48e+09
-cfs	30%	4.56e+09
-cfs	20%	2.84e+09
-cfs	10%	1.29e+09
-
-"""
-
-import unittest
-import pexpect
 import pytest
 
-class testCPU( unittest.TestCase ):
+from mininet.util import numCores
 
-    prompt = 'containernet>'
 
-    @pytest.mark.slow
-    def testCPU( self ):
-        "Verify that CPU utilization is monotonically decreasing for each scheduler"
-        p = pexpect.spawn( 'python -m mininet.examples.cpu', timeout=300,
-                           encoding='utf-8' )
-        # matches each line from results( shown above )
-        opts = [ r'([a-z]+)\t([\d\.]+)%\t([\d\.e\+]+)',
-                 pexpect.EOF ]
-        scheds = []
-        while True:
-            index = p.expect( opts )
-            if index == 0:
-                sched = p.match.group( 1 )
-                cpu = float( p.match.group( 2 ) )
-                bw = float( p.match.group( 3 ) )
-                if sched not in scheds:
-                    scheds.append( sched )
-                else:
-                    self.assertTrue( bw < previous_bw,
-                                     "%e should be less than %e\n" %
-                                     ( bw, previous_bw ) )
-                previous_bw = bw
-            else:
-                break
-
-        self.assertTrue( len( scheds ) > 0 )
-
-if __name__ == '__main__':
-    unittest.main()
+@pytest.mark.slow
+def testCPU():
+    "Received bandwidth decreases as the two hosts get less CPU time."
+    out = subprocess.check_output( [ sys.executable, '-m', 'mininet.examples.cpu' ],
+                                   stderr=subprocess.STDOUT, text=True, timeout=300 )
+    rows = re.findall( r'^cfs\t([\d.]+)%\t(\S+)$', out, re.MULTILINE )
+    assert [ pct for pct, _ in rows ] == [
+        '%.1f' % ( cpus / numCores() * 100 ) for cpus in ( 1., .8, .6, .4, .2 ) ]
+    rates = [ float( rate ) for _, rate in rows ]
+    assert all( earlier > later > 0 for earlier, later in zip( rates, rates[ 1: ] ) )

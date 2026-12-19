@@ -33,7 +33,7 @@ These features of Containernet are part of the lab:
 - The Compose project runs unchanged, with the method of [compose-networks.md](compose-networks.md).
 - The routers but `homegw` are plain hosts with their own PID, UTS and IPC namespaces (`privatePids=True`). The 34 routers with FRR run the programs of a Docker image without a container. [The routers](#the-routers) explains it.
 - The home router `homegw` is OpenWrt in a Docker host, on the image of the OpenWrt project. The image has no `bash`, and `shell='sh'` of `addDocker()` gives the node the shell of the image. The init of OpenWrt is the main process of the container, which is not privileged. See [The OpenWrt home](#the-openwrt-home).
-- The host `cpulimited` is a `CPULimitedHost` with a cgroup v2 limit.
+- The host `cpulimited` uses a cgroup v2 limit.
 - The host `notools` runs on the image `debian:13`, which has no `ip` and no `ping`.
 - `Containernet( dockerNetMode='none' )` keeps each container off the Docker networks: its lab links are its only network.
 - `TCLink` gives the long lines a delay and the access lines of the homes a speed limit. See [Delay and speed](#delay-and-speed).
