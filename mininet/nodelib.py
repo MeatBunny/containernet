@@ -120,11 +120,7 @@ class LinuxRouter( Node ):
         # A kernel without IPv6 has no IPv6 key: it stays out
         state = ( ( k, self.cmd( 'sysctl -n -e', k ).strip() )
                   for k in self.keys )
-        try:
-            self.forwardState = { k: v for k, v in state if v }
-        except BaseException:
-            self._close()
-            raise
+        self.forwardState = { k: v for k, v in state if v }
 
     # pylint: disable=arguments-differ
     def config( self, **params ):
