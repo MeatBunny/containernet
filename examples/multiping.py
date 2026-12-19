@@ -72,10 +72,6 @@ def multiping( netsize, chunksize, seconds):
             node = Node.outToNode[ fd ]
             info( '%s:' % node.name, node.monitor().strip(), '\n' )
 
-    # Stop pings
-    for host in hosts:
-        host.cmd( 'kill %while' )
-
     net.stop()
 
 

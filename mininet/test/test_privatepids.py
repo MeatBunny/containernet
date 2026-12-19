@@ -103,7 +103,6 @@ class testPrivatePids( unittest.TestCase ):
             finally:
                 net.stop()
             left = running( tag )
-            subprocess.run( [ 'pkill', '-f', tag ] )
             self.assertTrue( started, tag )
             self.assertFalse( left, tag )
 

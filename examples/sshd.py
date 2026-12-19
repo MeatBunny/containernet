@@ -37,16 +37,22 @@ def connectToRootNS( network, switch, ip, routes ):
       network: Mininet() network object
       switch: switch to connect to root namespace
       ip: IP address for root namespace node
-      routes: host networks to route to"""
+      routes: host networks to route to
+      returns: the standalone root node, to stop after the network"""
     # Create a node in root namespace and link to switch 0
-    root = Node( 'root', inNamespace=False )
-    intf = network.addLink( root, switch ).intf1
-    root.setIP( ip, intf=intf )
-    # Start network that now includes link to root namespace
-    network.start()
-    # Add routes from root ns to hosts
-    for route in routes:
-        root.cmd( 'ip route add ' + route + ' dev ' + str( intf ) )
+    root = Node( 'root', inNamespace=False, lab=network.lab )
+    try:
+        intf = network.addLink( root, switch ).intf1
+        root.setIP( ip, intf=intf )
+        # Start network that now includes link to root namespace
+        network.start()
+        # Add routes from root ns to hosts
+        for route in routes:
+            root.cmd( 'ip route add ' + route + ' dev ' + str( intf ) )
+        return root
+    except BaseException:
+        root.stop()
+        raise
 
 # pylint: disable=too-many-arguments
 def sshd( network, cmd='/usr/sbin/sshd', opts='-D',
@@ -59,24 +65,29 @@ def sshd( network, cmd='/usr/sbin/sshd', opts='-D',
         switch = network[ 's1' ]  # switch to use
     if not routes:
         routes = [ '198.18.1.0/24' ]
-    connectToRootNS( network, switch, ip, routes )
-    # sshd needs its privilege separation directory. Only the ssh service of
-    # the system creates it, and with socket activation it may not have run.
-    os.makedirs( '/run/sshd', mode=0o755, exist_ok=True )
-    for host in network.hosts:
-        host.cmd( cmd + ' ' + opts + '&' )
-    info( "*** Waiting for ssh daemons to start\n" )
-    for server in network.hosts:
-        waitListening( server=server, port=22, timeout=5 )
+    root = None
+    try:
+        root = connectToRootNS( network, switch, ip, routes )
+        # sshd needs its privilege separation directory. Only the ssh service of
+        # the system creates it, and with socket activation it may not have run.
+        os.makedirs( '/run/sshd', mode=0o755, exist_ok=True )
+        for host in network.hosts:
+            host.cmd( cmd + ' ' + opts + '&' )
+        info( "*** Waiting for ssh daemons to start\n" )
+        for server in network.hosts:
+            waitListening( server=server, port=22, timeout=5 )
 
-    info( "\n*** Hosts are running sshd at the following addresses:\n" )
-    for host in network.hosts:
-        info( host.name, host.IP(), '\n' )
-    info( "\n*** Type 'exit' or control-D to shut down network\n" )
-    CLI( network )
-    for host in network.hosts:
-        host.cmd( 'kill %' + cmd )
-    network.stop()
+        info( "\n*** Hosts are running sshd at the following addresses:\n" )
+        for host in network.hosts:
+            info( host.name, host.IP(), '\n' )
+        info( "\n*** Type 'exit' or control-D to shut down network\n" )
+        CLI( network )
+    finally:
+        try:
+            network.stop()
+        finally:
+            if root is not None:
+                root.stop()
 
 
 if __name__ == '__main__':
