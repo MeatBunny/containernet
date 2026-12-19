@@ -334,6 +334,7 @@ def detach( lab, argv, timeout=600 ):
     # -P: not the package mininet of the working directory
     cmd = [ 'systemd-run', '--quiet', '--collect', '--unit=' + unit,
             '--service-type=notify', '--same-dir',
+            '-p', 'Delegate=yes', '-p', 'DelegateSubgroup=manager',
             '-p', 'EnvironmentFile=-' + f.name,
             '-p', 'KillMode=mixed', '-p', 'TimeoutStartSec=%g' % timeout,
             '-p', 'TasksMax=infinity', '-p', 'ExecStopPost="%s" -P -c '

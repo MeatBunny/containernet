@@ -20,6 +20,7 @@ import re
 from glob import glob
 
 from mininet.log import info
+from mininet.cgroup import cgroupLabs, cleanupLab, ungrouped
 from mininet.term import cleanUpScreens
 from mininet.node import LOGDIR
 from mininet.vm import cleanVMs, vmLabs
@@ -116,7 +117,7 @@ def labs():
        tunnel or a cookie file"""
     found = { nameLab( args.rsplit( 'mininet:', 1 )[ 1 ] )
               for _pid, args in procs( SHELL ) }
-    found |= vmLabs()
+    found |= vmLabs() | cgroupLabs()
     found |= { lab for _br, lab in bridges() }
     found |= { nameLab( node ) for _ipt, _table, _rule, node in fwRules() }
     for group in re.findall( r' group (\d+) ', co(
@@ -178,7 +179,8 @@ class Cleanup:
         # itself or the shell it runs in, so that it finishes its work
         mine = ancestors()
         targets = set( shells( lab ) )
-        kill = [ pid for pid in nodeProcs( lab ) if pid not in mine ]
+        kill = [ pid for pid in nodeProcs( lab )
+                 if pid not in mine and ungrouped( pid ) ]
         if kill:
             # SIGTERM first: the programs of the lab can then end
             # cleanly. The node shells ignore it and go with SIGKILL.
@@ -187,11 +189,12 @@ class Cleanup:
             time.sleep( 1 )
             sh( 'kill -9 %s 2> /dev/null' % pids )
 
+        cleanupLab( lab )
         cleanVMs( lab )
 
         # And kill off the sudo mnexec of util/m into these shells
-        for pid, args in procs( r'^sudo (cgexec -g \S+ )?mnexec -a [0-9]+' ):
-            if re.search( r'mnexec -a ([0-9]+)', args ).group( 1 ) in targets:
+        for pid, args in procs( r'^sudo mnexec (-g \S+ )?-a [0-9]+' ):
+            if re.search( r' -a ([0-9]+)', args ).group( 1 ) in targets:
                 sh( 'kill -9 %s 2> /dev/null' % pid )
 
         info( "*** Removing the logs of %s in %s\n" % ( name, LOGDIR ) )

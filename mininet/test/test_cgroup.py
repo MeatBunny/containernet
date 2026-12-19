@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Ownership and recovery of delegated cgroup v2 subtrees."""
+
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+from mininet import cgroup
+from mininet.clean import cleanup, shells
+
+
+class testCgroup( unittest.TestCase ):
+    "Exercise the real delegated hierarchy without creating a network."
+
+    def leaf( self, name, owner=None, lab='' ):
+        path = Path( cgroup.createGroup( lab, name, owner ) )
+        self.addCleanup( cgroup.removeGroup, path )
+        return path
+
+    def testDelegation( self ):
+        "Only siblings share a delegation. The caller stays in its own group."
+        before = Path( '/proc/self/cgroup' ).read_text()
+        owner = object()
+        first = self.leaf( 'h1', owner )
+        sibling = self.leaf( 'h2', owner )
+        other = self.leaf( 'h1', object() )
+        self.assertEqual( first.parent, sibling.parent )
+        self.assertNotEqual( first.parent, other.parent )
+        self.assertEqual( Path( '/proc/self/cgroup' ).read_text(), before )
+        for directory in first.parent, first.parent.parent:
+            self.assertEqual( ( directory / 'cgroup.procs' ).read_text(), '' )
+            self.assertFalse( ( directory / 'cgroup.subtree_control' ).read_text().strip() )
+        cgroup.enableController( first, 'cpu' )
+        self.assertEqual( ( sibling / 'cpu.max' ).read_text().split()[ 0 ], 'max' )
+        self.assertFalse( ( other / 'cpu.max' ).exists() )
+        self.assertFalse( ( first / 'cpuset.cpus' ).exists() )
+        cgroup.removeGroup( first )
+        self.assertTrue( sibling.exists() )
+        cgroup.removeGroup( sibling )
+        self.assertFalse( first.parent.exists() )
+        self.assertTrue( other.exists() )
+
+    def testInvalid( self ):
+        for name in '', '.', '..', '../h1', 'h1/', 'h1/h2', '/h1', 'h1\n', 'h1;':
+            with self.assertRaises( ValueError ):
+                cgroup.createGroup( '', name )
+        with patch( 'mininet.cgroup.subprocess.check_output', return_value=b'no' ):
+            with self.assertRaisesRegex( RuntimeError, 'Delegate=yes' ):
+                self.leaf( 'h1' )
+
+    def testReplaced( self ):
+        "A directory at the right path without the marker is not ours."
+        owner = object()
+        leaf = self.leaf( 'h1', owner, 'cg' )
+        leaf.rmdir()
+        leaf.mkdir()
+        self.addCleanup( leaf.rmdir )
+        with self.assertRaises( RuntimeError ):
+            cgroup.createGroup( 'cg', 'h1', owner )
+        with self.assertRaisesRegex( RuntimeError, 'foreign' ):
+            cgroup.enableController( leaf, 'cpu' )
+        with self.assertRaisesRegex( RuntimeError, 'foreign' ):
+            cgroup.removeGroup( leaf )
+        with subprocess.Popen(
+                [ 'bash', '--norc', '--noediting', '-is', 'mininet:cg.h1' ],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, start_new_session=True ) as foreign:
+            try:
+                ( leaf / 'cgroup.procs' ).write_text( str( foreign.pid ) )
+                foreign.stdin.write( b'echo ready\n' )
+                foreign.stdin.flush()
+                self.assertEqual( foreign.stdout.readline(), b'ready\n' )
+                self.assertIn( str( foreign.pid ), shells( 'cg' ) )
+                cleanup( 'cg' )
+                self.assertIsNone( foreign.poll() )
+            finally:
+                foreign.kill()
+        self.assertTrue( leaf.exists() )
+
+    def testCrash( self ):
+        "Recover a detached process ignoring SIGTERM after its manager dies."
+        self.addCleanup( cgroup.cleanupLab, 'cg' )
+        other = self.leaf( 'h1', lab='cx' )
+        code = """
+from mininet.cgroup import createGroup
+import signal
+print( createGroup( 'cg', 'h1' ), flush=True )
+signal.pause()
+"""
+        with subprocess.Popen( [ sys.executable, '-c', code ],
+                               stdout=subprocess.PIPE, text=True ) as manager:
+            try:
+                leaf = Path( manager.stdout.readline().strip() )
+                self.assertTrue( leaf.is_relative_to( cgroup.ROOT ) )
+                member = subprocess.Popen(
+                    [ 'mnexec', '-g', str( leaf.relative_to( cgroup.ROOT ) ),
+                      'sh', '-c', 'trap "" TERM; echo ready; exec sleep 120' ],
+                    stdout=subprocess.PIPE, start_new_session=True )
+                self.addCleanup( member.wait, 5 )
+                self.addCleanup( member.kill )
+                with member.stdout:
+                    self.assertEqual( member.stdout.readline(), b'ready\n' )
+            finally:
+                manager.kill()
+        self.assertIsNone( member.poll() )
+        self.assertIn( 'cg', cgroup.cgroupLabs() )
+        cgroup.cleanupLab( 'cg' )
+        cgroup.cleanupLab( 'cg' )
+        self.assertEqual( member.wait( timeout=5 ), -9 )
+        self.assertFalse( leaf.parent.exists() )
+        self.assertNotIn( 'cg', cgroup.cgroupLabs() )
+        self.assertTrue( other.exists() )
