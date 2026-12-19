@@ -77,6 +77,7 @@ import re
 import select
 import random
 
+from contextlib import ExitStack
 from sys import exit  # pylint: disable=redefined-builtin
 from time import sleep, monotonic
 from itertools import chain, groupby
@@ -157,7 +158,7 @@ class Mininet:
         self.autoStaticArp = autoStaticArp
         self.autoPinCpus = autoPinCpus
         self.numCores = numCores()
-        self.nextCore = 0  # next core for pinning hosts to CPUs
+        self.nextCore = 0  # index in the delegated CPU set
         self.listenPort = listenPort
         self.waitConn = waitConnected
 
@@ -257,14 +258,16 @@ class Mininet:
                                   '/%s' % self.prefixLen }
         if self.autoSetMacs:
             defaults[ 'mac' ] = macColonHex( self.nextIP )
-        if self.autoPinCpus:
-            defaults[ 'cores' ] = self.nextCore
-            self.nextCore = ( self.nextCore + 1 ) % self.numCores
+        pin = self.autoPinCpus and 'cores' not in params
+        if pin:
+            defaults[ 'cores' ] = dict( index=self.nextCore )
         self.nextIP += 1
         defaults.update( params )
         if not cls:
             cls = self.host
         h = createNode( self, cls, name, **defaults )
+        if pin and h.cgroupPath:
+            self.nextCore += 1
         self.hosts.append( h )
         self.nameToNode[ name ] = h
         return h
@@ -1090,42 +1093,39 @@ class Mininet:
         return result
 
     def runCpuLimitTest( self, cpu, duration=5 ):
-        """run CPU limit test with 'while true' processes.
+        """Exercise finite quotas on locally managed, non-VM hosts.
         cpu: desired CPU fraction of each host
         duration: test duration in seconds (integer)
-        returns a single list of measured CPU fractions as floats.
+        returns percentages of machine CPU time, grouped by host.
         """
         pct = cpu * 100
         info( '*** Testing CPU %.0f%% bandwidth limit\n' % pct )
         hosts = self.hosts
         for host in hosts:
-            path = host.cgroupPath and host.cgroupPath + '/cpu.max'
-            if path and os.path.exists( path ):
-                with open( path ) as limits:
-                    if limits.read().split()[ 0 ] != 'max':
-                        continue
-            raise ValueError( 'runCpuLimitTest: %s has no CPU limit' % host )
+            if isinstance( host, VM ):
+                raise ValueError( 'runCpuLimitTest does not support VMs' )
+            if not host.hasCpuLimit():
+                raise ValueError( 'runCpuLimitTest: %s has no CPU limit' % host )
 
-        cores = numCores()
-        num_procs = int( ceil( cores * cpu ) )
-        pids = []
+        def sample( host ):
+            return host.cpuStat()[ 'usage_usec' ], monotonic()
+
+        cores = self.numCores
         outputs = { h: [] for h in hosts }
-        try:
+        with ExitStack() as workers:
             for host in hosts:
-                for _ in range( num_procs ):
-                    host.cmd( 'while true; do a=1; done &' )
-                    pids.append( ( host, host.cmd( 'echo $!' ).strip() ) )
-            usage = { h: h.cpuStat()[ 'usage_usec' ] for h in hosts }
+                for _ in range( ceil( cores * cpu ) ):
+                    worker = host.popen( [ 'sh', '-c', 'while :; do :; done' ] )
+                    workers.enter_context( worker )
+                    workers.callback( worker.terminate )
+            usage = { h: sample( h ) for h in hosts }
             for _ in range( duration ):
                 sleep( 1 )
                 for host in hosts:
-                    current = host.cpuStat()[ 'usage_usec' ]
-                    outputs[ host ].append( ( current - usage[ host ] )
-                                            / 1000000 / cores * 100 )
-                    usage[ host ] = current
-        finally:
-            for host, pid in pids:
-                host.cmd( 'kill -9 %s' % pid )
+                    previous, start = usage[ host ]
+                    current, now = usage[ host ] = sample( host )
+                    capacity = ( now - start ) * 1000000 * cores
+                    outputs[ host ].append( ( current - previous ) * 100 / capacity )
         cpu_fractions = [ pct for h in hosts for pct in outputs[ h ] ]
         output( '*** Results: %s\n' % cpu_fractions )
         return cpu_fractions

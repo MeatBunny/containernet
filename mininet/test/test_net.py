@@ -283,15 +283,18 @@ class testNet( unittest.TestCase ):
             leaf = Path( host.cgroupPath )
             limit = leaf / 'cpu.max'
             self.assertEqual( limit.read_text().strip(), '%s 50000' % ( 5000 * numCores() ) )
-            self.assertEqual( ( leaf / 'cpuset.cpus' ).read_text().strip(), '0' )
+            cpus = ( leaf.parent / 'cpuset.cpus.effective' ).read_text()
+            first = cpus.strip().split( ',' )[ 0 ].split( '-' )[ 0 ]
+            self.assertEqual( ( leaf / 'cpuset.cpus' ).read_text().strip(), first )
             start = host.cpuStat()[ 'usage_usec' ]
             self.assertGreater( net.runCpuLimitTest( .1, duration=1 )[ 0 ], 0 )
             self.assertGreater( host.cpuStat()[ 'usage_usec' ], start )
             host.setCPUFrac( -1 )
             self.assertEqual( limit.read_text().strip(), 'max 50000' )
             with self.assertRaises( ValueError ):
-                host.setCPUs( [ 0 ], mems=99999 )
-            self.assertEqual( ( leaf / 'cpuset.mems' ).read_text().strip(), '0' )
+                host.setCPUs( [ first ], mems=99999 )
+            self.assertEqual( ( leaf / 'cpuset.mems' ).read_text(),
+                              ( leaf.parent / 'cpuset.mems.effective' ).read_text() )
         finally:
             net.stop()
         self.assertFalse( leaf.exists() )

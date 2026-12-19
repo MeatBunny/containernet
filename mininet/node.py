@@ -48,6 +48,7 @@ import docker
 from contextlib import ExitStack
 from contextvars import ContextVar
 from functools import wraps
+from math import isfinite
 from re import findall
 from subprocess import Popen, PIPE, TimeoutExpired
 from sys import exit  # pylint: disable=redefined-builtin
@@ -212,6 +213,13 @@ class Node:
         "Return the current integer counters from the node's cpu.stat."
         with ( self._group() / 'cpu.stat' ).open() as stats:
             return { k: int( v ) for k, v in ( line.split() for line in stats ) }
+
+    def hasCpuLimit( self ):
+        "Check for a finite quota without enabling the CPU controller."
+        if not self.cgroupPath:
+            return False
+        limit = self._group() / 'cpu.max'
+        return limit.exists() and limit.read_text().split()[ 0 ] != 'max'
 
     @staticmethod
     def checkName( name, lab ):
@@ -827,15 +835,18 @@ class Node:
         period = self.period_us
         if not isinstance( period, int ) or not 1000 <= period <= 1000000:
             raise ValueError( 'period_us must be between 1000 and 1000000' )
-        if f < 0:
+        if f == -1:
             return period, -1
-        if not f:
+        if not isfinite( f ) or f <= 0:
             raise ValueError( 'cpu must be positive or -1 for unlimited' )
-        quota = int( period * f * numCores() )
+        cpus = f * numCores()
+        quota = int( period * cpus )
         # The minimum quota is 1 ms. Lengthen the period for small shares.
         if quota < 1000:
             quota = 1000
-            period = int( quota / f / numCores() )
+            if cpus < quota / 1000000:
+                raise ValueError( 'cpu requires a period longer than 1000000 us' )
+            period = int( quota / cpus )
         return period, quota
 
     def setCPUFrac( self, f, sched=None ):
@@ -855,11 +866,19 @@ class Node:
                                 % ( actual, value ) )
         info( '(cfs %d/%dus) ' % ( quota, period ) )
 
-    def setCPUs( self, cores, mems=0 ):
-        "Pin the entire group to a CPU number, list or range."
-        if cores is None:
+    def setCPUs( self, cores=None, mems=None, *, index=None ):
+        "Pin the group to specified CPUs or an index in the effective set."
+        if cores is None and index is None:
             return
         directory = self._group( 'cpuset' )
+        if cores is None:
+            available = []
+            for part in ( directory / 'cpuset.cpus.effective' ).read_text().split( ',' ):
+                start, _, end = part.partition( '-' )
+                available.extend( range( int( start ), int( end or start ) + 1 ) )
+            cores = available[ index % len( available ) ]
+        if mems is None:
+            mems = ( directory / 'cpuset.mems.effective' ).read_text().strip()
         if isinstance( cores, ( list, tuple ) ):
             cores = ','.join( str( c ) for c in cores )
         with ExitStack() as rollback:

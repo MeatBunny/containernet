@@ -677,9 +677,12 @@ finally:
 ```
 
 - By default a host has no quota or pinning. `cpu=0.25` or `setCPUFrac( 0.25 )` allows a quarter of the machine's total CPU time. On a four-CPU machine that is one CPU's worth of time. `setCPUFrac( -1 )` removes the quota and keeps the pinning.
-- `cores=0`, `cores=[ 0, 1 ]` and `cores='0-1'` select allowed CPUs, as does `setCPUs()` at run time. `autoPinCpus=True` or `mn --pin` assigns hosts to CPUs in turn.
+- Set `period_us` between 1,000 and 1,000,000 microseconds. For small fractions Containernet lengthens the period to keep the quota at least 1,000 microseconds. It rejects shares that would need a longer period than one second.
+- `cores=0`, `cores=[ 0, 1 ]` and `cores='0-1'` select allowed CPUs, as does `setCPUs()` at run time. Memory placement defaults to the group's effective NUMA nodes. Use `setCPUs( 1, mems=0 )` to request a particular memory node.
+- `autoPinCpus=True` or `mn --pin` rotates through the CPUs available to the workload. Hosts with explicit placement and hosts without a workload group take no turn. The quota still uses the machine's total CPU count.
 - Only requested controls are enabled. Enabling a controller makes its files visible to siblings in the lab. Each sibling keeps its own settings. A missing controller, an invalid limit or a failed placement raises an error.
-- `CPULimitedHost` and `mn --host cfs,cpu=.25` still work. The scheduler must be `cfs`. `net.runCpuLimitTest()` requires a finite quota on every host.
+- `CPULimitedHost` and `mn --host cfs,cpu=.25` still work. The scheduler must be `cfs`.
+- `net.runCpuLimitTest( cpu=.25 )` needs a finite quota on every host. It runs on locally managed hosts, including hosts with private PIDs. It excludes integrated VMs because the group measures the hypervisor and its helpers while commands run inside the guest. Results give percentages of total machine CPU time, grouped by host, including other work in that host's group.
 
 Docker and Podman manage their containers' own cgroups and limits. Switches, bridges, `NAT` and `RemoteController` also have no Containernet workload group. For these nodes `cgroupPath` is `None`. External VMs and Compose networks stay under their existing managers.
 
