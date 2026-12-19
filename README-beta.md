@@ -79,6 +79,23 @@ There are two ways to install Containernet. Both use the same Ansible playbook:
 
 A direct installation installs Containernet on the operating system of a physical machine or a VM, not inside a container. This option is the most flexible.
 
+On a supported system, follow the [quick start](QUICKSTART.md) to install and run your first lab.
+Run `./setup.sh` in a clone you can write to, as a regular user with sudo rights.
+It installs Ansible if needed, runs the playbook with Docker CE by default, installs Containernet into `venv/` with pip and installs the man pages.
+After a `git pull`, run it again with the same options. It reuses the venv.
+
+| Command | What it does |
+|---|---|
+| `./setup.sh` | Install in normal mode and check the result. |
+| `./setup.sh --dev` | Install in edit mode with the test tools and MCP. |
+| `./setup.sh --mcp` | Include MCP in a normal install. |
+| `./setup.sh --podman` | Use [Podman](doc/podman.md#requirements) in place of Docker CE. Works with either Python mode. |
+| `./setup.sh --check` | Check the installed commands, Open vSwitch, the container API and the example image without running an install or starting a lab. |
+
+#### Run the steps by hand
+
+These are the same steps that `setup.sh` runs after you clone the repository. Use them for custom playbook options.
+
 First, install Ansible and git:
 
 ```bash

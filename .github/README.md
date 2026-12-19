@@ -4,7 +4,8 @@
 
 Containernet builds lab networks of routers, containers, VMs and Docker Compose services, joined in one lab on one Linux machine.
 This is the 4.x beta line, a fork of [Containernet](https://github.com/containernet/containernet), which builds on [Mininet](http://mininet.org).
-Install and manual: [README-beta.md](/README-beta.md).
+
+**[Quick start](/QUICKSTART.md) · [Full documentation](/README-beta.md)**
 
 > [!IMPORTANT]
 > **The security boundary is the machine, not the lab.**
