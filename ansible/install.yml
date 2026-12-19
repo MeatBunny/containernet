@@ -174,7 +174,6 @@
         name:
           - build-essential
           - ca-certificates
-          - cgroup-tools
           - coreutils
           - curl
           - ethtool
@@ -230,7 +229,6 @@
           - iproute-tc
           - iptables-nft
           - iputils
-          - libcgroup-tools
           - make
           # nft for --sealed of examples/internetinabox.py
           - nftables
