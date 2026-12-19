@@ -1,7 +1,7 @@
 #!/bin/bash
 # examples/limit.py without the kernel configuration file: no rt scheduler test, the cfs bandwidth and CPU tests run, exit 0
 . "$CHECKS/lib.sh"
-[ "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs ] || skip "CPULimitedHost needs cgroup v2"
+[ "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs ] || skip "CPU limits need cgroup v2"
 cfg=/boot/config-$(uname -r)
 moved=
 restore() {

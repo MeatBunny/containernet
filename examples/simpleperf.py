@@ -13,7 +13,6 @@ from sys import argv
 
 from mininet.topo import Topo
 from mininet.net import Mininet
-from mininet.node import CPULimitedHost
 from mininet.link import TCLink
 from mininet.util import dumpNodeConnections
 from mininet.log import setLogLevel, info
@@ -43,16 +42,16 @@ class SingleSwitchTopo( Topo ):
 def perfTest( lossy=True ):
     "Create network and run simple performance test"
     topo = SingleSwitchTopo( n=4, lossy=lossy )
-    net = Mininet( topo=topo,
-                   host=CPULimitedHost, link=TCLink,
-                   autoStaticArp=True )
-    net.start()
-    info( "Dumping host connections\n" )
-    dumpNodeConnections(net.hosts)
-    info( "Testing bandwidth between h1 and h4\n" )
-    h1, h4 = net.getNodeByName('h1', 'h4')
-    net.iperf( ( h1, h4 ), l4Type='UDP' )
-    net.stop()
+    net = Mininet( topo=topo, link=TCLink, autoStaticArp=True )
+    try:
+        net.start()
+        info( "Dumping host connections\n" )
+        dumpNodeConnections(net.hosts)
+        info( "Testing bandwidth between h1 and h4\n" )
+        h1, h4 = net.getNodeByName('h1', 'h4')
+        net.iperf( ( h1, h4 ), l4Type='UDP' )
+    finally:
+        net.stop()
 
 
 if __name__ == '__main__':

@@ -100,7 +100,7 @@ from mininet.cli import CLI
 from mininet.link import Intf, TCLink
 from mininet.log import info, setLogLevel
 from mininet.net import Containernet
-from mininet.node import CPULimitedHost, Node, OVSBridge
+from mininet.node import Node, OVSBridge
 from mininet.nodelib import NAT, LinuxRouter
 from mininet.util import ensureRoot, errFail, errRun, quietRun
 
@@ -845,7 +845,7 @@ def addNodes( net, bridges, root, sealed ):
                        'writable-cgroups=true' ],
                    stop_signal='SIGRTMIN+3', stop_timeout=10, **console,
                    **SIZE )
-    net.addHost( 'cpulimited', cls=CPULimitedHost, cpu=0.25, ip=None )
+    net.addHost( 'cpulimited', cpu=0.25, ip=None )
     # A home PC is on the bridge of its home network, as a VM: the other
     # end of its link stays on this machine and joins the bridge
     for name, ( switch, mac, _, _ ) in PCS.items():

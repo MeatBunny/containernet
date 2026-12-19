@@ -26,11 +26,10 @@ rate includes buffering.
 """
 
 from mininet.net import Mininet
-from mininet.node import CPULimitedHost
+from mininet.node import Host
 from mininet.topolib import TreeTopo
 from mininet.util import custom, numCores, waitListening
 from mininet.log import setLogLevel, info
-from mininet.clean import cleanup
 
 def bwtest( cpuLimits, period_us=100000, seconds=10 ):
     """Example/test of link and CPU bandwidth limits
@@ -38,47 +37,35 @@ def bwtest( cpuLimits, period_us=100000, seconds=10 ):
 
     topo = TreeTopo( depth=1, fanout=2 )
 
-    results = {}
-
-    for sched in [ 'cfs' ]:
-        info( '*** Testing with', sched, 'bandwidth limiting\n' )
-        for cpu in cpuLimits:
-            # cpu is the cpu fraction for all hosts, so we divide
-            # it across two hosts
-            host = custom( CPULimitedHost, sched=sched,
-                           period_us=period_us,
-                           cpu=.5*cpu )
-            try:
-                net = Mininet( topo=topo, host=host, waitConnected=True )
-            # pylint: disable=bare-except
-            except:  # noqa
-                info( '*** Skipping scheduler %s and cleaning up\n' % sched )
-                cleanup()
-                break
+    info( '*** Testing with cfs bandwidth limiting\n' )
+    results = []
+    for cpu in cpuLimits:
+        # Split the total CPU budget between the two hosts.
+        host = custom( Host, period_us=period_us, cpu=.5 * cpu )
+        net = Mininet( topo=topo, host=host, waitConnected=True )
+        try:
             net.start()
             net.pingAll()
-            hosts = [ net.getNodeByName( h ) for h in topo.hosts() ]
-            client, server = hosts[ 0 ], hosts[ -1 ]
+            client, server = net.hosts
             info( '*** Starting iperf with %d%% of CPU allocated to hosts\n' %
                   ( 100.0 * cpu ) )
             # We measure at the server because it doesn't include
             # the client's buffer fill rate
-            popen = server.popen( 'iperf -yc -s -p 5001' )
-            waitListening( client, server, 5001 )
-            client.cmd( 'iperf -yc -t %s -c %s' % ( seconds, server.IP() ) )
-            # ignore empty result from waitListening,
-            # which only iperf < 2.0.14 reports
-            bps = 0
-            while not bps:
-                result = popen.stdout.readline().decode().split( ',' )
-                bps = float( result[ -1 ] )
-            popen.terminate()
+            with server.popen( 'iperf -yc -s -p 5001' ) as popen:
+                try:
+                    waitListening( client, server, 5001 )
+                    client.cmd( 'iperf -yc -t %s -c %s' % ( seconds, server.IP() ) )
+                    # Older iperf versions also report the empty probe.
+                    bps = 0
+                    while not bps:
+                        result = popen.stdout.readline().decode().split( ',' )
+                        bps = float( result[ -1 ] )
+                    results.append( ( cpu, bps ) )
+                finally:
+                    popen.terminate()
+        finally:
             net.stop()
-            updated = results.get( sched, [] )
-            updated += [ ( cpu, bps ) ]
-            results[ sched ] = updated
-
-    return results
+    return { 'cfs': results }
 
 
 def dump( results ):
