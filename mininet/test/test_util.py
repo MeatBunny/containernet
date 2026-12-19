@@ -7,7 +7,15 @@ import unittest
 from types import SimpleNamespace
 
 from mininet.term import makeTerm
-from mininet.util import retry
+from mininet.util import mountCgroups, retry
+
+
+class testCgroupCompatibility( unittest.TestCase ):
+
+    def testMounted( self ):
+        "The legacy helper remains importable for existing scripts."
+        with self.assertWarns( DeprecationWarning ):
+            mountCgroups()
 
 
 class testRetry( unittest.TestCase ):

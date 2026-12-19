@@ -35,7 +35,7 @@ from mininet.link import Link, TCLink, OVSLink
 from mininet.topo import ( SingleSwitchTopo, LinearTopo,
                            SingleSwitchReversedTopo, MinimalTopo )
 from mininet.topolib import TreeTopo, TorusTopo
-from mininet.util import ( customClass, specialClass, splitArgs, buildTopo,
+from mininet.util import ( customClass, splitArgs, buildTopo,
                            removed, checkLab, lockLab, LabInUse )
 
 
@@ -57,8 +57,7 @@ SWITCHES = { 'ovs': OVSSwitch,
              'default': OVSSwitch }
 
 HOSTDEF = 'proc'
-HOSTS = { 'proc': Host,
-          'cfs': specialClass( CPULimitedHost, defaults=dict( sched='cfs' ) ) }
+HOSTS = { 'proc': Host, 'cfs': CPULimitedHost }
 
 CONTROLLERDEF = 'default'
 CONTROLLERS = { 'ovsc': OVSController,
@@ -289,8 +288,7 @@ class MininetRunner:
         opts.add_option( '--post', type='string', default=None,
                          help='CLI script to run after tests' )
         opts.add_option( '--pin', action='store_true',
-                         default=False, help="pin hosts to CPU cores "
-                         "(requires --host cfs)" )
+                         default=False, help="pin local hosts to CPU cores" )
         opts.add_option( '--nat', action='callback', callback=self.setNat,
                          help="[option=val...] adds a NAT to the topology that"
                          " connects Mininet hosts to the physical network."

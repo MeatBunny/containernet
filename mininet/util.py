@@ -181,7 +181,7 @@ def canonicalIntfName( name, n ):
 
 def checkLab( lab ):
     "Return lab, the id of a lab: empty, or two characters of a-z and 0-9"
-    # io.<name> can be the name of an interface file of the cgroup root
+    # Keep io reserved for compatibility with the old flat cgroup layout.
     if ( not isinstance( lab, str ) or
          not re.fullmatch( '([a-z0-9]{2})?', lab ) or lab == 'io' ):
         raise Exception( 'lab id %r: give two characters of a-z and 0-9, '
@@ -592,10 +592,13 @@ def fixLimits():
 
 
 def mountCgroups():
-    "Make sure the cgroup v2 file system is mounted"
-    cgdir = '/sys/fs/cgroup'
-    if '%s cgroup2 ' % cgdir not in quietRun( 'grep cgroup /proc/mounts' ):
-        raise Exception( "cgroup v2 not mounted on " + cgdir )
+    "Deprecated. Local workloads check delegation when they start."
+    from warnings import warn as deprecated
+    deprecated( 'mountCgroups() is deprecated. Nodes check cgroup v2 at startup.',
+                DeprecationWarning, stacklevel=2 )
+    if not os.path.isfile( '/sys/fs/cgroup/cgroup.controllers' ):
+        raise RuntimeError( 'cgroup v2 not mounted on /sys/fs/cgroup' )
+
 
 def natural( text ):
     "To sort sanely/alphabetically: sorted( l, key=natural )"

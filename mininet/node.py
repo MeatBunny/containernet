@@ -577,6 +577,8 @@ class Node:
         if mncmd is None:
             mncmd = self.mnexec() + [ '-da', str( self.pid ) ]
         elif self._managed:
+            if mncmd and mncmd[ 0 ] == 'mnexec':
+                mncmd = mncmd[ 1: ]
             mncmd = self.mnexec() + mncmd
         return self._popen( mncmd + cmd, **defaults )
 
@@ -986,10 +988,8 @@ class Docker ( Host ):
         A command runs in this shell, so bash syntax works only in bash.
         Without dcmd, the shell is also the main process of the container.
 
-        Resource limitations based on CFS scheduler:
-        * cpu.cfs_quota_us: the total available run-time within a period (in microseconds)
-        * cpu.cfs_period_us: the length of a period (in microseconds)
-        (https://www.kernel.org/doc/Documentation/scheduler/sched-bwc.txt)
+        Docker applies cpu_quota and cpu_period (microseconds) through
+        cpu.max on cgroup v2. cpu_shares sets the relative CPU weight.
 
         Default Docker resource limitations:
         * cpu_shares: Relative amount of max. avail CPU for container
@@ -1666,7 +1666,7 @@ class Docker ( Host ):
         """
         Update CPU resource limitations.
         This method allows to update resource limitations at runtime through the Docker API,
-        which applies them to the container's cgroup (v1 or v2).
+        which owns the container's cgroup.
         Args:
             cpu_quota: cfs quota us
             cpu_period: cfs period us
@@ -1674,7 +1674,6 @@ class Docker ( Host ):
             cores: specifies which cores should be accessible for the container e.g. "0-2,16" represents
                 Cores 0, 1, 2, and 16
         """
-        # see https://www.kernel.org/doc/Documentation/scheduler/sched-bwc.txt
         resources = {}
         # also negative values can be set for cpu_quota (uncontrained setting)
         # just check if value is a valid integer
@@ -1693,14 +1692,13 @@ class Docker ( Host ):
         """
         Update Memory resource limitations.
         This method allows to update resource limitations at runtime through the Docker API,
-        which applies them to the container's cgroup (v1 or v2).
+        which owns the container's cgroup.
 
         Args:
             mem_limit: memory limit in bytes
             memswap_limit: swap limit in bytes
 
         """
-        # see https://www.kernel.org/doc/Documentation/scheduler/sched-bwc.txt
         resources = {}
         if mem_limit > 0:
             resources['mem_limit'] = mem_limit
