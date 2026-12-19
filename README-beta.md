@@ -657,6 +657,8 @@ for node in net.hosts + net.switches:
 
 A cgroup is a set of processes the kernel can account for and stop together. Each plain host, custom host derived from `Node`, local router, local controller and integrated VM gets one. A node joins its cgroup before starting its shell. The same group covers commands from the CLI, `popen()`, `pexec()`, `util/m` and terminals, including daemons that start a new session. Removing a node or calling `net.stop()` ends these processes even without `privatePids=True`. For a standalone node such as `Host( 'h1' )`, call `h1.stop()` when done.
 
+When `net.stop()` closes several ordinary hosts, their remaining services receive `SIGTERM` and share a one-second grace period. Containernet then kills any processes still in those groups. Integrated VMs keep their own guest shutdown sequence.
+
 `node.cgroupPath` gives the absolute directory on the lab machine. `node.cpuStat()` reads `cpu.stat` and returns a dictionary of integer counters. The counter `usage_usec` measures CPU time in microseconds across the group. Subtract two readings to measure an interval. These counters cannot account for all kernel work on forwarded packets.
 
 ```python

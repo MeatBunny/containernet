@@ -177,7 +177,8 @@ class Node:
         self._terminated = False
         self.period_us, self.sched = period_us, sched
         net, rollback = _construction.get()
-        rollback.callback( self._close )
+        rollback.callback( self._releaseGroup )
+        rollback.callback( self.cleanup )
         if self._managed:
             self._checkSched( sched )
             owner = net._owner if net is not None else None
@@ -186,14 +187,10 @@ class Node:
         self.startShell()
         self.mountPrivateDirs()
 
-    def _close( self ):
-        "A partially constructed node may have no usable command shell."
-        try:
-            self.cleanup()
-        finally:
-            if self.cgroupPath and not self._terminated:
-                cgroup.removeGroup( self.cgroupPath )
-                self._terminated = True
+    def _releaseGroup( self ):
+        if self.cgroupPath and not self._terminated:
+            cgroup.removeGroup( self.cgroupPath )
+            self._terminated = True
 
     def _group( self, controller=None ):
         if not self.cgroupPath or self._terminated:
@@ -423,8 +420,8 @@ class Node:
            data: string"""
         os.write( self.stdin.fileno(), data.encode() )
 
-    def terminate( self ):
-        "Send kill signal to Node and clean up after it."
+    def _stopShell( self ):
+        "Finish namespace work before signalling the remaining services."
         try:
             if self.shell and self.shell.poll() is None:
                 self.unmountPrivateDirs()
@@ -433,7 +430,14 @@ class Node:
                 except ProcessLookupError:
                     pass
         finally:
-            self._close()
+            self.cleanup()
+
+    def terminate( self ):
+        "Stop a single node, including any services that left its shell."
+        try:
+            self._stopShell()
+        finally:
+            self._releaseGroup()
 
     def stop( self, deleteIntfs=False ):
         """Stop node.

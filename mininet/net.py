@@ -87,6 +87,7 @@ import docker
 
 from mininet.cli import CLI
 from mininet.log import info, error, debug, output, warn
+from mininet import cgroup
 from mininet.node import ( Node, Docker, Host, OVSKernelSwitch,
                            DefaultController, Controller, OVSSwitch, createNode )
 from mininet.nodelib import NAT
@@ -758,10 +759,33 @@ class Mininet:
         info( '*** Stopping %i hosts\n' % len( self.hosts ) )
         # A container that shares a namespace of another one comes later.
         # Podman refuses to remove the other one first.
+        batch = []
         for host in reversed( self.hosts ):
             info( host.name + ' ' )
-            if host not in pending:
+            if host in pending or host in finished:
+                continue
+            # VMs, containers and custom shutdown hooks retain their ordering.
+            if ( host.cgroupPath and not host._terminated and
+                 getattr( host.terminate, '__func__', None ) is Node.terminate ):
+                finish( host._stopShell, host._stopShell )
+                if host._stopShell in finished:
+                    batch.append( host )
+                else:
+                    finish( host._releaseGroup, host._releaseGroup )
+            else:
                 finish( host, host.terminate )
+        if batch:
+            try:
+                cgroup.removeGroups( host.cgroupPath for host in batch )
+            except Exception as exc:
+                # A stale or inaccessible group must not block its siblings.
+                failures.append( exc )
+                for host in batch:
+                    finish( host, host._releaseGroup )
+            else:
+                for host in batch:
+                    host._terminated = True
+                finished.update( batch )
         if failures:
             raise failures[ 0 ]
         self.stopped = True

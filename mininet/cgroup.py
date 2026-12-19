@@ -241,14 +241,18 @@ def _remove( leaves ):
                 leaf.rmdir()
 
 
-def removeGroup( path ):
-    "Remove one node, also after an external cleanup."
-    leaf = Path( path )
+def removeGroups( paths ):
+    "Give prepared workloads one grace period, also after external cleanup."
     with _lock:
-        if leaf.exists():
-            _remove( [ checkGroup( leaf ) ] )
-        if any( root == leaf.parent for root, _ in _active.values() ):
-            _release( leaf.parent )
+        leaves = [ Path( path ) for path in paths ]
+        _remove( [ checkGroup( leaf ) for leaf in leaves if leaf.exists() ] )
+        for parent in { leaf.parent for leaf in leaves }:
+            if any( root == parent for root, _ in _active.values() ):
+                _release( parent )
+
+
+def removeGroup( path ):
+    removeGroups( [ path ] )
 
 
 def _labs():
