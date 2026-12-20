@@ -2327,11 +2327,6 @@ class RemoteController( Controller ):
         "None: checkListening() probes the usual ports"
         return None
 
-    # pylint: disable=arguments-differ
-    def stop( self ):
-        "Overridden to do nothing."
-        return
-
     def checkListening( self ):
         "Warn if remote controller is not accessible"
         if self.port is not None:
