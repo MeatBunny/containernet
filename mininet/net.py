@@ -87,7 +87,6 @@ import docker
 
 from mininet.cli import CLI
 from mininet.log import info, error, debug, output, warn
-from mininet import cgroup
 from mininet.node import ( Node, Docker, Host, OVSKernelSwitch,
                            DefaultController, Controller, OVSSwitch, createNode )
 from mininet.nodelib import NAT
@@ -772,15 +771,13 @@ class Mininet:
                 finish( host, host.terminate )
         if batch:
             try:
-                cgroup.removeGroups( host.cgroupPath for host in batch )
+                Node._releaseGroups( batch )
             except Exception as exc:
                 # A stale or inaccessible group must not block its siblings.
                 failures.append( exc )
                 for host in batch:
                     finish( host, host._releaseGroup )
             else:
-                for host in batch:
-                    host._terminated = True
                 finished.update( batch )
         if failures:
             raise failures[ 0 ]

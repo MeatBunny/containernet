@@ -201,8 +201,14 @@ class Node:
 
     def _releaseGroup( self ):
         if self.cgroupPath and not self._terminated:
-            cgroup.removeGroup( self.cgroupPath )
-            self._terminated = True
+            self._releaseGroups( [ self ] )
+
+    @staticmethod
+    def _releaseGroups( nodes ):
+        "Mark the nodes stopped only after all prepared groups are gone."
+        cgroup.removeGroups( node.cgroupPath for node in nodes )
+        for node in nodes:
+            node._terminated = True
 
     def _group( self, controller=None ):
         if not self.cgroupPath or self._terminated:
