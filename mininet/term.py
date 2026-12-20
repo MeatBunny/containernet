@@ -9,7 +9,10 @@ from glob import glob
 from os import ( environ, close, remove, waitid, P_PID, WEXITED, WNOHANG,
                  WNOWAIT )
 from os.path import exists, expanduser
-from subprocess import Popen, PIPE, DEVNULL
+from pwd import getpwuid
+from shutil import which
+from socket import socket, AF_UNIX
+from subprocess import Popen, PIPE, DEVNULL, TimeoutExpired
 from tempfile import mkstemp
 from time import sleep, time
 
@@ -107,6 +110,35 @@ def x11Env( node, display=None ):
            stdout=DEVNULL, stderr=DEVNULL,
            universal_newlines=True ).communicate( cookies )
     return dict( environ, XAUTHORITY=path )
+
+def vncViewer( path ):
+    "Pass one connected socket to the invoking user's X viewer."
+    executable = which( 'ssvncviewer' )
+    if not executable or not environ.get( 'DISPLAY' ):
+        return None
+    try:
+        user = getpwuid( int( environ[ 'SUDO_UID' ] ) )
+        if not user.pw_uid or not user.pw_gid:
+            return None
+        env = dict( HOME=user.pw_dir, USER=user.pw_name, DISPLAY=environ[ 'DISPLAY' ] )
+        if 'XAUTHORITY' in environ:
+            env[ 'XAUTHORITY' ] = environ[ 'XAUTHORITY' ]
+        with socket( AF_UNIX ) as sock:
+            sock.settimeout( 3 )
+            sock.connect( str( path ) )
+            sock.setblocking( True )
+            fd = sock.fileno()
+            viewer = Popen( [ executable, 'fd=%d' % fd ], pass_fds=( fd, ),
+                            user=user.pw_uid, group=user.pw_gid, extra_groups=[],
+                            env=env, cwd=user.pw_dir, start_new_session=True,
+                            stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL )
+        # A stale DISPLAY or inaccessible X cookie can make the viewer exit.
+        viewer.wait( timeout=.25 )
+    except TimeoutExpired:
+        return viewer
+    except ( OSError, KeyError, ValueError, OverflowError ):
+        pass
+    return None
 
 def makeTerm( node, title='Node', term='xterm', display=None, cmd=None ):
     """Create an X11 tunnel to the node and start up a terminal.

@@ -36,15 +36,19 @@ import errno
 import sys
 import time
 import os
+import shlex
+import termios
+import tty
 import atexit
 import json
 import string
 
 from mininet.control import serve
 from mininet.log import info, output, error
-from mininet.term import makeTerms, runX11
+from mininet.term import makeTerms, runX11, vncViewer
 from mininet.util import ( quietRun, dumpNodeConnections,
                            dumpPorts )
+from mininet.vm import VM
 
 # CLI() serves the socket of the lab (mininet.control). No node inherits it.
 SERVE = os.environ.pop( 'CONTAINERNET_SERVE', None )
@@ -54,6 +58,7 @@ class CLI( Cmd ):
 
     prompt = 'containernet> '
     serving = False  # a line from the socket of the lab, not the prompt
+    sourcing = False
     exitCode = None  # of the last line, if not 1 for an error, else 0
 
     def __init__( self, mininet, stdin=sys.stdin, script=None,
@@ -338,6 +343,87 @@ class CLI( Cmd ):
         else:
             self.mn.configLinkStatus( *args )
 
+    def _vm( self, command, line ):
+        "Look up one VM for a console command."
+        if len( line.split() ) != 1:
+            error( 'usage: %s vm1\n' % command )
+        elif line not in self.mn or not isinstance( self.mn[ line ], VM ):
+            error( "'%s' is not a VM in this network\n" % line )
+        else:
+            return self.mn[ line ]
+
+    def _interactive( self ):
+        return ( not self.serving and not self.sourcing and
+                 self.stdin.isatty() and self.stdout.isatty() )
+
+    def do_console( self, line ):
+        """Attach the foreground terminal to a guest serial console.
+           Usage: console vm1
+           Log in with guest credentials. Ctrl-] detaches, Ctrl-C goes
+           to the guest. Windows needs agent=False to free COM1."""
+        vm = self._vm( 'console', line )
+        if vm is None:
+            return
+        if not self._interactive():
+            error( 'console requires an interactive foreground terminal\n' )
+            return
+        try:
+            with vm.serial( timeout=3 ) as port:
+                self._bridge( port )
+        except ( OSError, RuntimeError, termios.error ) as exc:
+            error( 'console: %s\n' % exc )
+
+    def _bridge( self, port ):
+        "Relay the terminal byte for byte until Ctrl-] or EOF."
+        src, dst = self.stdin.fileno(), self.stdout.fileno()
+        poller = poll()
+        poller.register( src, POLLIN )
+        poller.register( port, POLLIN )
+        settings = termios.tcgetattr( src )
+        try:
+            tty.setraw( src )
+            print( 'Press Ctrl-] to detach.\r', file=self.stdout, flush=True )
+            while True:
+                for fd, _ in poller.poll():
+                    if fd == src:
+                        data = os.read( src, 4096 )
+                        keys, detach, _ = data.partition( b'\x1d' )
+                        if keys:
+                            port.sendall( keys )
+                        if detach or not data:
+                            return
+                    else:
+                        data = port.recv( 4096 )
+                        if not data:
+                            return
+                        while data:
+                            data = data[ os.write( dst, data ): ]
+        finally:
+            termios.tcsetattr( src, termios.TCSANOW, settings )
+            print( file=self.stdout, flush=True )
+
+    def do_vnc( self, line ):
+        """Open a private QEMU graphical console (gui=True).
+           Usage: vnc vm1
+           Uses ssvncviewer in the invoking user's X session when available."""
+        vm = self._vm( 'vnc', line )
+        if vm is None:
+            return
+        if vm.backend != 'qemu' or not vm.gui:
+            error( 'vnc requires backend=qemu and gui=True\n' )
+            return
+        if not vm.vncSocket or not vm.vncSocket.is_socket():
+            error( 'vnc: no active VM display socket\n' )
+            return
+        if self._interactive():
+            viewer = vncViewer( vm.vncSocket )
+            if viewer:
+                self.mn.terms.append( viewer )
+                return
+        command = 'exec=sudo -n /usr/bin/socat STDIO UNIX-CONNECT:%s' % vm.vncSocket
+        output( 'From your desktop user shell, run sudo -v && ssvncviewer %s\n'
+                % shlex.quote( command ) )
+
     def do_xterm( self, line, term='xterm' ):
         """Spawn xterm(s) for the given node(s).
            Usage: xterm node1 node2 ..."""
@@ -398,12 +484,15 @@ class CLI( Cmd ):
         if len(args) != 1:
             error( 'usage: source <file>\n' )
             return
+        previous, self.sourcing = self.sourcing, True
         try:
             with open( args[ 0 ] ) as script:
                 for line in script:
                     self.onecmd( line )
         except IOError:
             error( 'error reading file %s\n' % args[ 0 ] )
+        finally:
+            self.sourcing = previous
 
     def do_dpctl( self, line ):
         """Run the dpctl() command of each switch: ovs-ofctl for OVS.

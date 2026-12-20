@@ -20,7 +20,8 @@ def run( image, backend='cloud-hypervisor', gui=False, reflink=False ):
         net.addLink( peer, switch )
         net.start()
         if vm.vncSocket:
-            print( 'VNC socket', vm.vncSocket )
+            print( 'Use "vnc vm1" for the graphical console.', vm.vncSocket )
+        print( 'Use "console vm1" for serial login. Ctrl-] detaches.' )
         print( 'Guest interfaces', vm.guestInterfaces() )
         print( vm.cmd( 'uname -a' ) )
         net.ping( [ vm, peer ], timeout=2 )

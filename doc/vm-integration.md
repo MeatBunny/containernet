@@ -132,15 +132,34 @@ lab is running, add its links and call `vm.start()`. Use
 | `commandTimeout=30` | Default command deadline in seconds. Override per call with `timeout=`. |
 | `windows=True` | Enable Hyper-V CPU features. Use `seed=False` with a prepared UEFI guest with virtio drivers. COM1 defaults to console access. Set `agent=True` to dedicate it to qemu-ga. Installation and TPM management are outside this API. |
 
+### Interactive consoles
+
+In the foreground CLI, use `console vm1` for an interactive serial
+terminal. Log in with guest credentials. Ctrl-C goes to the guest.
+Press **Ctrl-]** to detach and return to the CLI. The guest session
+can remain logged in, so log out first on a shared machine.
+
+This requires a guest console on ttyS0 or COM1. Cloud images often
+lock password login. Linux can use the terminal and guest agent together.
+Windows with `agent=True` reserves COM1. For that combination use
+QEMU with a graphical console. For Windows serial access, configure
+the guest for serial administration and use `agent=False`.
+
+From Python, connect with `with vm.serial(timeout=10) as port:` and use
+`port.sendall(b'\r')` and `port.recv(4096)`. You can also connect a Unix
+socket terminal to `vm.serialSocket` when the port is free.
+
 ### Graphical console
 
-Use `net.addVM('vm1', image, backend='qemu', gui=True)` or pass `--backend qemu --gui` to
-`examples/chvm.py`. The example prints the socket path. In the CLI
-use `py print(vm1.vncSocket)`. Connect a Unix socket VNC viewer such
-as TigerVNC with `vncviewer /path/to/socket` from a session with
-access to the root-only directory. Treat access as physical console
-access. The socket has no separate password and opens no TCP port.
-Stopping the VM removes it.
+Use `net.addVM('vm1', image, backend='qemu', gui=True)` or pass
+`--backend qemu --gui` to `examples/chvm.py`. At the CLI, run `vnc vm1`.
+With the optional `ssvncviewer` in a desktop session, the CLI passes
+a connected socket to the viewer running as the user who invoked sudo.
+If it cannot open the viewer, it prints a command to run from that
+user's desktop shell on the lab machine. The example also prints
+`vm.vncSocket` for viewers with access to the root-only directory.
+Treat access as physical console access. The socket has no separate
+password and opens no TCP port. Stopping the VM removes it.
 
 The display works independently of COM1, the guest agent and the
 lab network. It shows the guest's console, including a text login
@@ -207,18 +226,9 @@ still shape traffic and query the interface through the agent.
 
 `vm.cmd()` returns stdout followed by stderr. `vm.pexec()` returns
 the streams separately with the exit code. Commands run in a new guest
-shell each time. The CLI collects output on completion. Interactive
-terminal programs, shell state across calls and guest `popen()` are
-unsupported. Namespace administration uses `vm.netCmd()` and
-`vm.netPexec()` explicitly.
-
-For a serial-only guest, set `agent=False`. The state `booted` means
-that the hypervisor started the guest, which may still be booting.
-Connect with `with vm.serial(timeout=10) as port:` and use
-`port.sendall(b'\r')` and `port.recv(4096)`, or connect a Unix socket
-terminal to `vm.serialSocket`. This needs a guest console on ttyS0.
-Cloud images often lock password login. A managed guest reaches
-`ready` when its agent responds.
+shell each time. The CLI collects output on completion. Use
+`console vm1` for interactive programs. Guest `popen()` is unsupported.
+Namespace administration uses `vm.netCmd()` and `vm.netPexec()` explicitly.
 
 Copy one file at a time over the guest agent, even without lab network
 connectivity. Give the source first and use absolute paths inside the
