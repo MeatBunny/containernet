@@ -33,7 +33,7 @@ from unittest.mock import patch
 
 from mininet.link import TCLink
 from mininet.net import Containernet
-from mininet.vm import _fat, seedFiles, vmLabs
+from mininet.vm import seedFiles, vmLabs, writeFatDisk
 
 work = Path(__file__).parent
 image = work / 'base'
@@ -58,7 +58,7 @@ def prepare():
     files['user-data'] = b'#cloud-config\n' + json.dumps(config).encode()
     files['agent.deb'] = (work / 'agent.deb').read_bytes()
     seed = work / 'seed'
-    _fat(seed, files)
+    writeFatDisk(seed, files)
     net = lab()
     try:
         vm = net.addVM('prep', image, backend='qemu', persistent=True, seed=seed, agent=True, mac=mac)

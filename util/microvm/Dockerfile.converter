@@ -1,0 +1,4 @@
+# Older host versions of mke2fs cannot read a tar stream.
+FROM debian:13
+RUN apt-get update && apt-get install -y --no-install-recommends e2fsprogs libarchive13t64 && \
+    rm -rf /var/lib/apt/lists/*

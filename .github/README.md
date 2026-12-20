@@ -2,7 +2,7 @@
 
 # Containernet 4.x
 
-Containernet builds lab networks of routers, containers, VMs and Docker Compose services, joined in one lab on one Linux machine.
+Build a network lab on one Linux machine with microVMs, full VMs, routers, containers and Docker Compose services.
 This is the 4.x beta line, a fork of [Containernet](https://github.com/containernet/containernet), which builds on [Mininet](http://mininet.org).
 
 **[Quick start](/QUICKSTART.md) · [Full documentation](/README-beta.md)**
@@ -22,7 +22,8 @@ The 4.x line goes further on its own, on top of upstream `master`.
 
 ## What is new in 4.x
 
-- [Integrated VMs](/doc/vm-integration.md#native-vm-nodes) start and stop with the lab. `net.addVM()` runs Cloud Hypervisor by default. Choose QEMU/KVM for a graphical console.
+- [Linux microVMs](/doc/vm-integration.md#linux-microvms) boot a kernel directly on Cloud Hypervisor. `net.addMicroVM()` defaults to one vCPU and 256 MiB of RAM. Use a prepared disk or [convert a Docker image to ext4](/doc/vm-integration.md#convert-a-docker-image-once).
+- [Full VMs](/doc/vm-integration.md#native-vm-nodes) run Linux or Windows and start and stop with the lab. `net.addVM()` uses Cloud Hypervisor by default. Choose QEMU/KVM for a [graphical console](/doc/vm-integration.md#graphical-console).
 - `net.addExternal()` connects [external VM networks](/doc/vm-integration.md#externally-managed-vms), host devices and Docker Compose networks to a lab switch. External VMs stay under their own manager's control.
 - `privatePids=True` gives a plain host its own processes, host name and IPC, so it runs services without an image.
 - Docker hosts need no network tools in their image and can run systemd as their main process.

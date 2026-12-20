@@ -90,7 +90,7 @@ from mininet.log import info, error, debug, output, warn
 from mininet.node import ( Node, Docker, Host, OVSKernelSwitch,
                            DefaultController, Controller, OVSSwitch, createNode )
 from mininet.nodelib import NAT
-from mininet.vm import CloudHypervisor, QEMU, VM, VMIntf
+from mininet.vm import CloudHypervisor, MicroVM, QEMU, VM, VMIntf
 from mininet.link import Link, Intf
 from mininet.util import ( quietRun, errRun, errFail, fixLimits, numCores,
                            ensureRoot, macColonHex, netParse,
@@ -1265,13 +1265,21 @@ class Containernet( Mininet ):
 
     def addVM( self, name, image, backend='cloud-hypervisor', **params ):
         "Register an isolated guest. Boot it after the switches start."
-        self._checkActive()
-        if name in self.nameToNode:
-            raise ValueError( 'Duplicate node ' + name )
         providers = { 'qemu': QEMU, 'cloud-hypervisor': CloudHypervisor }
         if backend not in providers:
             raise ValueError( 'Expected backend=qemu or cloud-hypervisor' )
-        return self.addHost( name, cls=providers[ backend ], image=image, **params )
+        return self._addVM( name, providers[ backend ], image=image, **params )
+
+    def addMicroVM( self, name, image=None, **params ):
+        """Boot Linux directly on Cloud Hypervisor. With image=, seed may be
+           False (default), True for NoCloud, or a read-only raw disk path."""
+        return self._addVM( name, MicroVM, image=image, **params )
+
+    def _addVM( self, name, provider, **params ):
+        self._checkActive()
+        if name in self.nameToNode:
+            raise ValueError( 'Duplicate node ' + name )
+        return self.addHost( name, cls=provider, **params )
 
     def removeVM( self, name ):
         "Remove a guest and its links, accepting the object or its name."
