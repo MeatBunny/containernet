@@ -1,6 +1,8 @@
 """Direct Linux boot on the existing Cloud Hypervisor backend."""
 
+from contextlib import nullcontext
 from time import monotonic
+from unittest.mock import Mock
 
 import pytest
 
@@ -86,11 +88,30 @@ def testConvertedRoot( tmp_path, monkeypatch ):
         net.stop()
 
 
+@pytest.mark.parametrize( 'reply', [ b'bad json\n', b'{}\n', b'null\n' ] )
+def testMalformedShutdown( tmp_path, reply ):
+    "An invalid agent reply cannot prevent termination and disk release."
+    vm = object.__new__( MicroVM )
+    vm.converted, vm.guestShell = True, '/run/cnet/bin/sh'
+    vm.directory = tmp_path / 'vm'
+    vm.directory.mkdir()
+    process = vm.process = Mock()
+    disk = vm.disk = Mock()
+    process.poll.return_value = None
+    sock = Mock()
+    sock.recv.return_value = reply
+    vm._agent = lambda _: nullcontext( sock )
+    vm.shutdown()
+    process.terminate.assert_called_once()
+    process.wait.assert_called_once()
+    disk.close.assert_called_once()
+    assert vm.state == 'stopped' and not ( tmp_path / 'vm' ).exists()
+
+
 def testConverterErrors( tmp_path, monkeypatch ):
     from pathlib import Path
     import runpy
     import subprocess
-    from unittest.mock import Mock
     script = Path( __file__ ).resolve().parents[ 2 ] / 'util/prepare-microvm'
     convert = runpy.run_path( str( script ) )[ 'convert' ]
     target = tmp_path / 'guest.raw'

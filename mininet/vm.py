@@ -238,7 +238,7 @@ def _exchange( sock, deadline, request, sync=None ):
             raise ConnectionError( 'Guest agent disconnected' )
         data.extend( chunk )
         if len( data ) > 64 * 1024 * 1024:
-            raise ValueError( 'Oversized guest agent reply' )
+            raise RuntimeError( 'Oversized guest agent reply' )
         if not data.endswith( b'\n' ):
             continue
         if sync is None:
@@ -256,7 +256,12 @@ def _exchange( sock, deadline, request, sync=None ):
 
 def _rpc( sock, deadline, operation, arguments=None ):
     request = json.dumps( dict( execute=operation, arguments=arguments or {} ) )
-    reply = json.loads( _exchange( sock, deadline, request.encode() ) )
+    try:
+        reply = json.loads( _exchange( sock, deadline, request.encode() ) )
+    except ( ValueError, RecursionError ) as exc:
+        raise RuntimeError( 'Invalid guest agent reply to ' + operation ) from exc
+    if not isinstance( reply, dict ) or not ( 'return' in reply or 'error' in reply ):
+        raise RuntimeError( 'Invalid guest agent reply to ' + operation )
     if 'error' in reply:
         raise RuntimeError( '%s: %s' % ( operation, reply[ 'error' ] ) )
     return reply[ 'return' ]
