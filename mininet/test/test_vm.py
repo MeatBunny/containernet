@@ -1,13 +1,15 @@
 """VM release pins, guest disks, commands and VM nodes."""
 
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
 import runpy
+import subprocess
 
 import pytest
 
-from mininet.vm import CloudHypervisor, QEMU
+from mininet.vm import CloudHypervisor, Disk, QEMU
 
 
 def testReleasePins( tmp_path, monkeypatch ):
@@ -44,29 +46,106 @@ def testReleasePins( tmp_path, monkeypatch ):
     assert path.read_text() == broken
 
 
-def testDisks( tmp_path ):
-    from mininet.vm import Disk
-    source = tmp_path / 'base'
-    source.write_bytes( bytes( 512 ) )
-    for name in ( 'a', 'b' ):
-        folder = tmp_path / name
-        folder.mkdir()
-        disk = Disk( source, folder )
-        assert disk.kind == 'raw' and disk.path.read_bytes() == bytes( 512 )
-        disk.path.write_bytes( b'x' * 512 )
-    assert source.read_bytes() == bytes( 512 )
-    disk = Disk( source, tmp_path, persistent=True )
-    try:
+@pytest.mark.parametrize( 'kind', [ 'raw', 'qcow2' ] )
+def testDisks( tmp_path, monkeypatch, kind ):
+    monkeypatch.chdir( tmp_path )
+    source = tmp_path / 'base image'
+    subprocess.run( [ 'qemu-img', 'create', '-f', kind, source, '1M' ], check=True )
+    subprocess.run( [ 'qemu-io', '-f', kind, '-c', 'write -P 1 0 512', source ], check=True )
+    original = source.read_bytes()
+    other = tmp_path / 'other'
+    other.mkdir()
+    with closing( Disk( source.name, tmp_path ) ) as first:
+        assert first.kind == 'qcow2' and first.path.parent == tmp_path
+        cmd = [ 'qemu-img', 'info', '--output=json', first.path ]
+        info = json.loads( subprocess.check_output( cmd ) )
+        assert info[ 'format' ] == 'qcow2' and info[ 'virtual-size' ] == 1024 * 1024
+        assert info[ 'backing-filename' ] == str( source )
+        assert info[ 'backing-filename-format' ] == kind
+        with closing( Disk( source, other ) ) as second:
+            subprocess.run( [ 'qemu-io', '-f', 'qcow2', '-c', 'write -P 2 0 512', first.path ],
+                            check=True )
+            for disk, pattern in ( ( first, 2 ), ( second, 1 ) ):
+                raw = disk.path.parent / 'result'
+                subprocess.run( [ 'qemu-img', 'convert', '-O', 'raw', disk.path, raw ], check=True )
+                assert raw.read_bytes()[ :512 ] == bytes( [ pattern ] ) * 512
         with pytest.raises( BlockingIOError ):
             Disk( source, tmp_path, persistent=True )
-        disk.path.write_bytes( b'QFI\xfb' + bytes( [ 0, 0, 0, 3 ] ) + bytes( 504 ) )
-    finally:
-        disk.close()
-    assert Disk( source, tmp_path ).kind == 'qcow2'
-    source.write_bytes( b'QFI\xfb' )
-    with pytest.raises( ValueError ):
+        for persistent in ( True, False ):
+            with pytest.raises( ValueError, match='backing file' ):
+                Disk( first.path, other, persistent=persistent )
+    assert source.read_bytes() == original
+    with closing( Disk( source, tmp_path, persistent=True ) ) as disk:
+        assert disk.kind == kind and disk.path == source
+        with pytest.raises( BlockingIOError ):
+            Disk( source, tmp_path, persistent=True )
+        with pytest.raises( BlockingIOError ):
+            Disk( source, other )
+
+
+@pytest.mark.parametrize( 'kind', [ 'raw', 'qcow2' ] )
+def testReflink( tmp_path, kind ):
+    source = tmp_path / 'base'
+    subprocess.run( [ 'qemu-img', 'create', '-f', kind, source, '1M' ], check=True )
+    probe = tmp_path / 'probe'
+    if subprocess.run( [ 'cp', '--reflink=always', source, probe ] ).returncode:
+        with pytest.raises( subprocess.CalledProcessError, match='--reflink=always' ):
+            Disk( source, tmp_path, reflink=True )
+        assert not ( tmp_path / 'guest.img' ).exists()
+        Disk( source, tmp_path, persistent=True ).close()
+        return
+    with closing( Disk( source, tmp_path, reflink=True ) ) as disk:
+        assert disk.kind == kind and not disk.overlay
+        assert disk.path.read_bytes() == source.read_bytes()
+        with closing( Disk( source, tmp_path, persistent=True ) ):
+            disk.path.write_bytes( b'private' )
+            assert source.read_bytes() == probe.read_bytes()
+
+
+def testDiskFailure( tmp_path, monkeypatch ):
+    source = tmp_path / 'base'
+    for invalid in ( b'QFI\xfb', bytes( 513 ), b'' ):
+        source.write_bytes( invalid )
+        with pytest.raises( ValueError ):
+            Disk( source, tmp_path )
+    subprocess.run( [ 'qemu-img', 'create', '-f', 'qcow2', '-o',
+                      'data_file=%s' % ( tmp_path / 'data' ), source, '1M' ], check=True )
+    with pytest.raises( ValueError, match='external data file' ):
         Disk( source, tmp_path )
-    assert not ( tmp_path / 'guest.img' ).exists()
+    ( tmp_path / 'data' ).unlink()
+    source.write_bytes( bytes( 512 ) )
+    prefix = [ 'mnexec', '-g', 'group' ]
+
+    def fail( cmd, check, timeout ):
+        assert cmd[ :4 ] == prefix + [ 'qemu-img' ] and check and timeout == 2
+        cmd[ -1 ].write_bytes( b'partial' )
+        raise subprocess.TimeoutExpired( cmd, timeout )
+
+    monkeypatch.setattr( subprocess, 'run', fail )
+    with pytest.raises( subprocess.TimeoutExpired ):
+        Disk( source, tmp_path, prefix=prefix, timeout=2 )
+    assert list( tmp_path.iterdir() ) == [ source ]
+    Disk( source, tmp_path, persistent=True ).close()
+    existing = tmp_path / 'guest.img'
+    existing.symlink_to( source )
+    with pytest.raises( FileExistsError ):
+        Disk( source, tmp_path )
+    assert existing.is_symlink() and source.read_bytes() == bytes( 512 )
+
+
+@pytest.mark.parametrize( 'persistent', [ False, True ] )
+def testCloudHypervisorDisks( tmp_path, persistent ):
+    vm = object.__new__( CloudHypervisor )
+    vm.directory, vm.windows, vm.cpus, vm.memory = tmp_path, False, 2, 1024
+    vm.apiSocket, vm.serialSocket = tmp_path / 'api', tmp_path / 'serial'
+    image, seed = tmp_path / 'image', tmp_path / 'seed'
+    subprocess.run( [ 'qemu-img', 'create', '-f', 'qcow2', image, '1M' ], check=True )
+    with closing( Disk( image, tmp_path, persistent=persistent ) ) as vm.disk:
+        cmd = vm._launch( [], seed )
+        guest, config = cmd[ cmd.index( '--disk' ) + 1: ]
+        backing = '' if persistent else ',backing_files=on'
+        assert guest == 'path=%s,image_type=qcow2%s' % ( vm.disk.path, backing )
+        assert config == 'path=%s,image_type=raw,readonly=on' % seed
 
 
 def testSeed( tmp_path ):
@@ -90,7 +169,6 @@ def testSeed( tmp_path ):
     image = seed.read_bytes()
     assert image[ 43:54 ].strip() == b'cidata'
     assert image[ 512:5120 ] == image[ 5120:9728 ]
-    import subprocess
     mount = tmp_path / 'mnt'
     mount.mkdir()
     subprocess.run( [ 'mount', '-t', 'vfat', '-o', 'ro,loop', seed, mount ], check=True )
@@ -112,6 +190,7 @@ def testVMRegistration( tmp_path, monkeypatch, params ):
         net.addVM( 'vm1', **options )
     image.write_bytes( bytes( 512 ) )
     for invalid in ( dict( inNamespace=False ), dict( privatePids=False ),
+                     dict( persistent=True, reflink=True ),
                      dict( cpus=0 ), dict( memory=-1 ), dict( bootTimeout=float( 'nan' ) ),
                      dict( backend='bogus' ), dict( backend='cloud-hypervisor', gui=True ) ):
         with pytest.raises( ValueError ):
@@ -171,7 +250,6 @@ def testQMP( monkeypatch ):
 
 def testShutdownRetry( tmp_path ):
     from unittest.mock import Mock
-    import subprocess
     vm = object.__new__( CloudHypervisor )
     vm.directory, vm.disk, vm.process = tmp_path, None, Mock()
     process = vm.process
@@ -190,9 +268,7 @@ def testShutdownRetry( tmp_path ):
 @pytest.mark.parametrize( 'remove', [ False, True ] )
 def testExternalCleanup( tmp_path, monkeypatch, remove ):
     "The manager can still release a VM after mn -c removed its workspace."
-    import subprocess
     from mininet.net import Containernet
-    from mininet.vm import Disk
     image = tmp_path / 'base'
     image.write_bytes( bytes( 512 ) )
     net = Containernet( controller=None, lab='vm' if remove else 'vn' )
@@ -383,7 +459,7 @@ def testPartialBoot( tmp_path, monkeypatch ):
             guest = net.addVM( name, image, backend=backend, seed=False, executable='/bin/sleep',
                                firmware=image, bootTimeout=1 )
             guests.append( guest )
-            monkeypatch.setattr( guest, '_command', lambda deadline: [ '/bin/sleep', '20' ] )
+            monkeypatch.setattr( guest, '_launch', lambda *_: [ '/bin/sleep', '20' ] )
 
         def running( operation, **kwargs ):
             if operation == 'power-button':
@@ -394,7 +470,8 @@ def testPartialBoot( tmp_path, monkeypatch ):
         with pytest.raises( TimeoutError, match='vm2' ):
             net.start()
         assert not vm.vmLabs()
-        assert all( g.process is None and g.shell is None for g in guests )
+        assert all( g.process is g.shell is g.disk is g.directory is None for g in guests )
+        Disk( image, tmp_path, persistent=True ).close()
     finally:
         net.stop()
 

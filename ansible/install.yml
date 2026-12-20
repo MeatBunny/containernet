@@ -194,6 +194,7 @@
           - python3-pip
           - python3-setuptools
           - python3-venv
+          - qemu-utils
           - socat
           - ssh
           # pivot_root for the routers of examples/internetinabox.py. It
@@ -241,6 +242,7 @@
           - python3-pycodestyle
           - python3-pyflakes
           - python3-setuptools
+          - qemu-img
           - socat
           # unarchive of the source of ovs-testcontroller
           - tar

@@ -80,17 +80,19 @@ def cleanVMs( lab ):
             continue
 
 
-def _diskType( path ):
+def _diskType( stream ):
     "Recognize a standalone qcow2 image, or a sector-aligned raw disk."
-    with open( path, 'rb' ) as stream:
-        header = stream.read( 104 )
-        size = os.fstat( stream.fileno() ).st_size
+    header = stream.read( 104 )
     if header.startswith( b'QFI\xfb' ):
-        if len( header ) < 72 or int.from_bytes( header[ 4:8 ], 'big' ) not in ( 2, 3 ):
+        version = int.from_bytes( header[ 4:8 ], 'big' )
+        if version not in ( 2, 3 ) or len( header ) < ( 72 if version == 2 else 104 ):
             raise ValueError( 'Invalid qcow2 header' )
         if any( header[ 8:20 ] ):
             raise ValueError( 'A qcow2 backing file is not supported' )
+        if version == 3 and int.from_bytes( header[ 72:80 ], 'big' ) & 4:
+            raise ValueError( 'A qcow2 external data file is not supported' )
         return 'qcow2'
+    size = os.fstat( stream.fileno() ).st_size
     if size < 512 or size % 512:
         raise ValueError( 'Expected a raw or qcow2 disk' )
     return 'raw'
@@ -104,23 +106,33 @@ def _file( path ):
 
 
 class Disk:
-    "Hold a shared lock during copy or an exclusive lock throughout persistent use."
+    "Lock the base while in use. A completed reflink is independent."
 
-    def __init__( self, image, directory, persistent=False, timeout=120, prefix=() ):
+    def __init__( self, image, directory, persistent=False, timeout=120, prefix=(), reflink=False ):
         image = _file( image )
         self.path = image if persistent else directory / 'guest.img'
+        self.overlay = not persistent and not reflink
         self.lock = image.open( 'r+b' if persistent else 'rb' )
+        created = False
         try:
             mode = fcntl.LOCK_EX if persistent else fcntl.LOCK_SH
             fcntl.flock( self.lock, mode | fcntl.LOCK_NB )
-            self.kind = _diskType( image )
+            self.kind = _diskType( self.lock )
             if not persistent:
-                subprocess.run( [ *prefix, 'cp', '--reflink=auto', '--sparse=always', '--',
-                                  image, self.path ], check=True, timeout=timeout )
-                self.lock.close()
+                self.path.touch( mode=0o600, exist_ok=False )
+                created = True
+                if reflink:
+                    cmd = [ 'cp', '--reflink=always', '--', image, self.path ]
+                else:
+                    cmd = [ 'qemu-img', 'create', '-q', '-f', 'qcow2', '-F', self.kind,
+                            '-b', image, self.path ]
+                    self.kind = 'qcow2'
+                subprocess.run( [ *prefix, *cmd ], check=True, timeout=timeout )
+                if reflink:
+                    self.lock.close()
         except BaseException:
             self.lock.close()
-            if not persistent:
+            if created:
                 self.path.unlink( missing_ok=True )
             raise
 
@@ -310,7 +322,9 @@ class VM( Node ):
                   firmware=None, executable=None, seed=True,
                   username=None, sshKeys=(), bootTimeout=120, windows=False,
                   agent=None, commandTimeout=30, inNamespace=True, privatePids=True,
-                  gui=False, **params ):
+                  gui=False, reflink=False, **params ):
+        if persistent and reflink:
+            raise ValueError( 'Choose either persistent=True or reflink=True' )
         if gui and self.backend != 'qemu':
             raise ValueError( 'Graphical consoles require backend=qemu' )
         self.gui, self.vncSocket = gui, None
@@ -323,6 +337,7 @@ class VM( Node ):
         self.bootTimeout = _timeout( bootTimeout )
         self.cpus, self.memory = cpus, memory
         self.image, self.persistent = _file( image ), persistent
+        self.reflink = reflink
         self.executable = _file( self.executable if executable is None else executable )
         self.firmware = _file( self.firmware if firmware is None else firmware )
         self.seed = seed if seed in ( True, False, None ) else _file( seed )
@@ -458,7 +473,7 @@ class VM( Node ):
         self.apiSocket = directory / 'api'
         self.serialSocket = directory / 'serial'
         self.disk = Disk( self.image, directory, self.persistent,
-                          _remaining( deadline ), self.mnexec() )
+                          _remaining( deadline ), self.mnexec(), reflink=self.reflink )
         nics = self._interfaces()
         seed = self.seed
         if seed is True:
@@ -491,8 +506,12 @@ class VM( Node ):
                 marker.flush()
                 cmd = self._command( deadline )
                 _remaining( deadline )
+                # The launcher can outlive the lab driver after an interruption.
+                locks = [ marker.fileno() ]
+                if not self.disk.lock.closed:
+                    locks.append( self.disk.lock.fileno() )
                 self.process = Node.popen( self, cmd, stdin=subprocess.DEVNULL,
-                                           pass_fds=( marker.fileno(), ), stdout=log, stderr=log )
+                                           pass_fds=locks, stdout=log, stderr=log )
             self._wait( self._running, deadline, 'guest boot' )
             self.state = 'booted'
             self._ready( deadline )
@@ -720,6 +739,8 @@ class CloudHypervisor( VM ):
                 '--serial', 'socket=' + str( self.serialSocket ),
                 '--vsock', 'cid=3,socket=' + str( self.vsockSocket ),
                 '--disk', 'path=%s,image_type=%s' % ( self.disk.path, self.disk.kind ) ]
+        if self.disk.overlay:
+            cmd[ -1 ] += ',backing_files=on'
         if seed:
             cmd.append( 'path=%s,image_type=raw,readonly=on' % seed )
         if nics:

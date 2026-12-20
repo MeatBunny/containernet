@@ -5,6 +5,7 @@
 play=("${PLAY[@]}" ansible/install.yml --tags qemu,cloud-hypervisor)
 pin() { sed -n "s/^    $1: //p" ansible/install.yml; }
 verify() {
+    qemu-img --version || fail "missing qemu-img for disposable disks"
     qemu-system-x86_64 -accel help | grep -x kvm || fail "missing QEMU/KVM"
     for kind in CODE VARS; do
         test -s "/usr/share/OVMF/OVMF_${kind}_4M.fd" || fail "missing OVMF $kind"

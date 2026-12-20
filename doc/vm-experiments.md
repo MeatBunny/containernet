@@ -154,6 +154,7 @@ on all three guest images.
 The table gives medians of three launches through `net.addVM()` on
 Ubuntu 24.04 under nested KVM. Each guest used two vCPUs, one VirtIO
 NIC and a disposable copy of the same prepared image for its OS.
+These measurements predate the switch to qcow2 overlays.
 Debian 13.8 used 1 GiB RAM and qcow2. Windows Server 2025 Standard
 Evaluation used 4 GiB RAM and raw disks. Both Windows editions stayed
 at the sign-in screen. QEMU 8.2.2 ran directly with OVMF. Cloud

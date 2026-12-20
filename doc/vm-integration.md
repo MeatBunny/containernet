@@ -13,7 +13,7 @@ QEMU guests started by libvirt are external to Containernet.
 | What you get | `addVM()` returns a host node. Connect it with `addLink()`. | `addExternal()` returns a port on an `OVSSwitch`. |
 | What runs the VM | Direct QEMU/KVM by default, or Cloud Hypervisor. Both need KVM on the lab machine. | Your existing hypervisor. The network attachment needs no KVM on the lab machine. |
 | Guest access | Run commands through the guest agent, use a configured serial console or enable VNC on QEMU. | Use the existing console or a network service such as SSH or RDP. |
-| At `net.stop()` | The guest stops and the lab discards the disk copy. With `persistent=True`, writes go directly to the supplied image. | The lab disconnects the network. The guest keeps running and its manager retains the disk. |
+| At `net.stop()` | The guest stops and the lab discards its overlay or reflink clone. With `persistent=True`, writes go directly to the supplied image. | The lab disconnects the network. The guest keeps running and its manager retains the disk. |
 | Remove during a lab | `net.removeVM(vm)` stops the guest and removes its links. | `net.removeExternal('virbr5')` detaches the bridge. |
 | Example | [chvm.py](../examples/chvm.py) | [vmnet.py](../examples/vmnet.py) |
 
@@ -37,7 +37,7 @@ to `vm1`. Only `vm1` appears as a VM node in the CLI.
 ### Prepare a disk
 
 The [beta installation](../README-beta.md#option-1-direct-installation)
-installs QEMU with OVMF and Cloud Hypervisor with CLOUDHV.fd on
+installs `qemu-img`, QEMU with OVMF and Cloud Hypervisor with CLOUDHV.fd on
 supported x86-64 hosts. `addVM()` runs QEMU directly with KVM by default.
 It needs no libvirt daemon. Pass `backend='cloud-hypervisor'` to keep
 using Cloud Hypervisor. Both backends can share one lab.
@@ -51,11 +51,24 @@ A missing KVM device leaves plain hosts, containers and external links usable.
 Each integrated VM has a [workload cgroup](../README-beta.md#workload-cgroups-and-cpu-limits).
 `vm.cgroupPath` locates it on the lab machine. `vm.cpuStat()[ 'usage_usec' ]`
 counts CPU time for the hypervisor, its threads and the VM's local helpers.
-This includes preparing the disk copy. For CPU use by individual programs
+This includes creating the disk overlay. For CPU use by individual programs
 inside the guest, read the guest's own process counters.
 
 Choose a trusted 64-bit UEFI image with virtio block and network drivers.
 Use a standalone raw or qcow2 file. Flatten backing chains before use.
+By default, each guest reads from that image and writes changes to its
+own temporary qcow2 overlay under `/var/tmp`. Several guests can share
+the same base image. Keep it in place and unchanged until they all stop.
+Containernet holds a shared lock to prevent a persistent VM from writing
+to the base, but other tools can ignore the lock.
+
+If you need to update the base while guests run, use `reflink=True`
+or pass `--reflink` to the example. Each guest gets an independent
+copy-on-write clone in the original format. The shared lock ends when
+cloning finishes. The image and `/var/tmp/containernet-vms` must be on
+the same filesystem with reflink support. If cloning fails, startup
+stops without making a full copy.
+
 For guest commands, prepare Ubuntu or Debian with cloud-init, systemd,
 GNU timeout and the `qemu-guest-agent` package. QEMU uses the standard
 virtio-serial port `org.qemu.guest_agent.0`. Cloud Hypervisor uses
@@ -110,7 +123,8 @@ lab is running, add its links and call `vm.start()`. Use
 | `backend='qemu'` | Direct QEMU/KVM. Use `'cloud-hypervisor'` for Cloud Hypervisor. Both require KVM. |
 | `gui=False` | Set to `True` on QEMU to add VGA, a USB tablet and a private VNC socket. |
 | `cpus=2`, `memory=1024` | vCPUs and RAM in MiB per guest. |
-| `persistent=False` | Make a private writable copy with a reflink or sparse copy. Allow space under `/var/tmp` for each copy and guest writes. With `True`, take an exclusive lock and write directly to the supplied image. Keep a backup. |
+| `persistent=False` | Discard the overlay when the VM stops. Allow space under `/var/tmp` for each guest's writes. With `True`, take an exclusive lock and write directly to the supplied image. Keep a backup. |
+| `reflink=False` | Set to `True` to use a disposable filesystem clone in place of the overlay. Incompatible with `persistent=True`. |
 | `seed=True` | Generate a NoCloud FAT disk labelled `cidata`. Pass a path for an existing raw seed disk, or `False` for none. |
 | `username`, `sshKeys` | Optional cloud-init user name and list of SSH public key strings. The node name becomes the guest hostname. |
 | `agent` | Defaults to enabled with a generated Linux seed. A supplied seed or prepared guest can opt in with `agent=True` if it starts qemu-ga itself. |

@@ -9,10 +9,11 @@ from mininet.net import Containernet
 from mininet.node import OVSBridge
 
 
-def run( image, backend='qemu', gui=False ):
+def run( image, backend='qemu', gui=False, reflink=False ):
     net = Containernet( controller=None, switch=OVSBridge, dockerNetMode='none' )
     try:
-        vm = net.addVM( 'vm1', image=image, backend=backend, gui=gui, ip='10.0.0.10/24' )
+        vm = net.addVM( 'vm1', image=image, backend=backend, gui=gui,
+                        reflink=reflink, ip='10.0.0.10/24' )
         peer = net.addDocker( 'd1', dimage='containernet_example:debian13', ip='10.0.0.20/24' )
         switch = net.addSwitch( 's1' )
         net.addLink( vm, switch )
@@ -32,5 +33,6 @@ if __name__ == '__main__':
     parser.add_argument( 'image', help='UEFI cloud image (standalone raw or qcow2)' )
     parser.add_argument( '--backend', choices=( 'qemu', 'cloud-hypervisor' ), default='qemu' )
     parser.add_argument( '--gui', action='store_true', help='enable a private QEMU VNC console' )
+    parser.add_argument( '--reflink', action='store_true', help='require a native filesystem clone' )
     setLogLevel( 'info' )
     run( **vars( parser.parse_args() ) )

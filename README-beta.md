@@ -381,7 +381,7 @@ For its lab, the cleanup removes these parts:
 
 - Each marked workload cgroup and its processes, including the node shell, `util/m` sessions and detached daemons. Cleanup leaves unmarked cgroups in place.
 - The shells and descendants of exempt nodes and older labs without workload cgroups. Cleanup follows the process tree for these shells.
-- Integrated VM processes and their temporary files, including disposable disk copies. Cleanup leaves the supplied images and externally managed VMs in place. If the Python script is still running, call `net.stop()` to release its disk locks and lab id.
+- Integrated VM processes and their temporary files, including disposable disk overlays. Cleanup leaves the supplied images and externally managed VMs in place. If the Python script is still running, call `net.stop()` to release its disk locks and lab id.
 - The log files of the lab in `/var/log/mininet`, and the directory when it is empty.
 - The X11 tunnels of the lab and their cookie files in `/tmp`. The tunnels let a node open a graphical window, for example an `xterm`.
 - The Open vSwitch bridges that Containernet created for the lab. Containernet marks each of its bridges with the key `external-ids:containernet`, and a bridge of a lab with an id also with `external-ids:containernet-lab=<id>`.
@@ -469,7 +469,10 @@ Version 4 can boot integrated VMs and attach the networks of external VMs to the
 An integrated VM is a native lab node. It requires KVM on the lab machine.
 Use `net.addVM('vm1', image='/path/to/guest.qcow2', ip='10.0.0.10/24')`
 and connect it with `net.addLink()` before `net.start()`. A VM defaults
-to direct QEMU/KVM, two vCPUs, 1 GiB RAM and a disposable copy of the disk.
+to direct QEMU/KVM, two vCPUs, 1 GiB RAM and a disposable disk overlay.
+Keep the base image in place and unchanged while overlays use it.
+For an independent disposable clone, set `reflink=True` on a filesystem
+that supports reflinks and holds both the image and the VM directory.
 With QEMU, set `gui=True` for a private [VNC console](doc/vm-integration.md#graphical-console).
 Use `backend='cloud-hypervisor'` to select Cloud Hypervisor. Managed
 Linux guests need cloud-init and qemu-guest-agent in the image.

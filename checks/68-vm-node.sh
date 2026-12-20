@@ -20,6 +20,7 @@ fetch https://snapshot.debian.org/file/fae9bf7300dda2f58f7b7e59941f20bfb25d324f 
     7d7d6be6a52d6ea21eabdb78f686e4bb886f933171d33f5f3cf3cf2390343abd sha256sum
 
 cat > "$CHECK_DIR/guest.py" <<'PY'
+import fcntl
 import hashlib
 import json
 import os
@@ -244,8 +245,11 @@ if len(sys.argv) > 1:
     interrupt(sys.argv[1])
 print('== Prepare a persistent guest')
 prepare()
-for first, second in [('qemu', 'cloud-hypervisor'), ('cloud-hypervisor', 'qemu')]:
-    print('== Boot two copies', first, second)
+base = image
+raw = work / 'base.raw'
+subprocess.run(['qemu-img', 'convert', '-f', 'qcow2', '-O', 'raw', base, raw], check=True)
+for image, first, second in [(base, 'qemu', 'cloud-hypervisor'), (raw, 'cloud-hypervisor', 'qemu')]:
+    print('== Boot two overlays', image, first, second)
     exercise(first, second)
     externalCleanup(first)
 print('== Recover a stopped lab driver without disturbing another hypervisor')
@@ -256,7 +260,14 @@ with subprocess.Popen(['/usr/local/bin/cloud-hypervisor', '--api-socket', 'path=
         for backend in ('qemu', 'cloud-hypervisor'):
             subprocess.run([sys.executable, __file__, backend], check=True)
             assert foreign.poll() is None and (work / 'foreign').is_socket()
-            subprocess.run(['mn', '-c'], check=True)
+            with base.open('rb') as disk:
+                try:
+                    fcntl.flock(disk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    raise AssertionError('lost base lock when the lab driver exited')
+                except BlockingIOError:
+                    pass
+                subprocess.run(['mn', '-c'], check=True)
+                fcntl.flock(disk, fcntl.LOCK_EX | fcntl.LOCK_NB)
             assert foreign.poll() is None
             assert not Path((work / 'group').read_text()).exists()
             assert not Path((work / 'left').read_text()).exists() and '' not in vmLabs()
