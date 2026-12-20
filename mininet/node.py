@@ -112,6 +112,17 @@ def _disableEcho( fd ):
     termios.tcsetattr( fd, termios.TCSANOW, attrs )
 
 
+class _PrivatePopen( Popen ):
+    "Kill the command with its waiting mnexec, even after a credential change."
+
+    def kill( self ):
+        if self.poll() is None:
+            try:
+                os.killpg( self.pid, signal.SIGKILL )
+            except ProcessLookupError:
+                pass
+
+
 class Node:
     """A virtual network node is simply a shell in a network namespace.
        We communicate with it using pipes."""
@@ -361,13 +372,13 @@ class Node:
         for directory in self.privateDirs:
             run( 'umount', directory[ 0 ] if isinstance( directory, tuple ) else directory )
 
-    def _popen( self, cmd, **params ):
+    def _popen( self, cmd, process=Popen, **params ):
         """Internal method: spawn and return a process
             cmd: command to run (list)
             params: parameters to Popen()"""
         # Leave this is as an instance method for now
         assert self
-        popen = Popen( cmd, **params )
+        popen = process( cmd, **params )
         debug( '_popen', cmd, popen.pid, '\n' )
         return popen
 
@@ -617,7 +628,12 @@ class Node:
             cmd = [ shell, '-c' ] + [ ' '.join( cmd ) ]
         mncmd = defaults.pop( 'mncmd', None )
         if mncmd is None:
-            mncmd = self.mnexec() + [ '-da', str( self.pid ) ]
+            if self.privatePids:
+                # Create the command's group before Popen returns, even for an immediate kill().
+                defaults.update( process=_PrivatePopen, start_new_session=True )
+                mncmd = self.mnexec() + [ '-a', str( self.pid ) ]
+            else:
+                mncmd = self.mnexec() + [ '-da', str( self.pid ) ]
         elif self._managed:
             if mncmd and mncmd[ 0 ] == 'mnexec':
                 mncmd = mncmd[ 1: ]
