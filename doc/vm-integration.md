@@ -211,7 +211,9 @@ require a prepared disk with `image=`.
 such as the entrypoint, command, environment, user and working directory
 are absent. Start programs explicitly with guest commands, which run as
 guest root. A small init runs the vsock agent and provides a shell,
-networking and file tools under `/run/cnet`. It mounts the guest's own
+networking and file tools under `/run/cnet`. Containernet uses those tools
+for network setup and file transfers. Commands you run with `cmd()` or
+`pexec()` still find the image's programs first. Init mounts the guest's own
 `/dev`, `/proc`, `/sys` and `/run`. Images must leave these paths available
 as directories. Serial output shows boot diagnostics. The bundle provides
 no login service.

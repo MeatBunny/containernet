@@ -1130,6 +1130,11 @@ class MicroVM( CloudHypervisor ):
         self.initramfs = _file( initramfs ) if initramfs is not None else None
         super().__init__( name, image, cpus=cpus, memory=memory, seed=False, agent=agent, **params )
 
+    def _checkedGuest( self, command, deadline ):
+        if self.converted:
+            command = 'PATH=/run/cnet/bin; ' + _shell( ( command, ) )
+        return super()._checkedGuest( command, deadline )
+
     def _ready( self, deadline ):
         super()._ready( deadline )
         if self.converted:
@@ -1142,7 +1147,7 @@ class MicroVM( CloudHypervisor ):
         deadline = monotonic() + 2
         with self._agent( deadline ) as sock:
             _rpc( sock, deadline, 'guest-exec',
-                  dict( path=self.guestShell, arg=[ '-c', 'sleep 0.1; kill -USR2 1' ] ) )
+                  dict( path=self.guestShell, arg=[ '-c', '/run/cnet/bin/sleep 0.1; kill -USR2 1' ] ) )
 
 
 class QEMU( VM ):

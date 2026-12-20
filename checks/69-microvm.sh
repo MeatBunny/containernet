@@ -60,6 +60,9 @@ try:
     print('Two guests responding after', monotonic() - start, 'seconds')
     assert first.pexec('ping -n -c1 -W2 ' + other.IP())[2] == 0
     assert first.cmd('cat /sys/class/net/eth0/mtu').strip() == '1400'
+    # Image commands still take precedence for users, even when unsuitable for lab setup.
+    assert first.pexec('for tool in sh ip mv rm ln; do /bin/ln -s /bin/false /usr/local/bin/$tool || exit 1; done')[2] == 0
+    assert first.pexec('ip -br address')[2] == 1
     source = image.parent / 'input'
     source.write_bytes(bytes(range(256)) * 2048)
     first.copyTo(source, '/private')
