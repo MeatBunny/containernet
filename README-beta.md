@@ -478,9 +478,12 @@ Use `backend='qemu'` to run QEMU and add `gui=True` for a private
 Managed Linux guests need cloud-init and qemu-guest-agent in the image.
 Prepared [Windows guests](doc/vm-integration.md#windows-guest-commands)
 use the QEMU Guest Agent on COM1 and need `cnet-timeout.exe` for guest commands.
-See [the VM guide](doc/vm-integration.md#native-vm-nodes) for disk
-preparation, serial access, hotplug and cleanup. The runnable example
-is [examples/chvm.py](examples/chvm.py).
+Use `console vm1` for [serial access](doc/vm-integration.md#interactive-consoles)
+or `vnc vm1` for a graphical QEMU guest. The agent supports
+[file transfers](doc/vm-integration.md#guest-commands-and-files) with
+`vm.copyTo()` and `vm.copyFrom()`, [interface discovery and live IP
+changes](doc/vm-integration.md#networking-and-access). Try the
+[example](examples/chvm.py) with a [prepared image](doc/vm-integration.md#prepare-a-disk).
 
 ### Devices of the machine and VMs on a lab switch
 
