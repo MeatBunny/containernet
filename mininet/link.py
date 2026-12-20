@@ -510,13 +510,16 @@ class Link:
         if not cls2:
             cls2 = intf
 
-        intf1 = cls1( name=intfName1, node=node1,
-                      link=self, mac=addr1, **params1  )
-        intf2 = cls2( name=intfName2, node=node2,
-                      link=self, mac=addr2, **params2 )
-
-        # All we are is dust in the wind, and our two interfaces
-        self.intf1, self.intf2 = intf1, intf2
+        try:
+            self.intf1 = cls1( name=intfName1, node=node1, link=self, mac=addr1, **params1 )
+            self.intf2 = cls2( name=intfName2, node=node2, link=self, mac=addr2, **params2 )
+        except BaseException:
+            # An interface registers with its node before config() can fail.
+            for node, name in ( ( node1, intfName1 ), ( node2, intfName2 ) ):
+                intf = node.nameToIntf.get( name )
+                if intf is not None and intf.link is self:
+                    intf.delete()
+            raise
 
     # pylint: enable=too-many-branches
 

@@ -164,6 +164,11 @@ def testVMRequests( tmp_path ):
     try:
         vm = net.addVM( 'vm1', image, executable='/bin/false', firmware=image )
         peer = net.addHost( 'h1' )
+        for nodes, params in ( ( ( peer, vm ), dict( params2=dict( ip='fe80::1%eth0/64' ) ) ),
+                               ( ( vm, peer ), dict( params1=dict( ip='192.0.2.1/33' ) ) ) ):
+            with pytest.raises( ValueError ):
+                net.addLink( *nodes, **params )
+            assert not net.links and not peer.intfs and not vm.intfs
         first = net.addLink( peer, vm ).intf2
         second = net.addLink( vm, peer, params1=dict( ip=None ) ).intf1
         spare = net.addLink( peer, vm, params2=dict( ip='192.0.2.2/24', managed=False ) ).intf2
