@@ -268,18 +268,13 @@ class Mininet:
         self.nameToNode[ name ] = h
         return h
 
-    def removeHost( self, name, **params):
-        """
-        Remove a host from the network at runtime.
-        """
-        if not isinstance( name, str ) and name is not None:
-            name = name.name  # if we get a host object
-        try:
-            h = self.get(name)
-        except Exception:
-            error("Host: %s not found. Cannot remove it.\n" % name)
+    def removeHost( self, name, **params ):
+        "Remove a host by name or by its original object."
+        h = self.nameToNode.get( name ) if isinstance( name, str ) else name
+        if h is None:
+            error( "Host: %s not found. Cannot remove it.\n" % name )
             return False
-        if h not in self.hosts:
+        if not any( h is host for host in self.hosts ):
             return False
         self.delHost( h )
         return h not in self.hosts
@@ -288,17 +283,19 @@ class Mininet:
         """Delete node
            node: node to delete
            nodes: optional list to delete from (e.g. self.hosts)"""
-        if nodes is None:
-            nodes = ( self.hosts if node in self.hosts else
-                      ( self.switches if node in self.switches else
-                        ( self.controllers if node in self.controllers else
-                          [] ) ) )
+        for group in self.hosts, self.switches, self.controllers:
+            if ( ( nodes is None or nodes is group ) and
+                 self.nameToNode.get( node.name ) is node and node in group ):
+                nodes = group
+                break
+        else:
+            raise ValueError( 'Node does not belong to this network' )
         for link in list( self.links ):
-            if node in ( link.intf1.node, link.intf2.node ):
+            if node is link.intf1.node or node is link.intf2.node:
                 self.delLink( link )
         if node.stop( deleteIntfs=True ) is False:
             return
-        if node in self.switches:
+        if nodes is self.switches:
             node.terminate()
         nodes.remove( node )
         del self.nameToNode[ node.name ]
@@ -371,7 +368,7 @@ class Mininet:
         """Delete a controller
            Warning - does not reconfigure switches, so they
            may still attempt to connect to it!"""
-        self.delNode( controller )
+        self.delNode( controller, nodes=self.controllers )
 
     def addNAT( self, name='nat0', connect=True, inNamespace=False,
                 **params):
@@ -542,6 +539,8 @@ class Mininet:
 
     def delLink( self, link ):
         "Remove a link from this network"
+        if not any( link is current for current in self.links ):
+            raise ValueError( 'Link does not belong to this network' )
         for intf in ( link.intf1, link.intf2 ):
             if intf and isinstance( intf.node, VM ):
                 intf.node.detachNIC( intf )

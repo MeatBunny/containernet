@@ -74,6 +74,38 @@ class testNet( unittest.TestCase ):
         finally:
             net.stop()
 
+    def testForeignRemoval( self ):
+        "A node or link of another lab stays intact, even with the same names."
+        left = Mininet( lab='ab', controller=None )
+        self.addCleanup( left.stop )
+        right = Mininet( lab='cd', controller=None )
+        self.addCleanup( right.stop )
+        local = left.addHost( 'h1' )
+        other = right.addHost( 'h1' )
+        link = right.addLink( other, right.addHost( 'h2' ) )
+        with self.subTest( method='removeHost' ):
+            self.assertFalse( left.removeHost( other ) )
+            self.assertIs( left[ 'h1' ], local )
+        with self.subTest( method='delLink' ):
+            with self.assertRaises( ValueError ):
+                left.delLink( link )
+            self.assertIs( link.intf1.node, other )
+        with self.subTest( method='delHost' ):
+            with self.assertRaises( ValueError ):
+                left.delHost( other )
+            self.assertIsNone( other.shell.poll() )
+
+    def testStaleHostRemoval( self ):
+        "An old host reference cannot remove its replacement."
+        net = Mininet( lab='ab', controller=None )
+        self.addCleanup( net.stop )
+        old = net.addHost( 'h1' )
+        self.assertTrue( net.removeHost( old ) )
+        new = net.addHost( 'h1' )
+        self.assertFalse( net.removeHost( old ) )
+        self.assertIs( net[ 'h1' ], new )
+        self.assertIsNone( new.shell.poll() )
+
     def testStopTwice( self ):
         "A second stop() does nothing"
         net = self.lab()
