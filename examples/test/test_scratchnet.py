@@ -11,7 +11,7 @@ from mininet.clean import cleanup
 from mininet.cgroup import cgroupLabs
 from mininet.examples.scratchnet import scratchNet
 from mininet.node import Node
-from mininet.util import quietRun
+from mininet.util import errFail, quietRun
 
 class testScratchNet( unittest.TestCase ):
 
@@ -34,6 +34,16 @@ class testScratchNet( unittest.TestCase ):
             scratchNet()
             self.assertEqual( set( Node.outToNode ), before )
             self.assertNotIn( '', cgroupLabs() )
+
+    def testOccupiedBridge( self ):
+        "An existing bridge with the example's name survives unchanged."
+        errFail( 'ovs-vsctl add-br dp0' )
+        self.addCleanup( quietRun, 'ovs-vsctl --if-exists del-br dp0' )
+        query = 'ovs-vsctl get Bridge dp0 _uuid'
+        before = errFail( query )[ 0 ]
+        with self.assertRaisesRegex( RuntimeError, 'dp0' ):
+            scratchNet()
+        self.assertEqual( errFail( query )[ 0 ], before )
 
     def testCleanupRemovesBridge( self ):
         "mn -c removes the bridge dp0 of a scratchnet.py that did not end"

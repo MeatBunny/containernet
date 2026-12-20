@@ -45,9 +45,11 @@ def scratchNet( cname='ovs-testcontroller', cargs='-v ptcp:6633' ):
 
         info( "*** Starting network using Open vSwitch\n" )
         controller.cmd( cname + ' ' + cargs + '&' )
-        switch.cmd( 'ovs-vsctl del-br dp0' )
         # The mark of a bridge of Containernet: mn -c removes only these
-        switch.cmd( 'ovs-vsctl add-br dp0 -- br-set-external-id dp0 containernet dp0' )
+        _, err, rc = switch.pexec(
+            'ovs-vsctl add-br dp0 -- br-set-external-id dp0 containernet dp0' )
+        if rc:
+            raise RuntimeError( 'Cannot create bridge dp0: ' + err.strip() )
         close.callback( switch.cmd, 'ovs-vsctl --if-exists del-br dp0' )
         for intf in switch.intfs.values():
             switch.cmd( 'ovs-vsctl add-port dp0 %s\n' % intf )
