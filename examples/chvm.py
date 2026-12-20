@@ -21,6 +21,7 @@ def run( image, backend='cloud-hypervisor', gui=False, reflink=False ):
         net.start()
         if vm.vncSocket:
             print( 'VNC socket', vm.vncSocket )
+        print( 'Guest interfaces', vm.guestInterfaces() )
         print( vm.cmd( 'uname -a' ) )
         net.ping( [ vm, peer ], timeout=2 )
         CLI( net )
