@@ -38,6 +38,29 @@ def testRunFailure( interactive, failure ):
         net.stop()
 
 
+def testBusyHost():
+    "A callback can fail while a linked host has a command in flight."
+    net = Mininet( lab='ab', controller=None )
+    host = net.addHost( 'h1', privateDirs=[ '/tmp' ] )
+    try:
+        net.addLink( host, net.addHost( 'h2' ) )
+
+        def fail():
+            host.sendCmd( 'sleep 60' )
+            raise RuntimeError( 'interrupted' )
+
+        with patch( 'mininet.node.sleep', side_effect=AssertionError( 'busy shell' ) ):
+            with pytest.raises( RuntimeError, match='interrupted' ):
+                net.run( fail )
+        assert net.stopped and not Path( host.cgroupPath ).exists()
+        Mininet( lab='ab', controller=None ).stop()
+    finally:
+        if host.shell and host.waiting:
+            host.sendInt()
+            host.waitOutput()
+        net.stop()
+
+
 def testStoppedNetwork():
     "The final stop closes all allocation paths before they acquire resources."
     net = Containernet( controller=None )
