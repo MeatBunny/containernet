@@ -259,16 +259,12 @@ class Mininet:
                                   '/%s' % self.prefixLen }
         if self.autoSetMacs:
             defaults[ 'mac' ] = macColonHex( self.nextIP )
-        pin = self.autoPinCpus and 'cores' not in params
-        if pin:
-            defaults[ 'cores' ] = dict( index=self.nextCore )
         self.nextIP += 1
         defaults.update( params )
         if not cls:
             cls = self.host
-        h = createNode( self, cls, name, **defaults )
-        if pin and h.cgroupPath:
-            self.nextCore += 1
+        pin = self.autoPinCpus and 'cores' not in params
+        h = createNode( self, cls, name, _autoPin=pin, **defaults )
         self.hosts.append( h )
         self.nameToNode[ name ] = h
         return h

@@ -6,10 +6,11 @@ from unittest.mock import patch
 
 import pytest
 
+from mininet.mn import HOSTS
 from mininet.net import Mininet
-from mininet.node import CPULimitedHost
+from mininet.node import CPULimitedHost, Host
 from mininet.nodelib import NAT
-from mininet.util import numCores
+from mininet.util import custom, customClass, numCores
 from mininet.vm import QEMU
 
 
@@ -20,6 +21,34 @@ def net():
         yield network
     finally:
         network.stop()
+
+
+@pytest.mark.parametrize( 'factory', [ 'proc', 'cfs', 'custom' ] )
+def testExplicitPinning( net, factory ):
+    "An explicit CLI or factory CPU wins and takes no automatic turn."
+    allowed = os.sched_getaffinity( net.addHost( 'base' ).pid )
+    core = max( allowed )
+    net.autoPinCpus = True
+    cls = ( custom( Host, cores=core ) if factory == 'custom' else
+            customClass( HOSTS, '%s,cores=%d' % ( factory, core ), 'host' ) )
+    fixed = net.addHost( 'fixed', cls=cls )
+    assert os.sched_getaffinity( fixed.pid ) == { core }
+    assert net.nextCore == 0
+    auto = net.addHost( 'auto' )
+    assert os.sched_getaffinity( auto.pid ) == { min( allowed ) }
+    assert net.nextCore == 1
+
+
+def testFailedPinningTurn( net ):
+    "A factory that fails after creating its host takes no turn."
+    def fail( name, **params ):
+        Host( name, **params )
+        raise RuntimeError( 'factory failed' )
+
+    net.autoPinCpus = True
+    with pytest.raises( RuntimeError, match='factory failed' ):
+        net.addHost( 'h1', cls=fail )
+    assert net.nextCore == 0
 
 
 def testRestrictedPinning( net ):

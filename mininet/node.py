@@ -70,11 +70,11 @@ from mininet.link import Link, Intf, TCIntf, OVSIntf
 _construction = ContextVar( 'construction', default=None )
 
 
-def createNode( net, factory, /, *args, **params ):
+def createNode( net, factory, /, *args, _autoPin=False, **params ):
     """Pass the lab to Node even through factories that take only a name.
        Roll back if the factory raises after creating the node."""
     with ExitStack() as rollback:
-        token = _construction.set( ( net, rollback ) )
+        token = _construction.set( ( net, rollback, _autoPin ) )
         try:
             node = factory( *args, **params )
             if net is not None and node is not None:
@@ -183,13 +183,18 @@ class Node:
         self.cgroupPath = None
         self._terminated = False
         self.period_us, self.sched = period_us, sched
-        net, rollback = _construction.get()
+        net, rollback, autoPin = _construction.get()
         rollback.callback( self._releaseGroup )
         rollback.callback( self.cleanup )
         if self._managed:
             self._checkSched( sched )
             owner = net._owner if net is not None else None
             self.cgroupPath = cgroup.createGroup( self.lab, self.name, owner )
+            # Only now have CLI and factory defaults supplied any explicit cores.
+            if autoPin and cores is None:
+                cores = dict( index=net.nextCore )
+                rollback.callback( setattr, net, 'nextCore', net.nextCore )
+                net.nextCore += 1
             self._configureCPU( cpu, cores )
         self.startShell()
         self.mountPrivateDirs()
