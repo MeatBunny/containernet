@@ -264,6 +264,8 @@ class Mininet:
             cls = self.host
         pin = self.autoPinCpus and 'cores' not in params
         h = createNode( self, cls, name, _autoPin=pin, **defaults )
+        if isinstance( h, VM ):
+            h.autoIP = 'ip' not in params
         self.hosts.append( h )
         self.nameToNode[ name ] = h
         return h
@@ -483,9 +485,14 @@ class Mininet:
                 if not node.intfs:
                     if node.params.get( 'mac' ):
                         options.setdefault( 'addr' + side, node.params[ 'mac' ] )
+                    if node.autoIP and 'ip' not in end and 'ip' not in options:
+                        end[ '_autoIP' ] = True
                     end.setdefault( 'ip', node.params.get( 'ip' ) )
+                    if 'mtu' in node.params:
+                        end.setdefault( 'mtu', node.params[ 'mtu' ] )
                     options[ 'params' + side ] = end
-                options.setdefault( 'addr' + side, node.guestMac( port ) )
+                mac = options.setdefault( 'addr' + side, node.guestMac( port ) )
+                node._checkMac( mac )
         # Set default MAC - this should probably be in Link
         options.setdefault( 'addr1', self.randMac() )
         options.setdefault( 'addr2', self.randMac() )

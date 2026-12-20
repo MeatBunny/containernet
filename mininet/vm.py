@@ -203,6 +203,24 @@ WantedBy=multi-user.target
 """
 
 
+_LINUX_NIC = """
+dev=$1 mac=$2 mtu=$3 old=$4 new=$5
+read -r actual < "/sys/class/net/$dev/address"
+[ "$actual" = "$mac" ] || { echo "Guest MAC changed to $actual" >&2; exit 1; }
+if [ -n "$mtu" ]; then
+    ip link set dev "$dev" mtu "$mtu"
+    read -r actual < "/sys/class/net/$dev/mtu"
+    [ "$actual" = "$mtu" ] || { echo "Expected MTU $mtu, observed $actual" >&2; exit 1; }
+fi
+if [ -n "$new" ]; then ip link set dev "$dev" up; fi
+if [ -n "$old" ]; then ip address del "$old" dev "$dev"; fi
+if [ -n "$new" ] && ! ip address add "$new" dev "$dev"; then
+    if [ -n "$old" ]; then ip address add "$old" dev "$dev"; fi
+    exit 1
+fi
+"""
+
+
 def _shell( args ):
     if len( args ) == 1 and isinstance( args[ 0 ], ( list, tuple ) ):
         return shlex.join( [ str( arg ) for arg in args[ 0 ] ] )
@@ -263,6 +281,8 @@ def seedFiles( hostname, interfaces, username=None, sshKeys=(), agent=True,
         user[ 'ssh_authorized_keys' ] = [ sshKeys ] if isinstance( sshKeys, str ) else list( sshKeys )
     ethernets = {}
     for nic in interfaces:
+        if not nic.get( 'managed', True ):
+            continue
         config = { 'match': { 'macaddress': nic[ 'mac' ] }, 'mtu': nic[ 'mtu' ] }
         if nic.get( 'ip' ):
             config[ 'addresses' ] = [ str( ipaddress.ip_interface( nic[ 'ip' ] ) ) ]
@@ -302,15 +322,39 @@ def _connect( path, timeout ):
 class VMIntf( TCIntf ):
     "Keep the guest address in the topology and off the namespace veth."
 
+    requestedIP = False
+    assignedIP = None
+
     def setIP( self, ipstr, prefixLen=8, overwrite=True ):
         address = ipstr if '/' in ipstr else '%s/%s' % ( ipstr, prefixLen )
         interface = ipaddress.ip_interface( address )
+        if getattr( interface, 'scope_id', None ):
+            raise ValueError( 'Use an unscoped guest IP address' )
+        # Link construction precedes tap creation even on a running VM.
+        if self.node.process and self in self.node.taps:
+            self.node._requireAgent()
+            if not self.params.get( 'managed', True ):
+                raise RuntimeError( 'Cannot set an IP on an unmanaged interface' )
+            self.node._applyNIC( self, monotonic() + self.node.commandTimeout,
+                                 str( interface ), overwrite=overwrite )
+        elif self.node.process and self not in self.node.ports:
+            raise ValueError( 'Detached VM interface' )
+        self.requestedIP = not self.params.pop( '_autoIP', False )
         self.ip = str( interface.ip )
         self.prefixLen = interface.network.prefixlen
         return ''
 
     def updateIP( self ):
         return self.ip
+
+    def setMAC( self, macstr ):
+        if self.node.process:
+            raise RuntimeError( 'Cannot change a running VM interface MAC' )
+        self.node._checkMac( macstr, self )
+        return super().setMAC( macstr )
+
+    def updateMAC( self ):
+        return self.mac
 
     def updateAddr( self ):
         return self.ip, self.mac
@@ -319,6 +363,8 @@ class VMIntf( TCIntf ):
 class VM( Node ):
     """A KVM guest. The private shell holds the namespaces, while the
        guest and the host side of the link use separate command paths."""
+
+    autoIP = False
 
     def __init__( self, name, image, cpus=2, memory=1024, persistent=False,
                   firmware=None, executable=None, seed=True,
@@ -399,7 +445,7 @@ class VM( Node ):
         raise TimeoutError( '%s timed out waiting for %s. %s' % ( self.name, description, reason ) )
 
     def config( self, **params ):
-        "Guest addresses are set in the seed. Only bring up loopback here."
+        "Guest addresses are set at boot. Only bring up loopback here."
         self._net( 'ip', 'link', 'set', 'lo', 'up' )
         return {}
 
@@ -416,6 +462,151 @@ class VM( Node ):
         "Use a stable locally administered address for each lab, node and port."
         key = ( '%s:%d' % ( self.labName, port ) ).encode()
         return '02:' + hashlib.blake2s( key, digest_size=5 ).digest().hex( ':' )
+
+    def _checkMac( self, mac, intf=None ):
+        if not isinstance( mac, str ) or not re.fullmatch( r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}', mac ):
+            raise ValueError( 'Expected a colon-separated VM MAC address' )
+        if any( link.mac.lower() == mac.lower() for link in self.intfList() if link is not intf ):
+            raise ValueError( 'Duplicate VM MAC address ' + mac )
+
+    def _observed( self, intfs, deadline ):
+        "Resolve only unique MACs from a fresh agent snapshot."
+        with self._agent( deadline ) as sock:
+            records = _rpc( sock, deadline, 'guest-network-get-interfaces' )
+        result = {}
+        for intf in intfs:
+            mac = intf.mac.lower()
+            matches = [ nic for nic in records
+                        if nic.get( 'hardware-address', '' ).lower().replace( '-', ':' ) == mac ]
+            if not matches:
+                continue
+            if len( matches ) != 1:
+                raise RuntimeError( 'Ambiguous guest MAC address ' + mac )
+            nic = matches[ 0 ]
+            addresses = [ str( ipaddress.ip_interface( '%s/%s' % ( addr[ 'ip-address' ], addr[ 'prefix' ] ) ) )
+                          for addr in nic.get( 'ip-addresses', [] ) ]
+            result[ intf.name ] = dict( name=nic[ 'name' ], mac=mac, addresses=addresses )
+        return result
+
+    def guestInterfaces( self, intf=None, timeout=None ):
+        "Return observed guest names, MACs and CIDRs for all lab links or one."
+        self._requireAgent()
+        intfs = self.intfList() if intf is None else [ self.intf( intf ) ]
+        for link in intfs:
+            if link not in self.taps:
+                raise ValueError( 'Detached VM interface' )
+        seconds = self.commandTimeout if timeout is None else _timeout( timeout )
+        result = self._observed( intfs, monotonic() + seconds )
+        for link in intfs:
+            if link.name not in result:
+                raise RuntimeError( 'No guest interface with MAC ' + link.mac )
+        return result if intf is None else result[ intfs[ 0 ].name ]
+
+    def _configureNIC( self, intf, deadline ):
+        "Leave unrequested fields, DHCP and unmanaged links to the guest."
+        ip = '%s/%s' % ( intf.ip, intf.prefixLen ) if intf.requestedIP else None
+        mtu = intf.params.get( 'mtu' )
+        if intf.params.get( 'managed', True ) and ( ip or mtu is not None ):
+            self._requireAgent()
+            self._applyNIC( intf, deadline, ip, mtu )
+
+    def _applyNIC( self, intf, deadline, ip, mtu=None, overwrite=True ):
+        "Wait for a newly visible NIC, configure it, then verify by MAC."
+        if intf in self.removing:
+            raise RuntimeError( 'VM interface removal is pending' )
+        nic = {}
+
+        def visible( _timeout ):
+            nic.update( self._observed( [ intf ], deadline ).get( intf.name, {} ) )
+            return bool( nic )
+
+        self._wait( visible, deadline, 'guest MAC ' + intf.mac )
+        addresses = nic[ 'addresses' ]
+        old = intf.assignedIP if ip and overwrite and intf.assignedIP != ip else None
+        if old not in addresses:
+            old = None
+        add = ip if ip not in addresses else None
+        if not ( old or add ) and mtu is None:
+            if intf.assignedIP != ip:
+                intf.assignedIP = None
+            return
+        if mtu is not None:
+            mtu = int( mtu )
+        try:
+            if self.windows:
+                family = 'IPv6' if ip and ':' in ip else 'IPv4'
+                self._windowsNIC( nic[ 'mac' ], add, old, mtu, family, deadline )
+            else:
+                self._linuxNIC( nic, add, old, mtu, deadline )
+        except RuntimeError as exc:
+            observed = self._observed( [ intf ], deadline )
+            # udev can rename a hotplugged NIC between discovery and the first write.
+            renamed = observed.get( intf.name )
+            if self.windows or old or not renamed or renamed[ 'name' ] == nic[ 'name' ]:
+                raise RuntimeError( '%s. Observed %s' % ( exc, observed ) ) from exc
+            self._linuxNIC( renamed, add, None, mtu, deadline )
+        observed = self._observed( [ intf ], deadline ).get( intf.name )
+        if ( not observed or ( ip and ip not in observed[ 'addresses' ] )
+                or ( old and old in observed[ 'addresses' ] ) ):
+            raise RuntimeError( 'Guest configuration failed for %s. Observed %s' %
+                                ( intf.name, observed ) )
+        if ip and ip != intf.assignedIP:
+            intf.assignedIP = add  # Never claim an address already supplied by the guest.
+
+    def _linuxNIC( self, nic, add, old, mtu, deadline ):
+        dev = nic[ 'name' ]
+        if not dev or '/' in dev or dev in ( '.', '..' ):
+            raise RuntimeError( 'Invalid guest interface name' )
+        if old:
+            # Removing a Linux primary can also remove its secondary addresses.
+            network = ipaddress.ip_interface( old ).network
+            if network.version == 4 and any( ipaddress.ip_interface( addr ).ip in network
+                                             for addr in nic[ 'addresses' ] if addr != old ):
+                raise RuntimeError( 'Cannot safely remove %s with other addresses on its subnet' % old )
+        self._checkedGuest( [ 'sh', '-ec', _LINUX_NIC, 'nic', dev, nic[ 'mac' ],
+                              str( mtu ) if mtu is not None else '', old or '', add or '' ], deadline )
+
+    def _windowsNIC( self, mac, add, old, mtu, family, deadline ):
+        # Only canonical MAC, address and integer literals enter the script.
+        mac = bytes.fromhex( mac.replace( ':', '' ) ).hex( '-' )
+        script = [
+            f"$nic = @(Get-NetAdapter | Where-Object {{ $_.MacAddress -eq '{mac}' }})",
+            "if ($nic.Count -ne 1) { throw 'Expected one adapter by MAC' }",
+            '$i = $nic[0].ifIndex'
+        ]
+        if mtu is not None:
+            script += [
+                f'Set-NetIPInterface -InterfaceIndex $i -AddressFamily {family} '
+                f'-NlMtuBytes {mtu} -PolicyStore ActiveStore',
+                f'$actual = (Get-NetIPInterface -InterfaceIndex $i -AddressFamily {family}).NlMtu',
+                f'if ($actual -ne {mtu}) {{ throw "Expected MTU {mtu}, observed $actual" }}'
+            ]
+
+        def create( cidr ):
+            address, prefix = cidr.split( '/' )
+            return ( 'New-NetIPAddress -InterfaceIndex $i -PolicyStore ActiveStore '
+                     f"-IPAddress '{address}' -PrefixLength {prefix} | Out-Null" )
+
+        if old:
+            script.append( 'Remove-NetIPAddress -InterfaceIndex $i -PolicyStore ActiveStore '
+                           f"-IPAddress '{old.split( '/' )[ 0 ]}' -Confirm:$false" )
+        if add:
+            # The agent lists tentative addresses before Windows can send traffic.
+            address = add.split( '/' )[ 0 ]
+            configure = '\n'.join( [
+                create( add ),
+                'do {',
+                f"  $state = (Get-NetIPAddress -InterfaceIndex $i -IPAddress '{address}').AddressState",
+                "  if ($state -eq 'Tentative') { Start-Sleep -Milliseconds 100 }",
+                "} while ($state -eq 'Tentative')",
+                "if ($state -ne 'Preferred') {",
+                f"  Remove-NetIPAddress -InterfaceIndex $i -IPAddress '{address}' "
+                '-PolicyStore ActiveStore -Confirm:$false',
+                '  throw "Address state: $state"',
+                '}'
+            ] )
+            script.append( f'try {{ {configure} }} catch {{ {create( old )}; throw }}' if old else configure )
+        self._powershell( '\n'.join( script ), deadline )
 
     def _tap( self, intf ):
         port = self.ports[ intf ]
@@ -441,6 +632,7 @@ class VM( Node ):
         self._addNIC( nic )
         self._wait( lambda t: self._present( device, t ),
                     monotonic() + 10, 'attachment of ' + device )
+        self._configureNIC( intf, monotonic() + self.commandTimeout )
 
     def detachNIC( self, intf ):
         "ACPI removal is asynchronous. Leave the link intact until it completes."
@@ -464,9 +656,14 @@ class VM( Node ):
     def _interfaces( self ):
         nics = []
         for intf in self.intfList():
+            self._checkMac( intf.mac, intf )
             nic = self._tap( intf )
-            if intf.ip:
+            if not intf.params.get( 'managed', True ):
+                nic[ 'managed' ] = False
+            elif intf.ip:
                 nic[ 'ip' ] = '%s/%s' % ( intf.ip, intf.prefixLen )
+                if self.seed is True and not self.windows:
+                    intf.assignedIP = nic[ 'ip' ]
             nics.append( nic )
         return nics
 
@@ -517,6 +714,9 @@ class VM( Node ):
             self._wait( self._running, deadline, 'guest boot' )
             self.state = 'booted'
             self._ready( deadline )
+            if self.agent and ( self.windows or self.seed is not True ):
+                for intf in self.intfList():
+                    self._configureNIC( intf, deadline )
         except BaseException:
             self.shutdown( graceful=False )
             raise

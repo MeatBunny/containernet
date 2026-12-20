@@ -90,7 +90,8 @@ rejects invalid checksums. Check 68 downloads a pinned Debian cloud
 image and guest-agent package, verifies their digests and prepares
 the guest offline. Allow several GiB of free disk and RAM for two
 1 GiB guests. It runs QEMU and Cloud Hypervisor together and checks
-agent commands, the QEMU VNC socket, disk isolation, network traffic,
-shaping, hotplug, shutdown and recovery. A skip for missing
+agent commands, binary file transfer, the QEMU VNC socket, disk isolation,
+network traffic, shaping, hotplug, live IP changes, shutdown and recovery.
+A skip for missing
 KVM provides no evidence of guest functionality. Enable nested KVM
 and repeat the check before accepting a release.

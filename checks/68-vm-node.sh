@@ -114,6 +114,33 @@ def guestFiles(vm):
     assert destination.read_bytes() == b''
 
 
+def guestLinks(net, vm, spare, host):
+    print('== Guest addressing and rollback', vm.backend)
+    settings = dict(ip='10.1.0.1/24', mtu=1350)
+    with patch.object(vm, '_configureNIC', side_effect=RuntimeError('guest refusal')):
+        try:
+            net.addLink(vm, spare, params1=settings)
+            raise AssertionError('ignored guest configuration failure')
+        except RuntimeError as exc:
+            assert 'guest refusal' in str(exc)
+    assert not net.linksBetween(vm, spare) and 'tap1' not in vm.netCmd('ip link')
+    peer = net.addLink(host, spare, params1={'ip': '10.1.0.2/24'})
+    for _ in range(2):
+        extra = net.addLink(spare, vm, params2=settings)
+        intf = extra.intf2
+        assert '10.1.0.1/24' in vm.guestInterfaces(intf)['addresses']
+        assert host.pexec('ping -c1 -W2 10.1.0.1')[2] == 0
+        vm.setIP('10.1.0.3/24', intf=intf)
+        addresses = vm.guestInterfaces(intf.name)['addresses']
+        assert '10.1.0.3/24' in addresses and '10.1.0.1/24' not in addresses
+        assert host.pexec('ping -c1 -W2 10.1.0.3')[2] == 0
+        net.removeLink(extra)
+        assert intf.name not in vm.guestInterfaces()
+    net.removeLink(peer)
+    first = vm.guestInterfaces(vm.defaultIntf())
+    assert first['mac'] == mac and '10.0.0.1/24' in first['addresses']
+
+
 def exercise(backend, second):
     before = checksum()
     net = lab()
@@ -212,6 +239,7 @@ def exercise(backend, second):
         assert not net.linksBetween(vm, spare) and 'tap1' not in vm.netCmd('ip link')
         assert not subprocess.check_output(['ovs-vsctl', 'list-ports', 's2']).strip()
         net.removeLink(net.addLink(vm, spare))
+        guestLinks(net, vm, spare, host)
         assert net.removeVM(other) and 'vm2' not in net
         assert not Path(other.cgroupPath).exists() and Path(vm.cgroupPath).exists()
         vm.process.kill()

@@ -1,0 +1,184 @@
+"""VM interface discovery and configuration."""
+
+from contextlib import nullcontext
+import json
+import subprocess
+from time import monotonic
+from unittest.mock import Mock
+
+import pytest
+
+from mininet.vm import QEMU, VMIntf, seedFiles
+
+
+def testLiveSetIPRequiresAgent():
+    "An agentless running guest cannot accept a live address change."
+    vm = object.__new__( QEMU )
+    vm.process, vm.state, vm.agent = None, 'created', False
+    intf = object.__new__( VMIntf )
+    intf.node, intf.params = vm, {}
+    intf.setIP( '192.0.2.1/24' )
+    vm.process, vm.state = Mock(), 'booted'
+    vm.process.poll.return_value = None
+    vm.taps = { intf: 'tap0' }
+    with pytest.raises( RuntimeError, match='qemu-ga' ):
+        intf.setIP( '192.0.2.2/24' )
+    assert intf.ip == '192.0.2.1'
+
+
+def _nic( *addresses, name='ens4' ):
+    return { 'name': name, 'hardware-address': '02-00-00-00-00-AB',
+             'ip-addresses': [ { 'ip-address': addr, 'prefix': prefix }
+                               for addr, prefix in addresses ] }
+
+
+@pytest.fixture
+def guest( monkeypatch ):
+    vm = object.__new__( QEMU )
+    vm.name, vm.process, vm.windows = 'vm1', None, False
+    intf = object.__new__( VMIntf )
+    intf.node, intf.name, intf.params, intf.mac = vm, 'vm1-eth0', {}, '02:00:00:00:00:ab'
+    intf.setIP( '192.0.2.1/24' )
+    vm.process, vm.state, vm.commandTimeout = Mock(), 'ready', 1
+    vm.process.poll.return_value = None
+    vm.intfs, vm.nameToIntf = { 0: intf }, { intf.name: intf }
+    vm.taps, vm.removing = { intf: 'tap0' }, set()
+    vm._agent = lambda _: nullcontext()
+    vm._checkedGuest = Mock()
+    rpc = Mock()
+    monkeypatch.setattr( 'mininet.vm._rpc', rpc )
+    return vm, intf, rpc
+
+
+def testGuestInterfaces( guest ):
+    vm, intf, rpc = guest
+    intf.params[ 'managed' ] = False
+    rpc.return_value = [ dict( name='lo' ), _nic( ( '198.51.100.1', 24 ), ( '2001:db8::1', 64 ) ) ]
+    expected = dict( name='ens4', mac=intf.mac, addresses=[ '198.51.100.1/24', '2001:db8::1/64' ] )
+    assert vm.guestInterfaces() == { intf.name: expected }
+    assert vm.guestInterfaces( intf.name ) == vm.guestInterfaces( intf ) == expected
+    assert vm.IP() == '192.0.2.1'
+    with pytest.raises( RuntimeError, match='running VM' ):
+        vm.setMAC( '02:00:00:00:00:01' )
+    assert intf.updateMAC() == '02:00:00:00:00:ab'
+    with pytest.raises( RuntimeError, match='unmanaged' ):
+        intf.setIP( '192.0.2.2/24' )
+    rpc.return_value = []
+    with pytest.raises( RuntimeError, match='No guest' ):
+        vm.guestInterfaces()
+    intf.params.clear()
+    rpc.return_value = [ _nic(), _nic( name='ens5' ) ]
+    with pytest.raises( RuntimeError, match='Ambiguous' ):
+        intf.setIP( '192.0.2.2/24' )
+    vm._checkedGuest.assert_not_called()
+
+
+@pytest.mark.parametrize( 'overwrite', [ True, False ] )
+def testReaddress( guest, overwrite ):
+    vm, intf, rpc = guest
+    intf.assignedIP = '192.0.2.1/24'
+    old, new, other = ( '192.0.2.1', 24 ), ( '192.0.2.2', 24 ), ( '198.51.100.1', 24 )
+    after = _nic( new, other ) if overwrite else _nic( old, new, other )
+    rpc.side_effect = [ [ _nic( old, other ) ], [ after ] ]
+    vm.setIP( '192.0.2.2', prefixLen=24, intf=intf, overwrite=overwrite )
+    assert vm.IP() == '192.0.2.2'
+    vm._checkedGuest.assert_called_once()
+    cmd, _ = vm._checkedGuest.call_args.args
+    assert cmd[ 4: ] == [ 'ens4', intf.mac, '', '192.0.2.1/24' if overwrite else '', '192.0.2.2/24' ]
+
+
+def testFailedReplacement( guest ):
+    "Run the guest script with a fake ip command that refuses the new address."
+    vm, intf, rpc = guest
+    intf.assignedIP = '192.0.2.1/24'
+    rpc.return_value = [ _nic( ( '192.0.2.1', 24 ) ) ]
+
+    def refuse( cmd, _deadline ):
+        shell, flags, script, arg0, _, _, *args = cmd
+        fake = 'PATH=; ip() { echo "$@"; [ "$3" != "192.0.2.2/24" ]; }\n'
+        result = subprocess.run( [ shell, flags, fake + script, arg0, 'lo', '00:00:00:00:00:00', *args ],
+                                 capture_output=True, text=True, check=False )
+        assert result.returncode and result.stdout.splitlines() == [
+            'link set dev lo up', 'address del 192.0.2.1/24 dev lo',
+            'address add 192.0.2.2/24 dev lo', 'address add 192.0.2.1/24 dev lo' ]
+        raise RuntimeError( 'refused' )
+
+    vm._checkedGuest.side_effect = refuse
+    with pytest.raises( RuntimeError, match='refused.*Observed.*192.0.2.1/24' ):
+        intf.setIP( '192.0.2.2/24' )
+    assert vm.IP() == '192.0.2.1'
+
+
+def testHotplugRename( guest ):
+    "udev can rename a newly detected adapter before the first ip command."
+    vm, intf, rpc = guest
+    rpc.side_effect = [ [ _nic( name='eth0' ) ], [ _nic( name='ens8' ) ],
+                        [ _nic( ( '192.0.2.1', 24 ), name='ens8' ) ] ]
+    vm._checkedGuest.side_effect = [ RuntimeError( 'No such device' ), '' ]
+    deadline = monotonic() + 1
+    vm._configureNIC( intf, deadline )
+    assert [ ( cmd[ 4 ], cmd[ 5 ], end ) for cmd, end in
+             ( call.args for call in vm._checkedGuest.call_args_list ) ] == [
+                 ( 'eth0', intf.mac, deadline ), ( 'ens8', intf.mac, deadline ) ]
+    assert intf.assignedIP == '192.0.2.1/24'
+
+
+def testExistingAddress( guest ):
+    vm, intf, rpc = guest
+    rpc.return_value = [ _nic( ( '192.0.2.1', 24 ) ) ]
+    vm._configureNIC( intf, monotonic() + 1 )
+    vm._checkedGuest.assert_not_called()
+    assert intf.assignedIP is None
+
+
+def testUnverifiedAddress( guest ):
+    vm, intf, rpc = guest
+    rpc.return_value = [ _nic( ( '198.51.100.1', 24 ) ) ]
+    with pytest.raises( RuntimeError, match='Observed.*198.51.100.1/24' ):
+        intf.setIP( '192.0.2.2/24' )
+    assert vm.IP() == '192.0.2.1' and intf.assignedIP is None
+
+
+@pytest.mark.parametrize( 'ip, family', [ ( '192.0.2.1', 'IPv4' ), ( '2001:db8::1', 'IPv6' ) ] )
+def testWindowsNIC( guest, ip, family ):
+    vm, intf, rpc = guest
+    vm.windows, vm._powershell = True, Mock()
+    intf.params[ 'mtu' ] = 1400
+    intf.ip = ip
+    name = "Ethernet ' $x"
+    rpc.side_effect = [ [], [ _nic( name=name ) ], [ _nic( ( ip, 24 ), name=name ) ] ]
+    vm._configureNIC( intf, monotonic() + 2 )
+    script, _ = vm._powershell.call_args.args
+    assert name not in script and '02-00-00-00-00-ab' in script
+    assert 'New-NetIPAddress' in script and script.index( 'New-NetIPAddress' ) < script.index( 'Remove-NetIPAddress' )
+    assert 'Get-NetIPAddress' in script and 'Tentative' in script and 'Preferred' in script
+    assert '-AddressFamily ' + family in script
+    assert '-NlMtuBytes 1400' in script and script.count( '-PolicyStore ActiveStore' ) == 3
+
+
+def testVMRequests( tmp_path ):
+    from mininet.net import Containernet
+    image = tmp_path / 'base'
+    image.touch()
+    net = Containernet( controller=None )
+    try:
+        vm = net.addVM( 'vm1', image, executable='/bin/false', firmware=image )
+        peer = net.addHost( 'h1' )
+        first = net.addLink( peer, vm ).intf2
+        second = net.addLink( vm, peer, params1=dict( ip=None ) ).intf1
+        spare = net.addLink( peer, vm, params2=dict( ip='192.0.2.2/24', managed=False ) ).intf2
+        with pytest.raises( ValueError, match='Duplicate VM MAC' ):
+            net.addLink( vm, peer, addr1=first.mac.upper() )
+        with pytest.raises( ValueError, match='Duplicate VM MAC' ):
+            second.setMAC( first.mac )
+        nics = vm._interfaces()
+        seed = json.loads( seedFiles( vm.name, nics )[ 'network-config' ] )[ 'ethernets' ]
+        assert seed[ 'nic0' ][ 'addresses' ] == [ '10.0.0.1/8' ]
+        assert seed[ 'nic1' ][ 'dhcp4' ] and 'nic2' not in seed
+        assert spare in vm.taps
+        for intf in first, second, spare:
+            vm._configureNIC( intf, monotonic() + 1 )  # No agent call.
+        first.setIP( '192.0.2.1/24' )
+        assert first.requestedIP
+    finally:
+        net.stop()

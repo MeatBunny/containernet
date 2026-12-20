@@ -150,20 +150,58 @@ returns as soon as the hypervisor reports the guest running.
 
 ### Networking and access
 
-The first NIC uses the host address from `addVM`. Choose `ip=None`
+With a generated Linux seed, the first NIC uses the address from
+`addVM` or the usual automatic host address. Choose `ip=None`
 for DHCP. Set more addresses with `params1={'ip': '10.1.0.2/24'}`
 on the VM side of `addLink(vm, switch, ...)`, or `params2` when the VM
-is second. Set `mtu` in the same dictionary before boot. Use `addr1`
-or `addr2` to specify a fixed MAC. Cloud-init matches NICs by MAC.
+is second. Set `mtu` in the same dictionary. Use `addr1` or `addr2`
+to specify a fixed MAC. Cloud-init matches NICs by MAC.
+
 Each veth redirects ingress to its tap and vice versa. The namespace
 veth never needs the guest IP. Root queue disciplines remain available
 for `TCLink`, including later changes. `configLinkStatus()` interrupts
 and restores traffic. The guest may still report carrier while down.
 
-Use `net.addLink()` and `net.removeLink(link)` at runtime with a guest
-that supports ACPI hotplug. Configure a new address inside the guest.
-The boot seed only covers links present at startup. If removal times
-out, let the guest release the device and retry the same call.
+On Windows or with a custom seed or no seed, a ready agent applies
+only the static addresses and MTUs you specify at boot. Containernet
+matches adapters by MAC and keeps their native names. It uses `ip` on
+Linux and PowerShell on Windows. Setting a static address on Windows
+can disable DHCP. Containernet waits for Windows to finish duplicate
+address detection before reporting a new address as usable.
+An MTU request without an IP address applies to IPv4
+on Windows. Without an agent, configure these guests yourself.
+For slow Windows guests under nested KVM, allow time for PowerShell
+and adapter setup. The Windows checks used `bootTimeout=150` for startup
+and `commandTimeout=60` for live changes.
+
+Use `vm.guestInterfaces()` to read the guest's current interface names,
+MACs and addresses, including DHCP leases. Each call asks the agent.
+`vm.IP()` returns the topology address, which can differ from the
+current lease. The agent may answer before DHCP completes. Query again
+after the lease arrives. For example, with a second switch named `s2` in a
+running lab and a guest that supports ACPI hotplug, try the following.
+
+```python
+link = net.addLink(vm, s2, params1={'ip': '10.1.0.2/24', 'mtu': 1400})
+print(vm.guestInterfaces(link.intf1))
+vm.setIP('10.1.0.3/24', intf=link.intf1)
+print(vm.guestInterfaces(link.intf1.name)['addresses'])
+net.removeLink(link)
+```
+
+Live IP or MTU configuration needs an agent. Choose the MAC before
+boot or when adding a link. Containernet verifies the requested address
+before updating the topology. It replaces the address it previously
+assigned. Use `overwrite=False` to keep it. On Linux, replacement is
+refused if removing the old IPv4 address could drop others on the
+same subnet. Guest network services can
+change these settings again. Leave DHCP on new links to the guest.
+If removal times out, let the guest release the device and retry the call.
+
+For an appliance that manages its own networking, pass
+`params1={'managed': False}` on the VM side. The generated seed skips
+that NIC and Containernet leaves its guest settings alone. You can
+still shape traffic and query the interface through the agent.
 
 ### Guest commands and files
 
