@@ -31,7 +31,7 @@ from contextlib import redirect_stdout, suppress
 
 from mininet.clean import cleanup, labs as leftLabs
 from mininet.log import lg, info, output, OUTPUT
-from mininet.util import lockLab, LabInUse
+from mininet.util import lockLab, LabInUse, systemdRunning
 
 RUNDIR = '/run/containernet'
 TAIL = 1 << 20  # the bytes of output that a reply keeps
@@ -306,7 +306,7 @@ def detach( lab, argv, timeout=600 ):
        argv: the command of the lab process
        timeout: the time limit of the start in seconds
        returns: the exit code for mn"""
-    if not os.path.isdir( '/run/systemd/system' ):
+    if not systemdRunning():
         raise Exception( '--detach needs systemd. Without it, start the lab '
                          'in the background with CONTAINERNET_SERVE=1' )
     unit = unitName( lab )

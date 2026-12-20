@@ -8,7 +8,6 @@ of the CLI, read its state, stop it. It needs the extra mcp of the package.
 """
 
 import json
-import os
 import subprocess
 import sys
 from typing import Any
@@ -16,6 +15,7 @@ from typing import Any
 from mininet.control import labs, send, unitName
 from mininet.log import error
 from mininet.net import VERSION
+from mininet.util import systemdRunning
 
 Reply = dict[ str, Any ]  # a JSON object for the client
 
@@ -75,7 +75,7 @@ def main():
     @mcp.tool()
     def lab_stop( lab: str ) -> Reply:
         "Stop a lab and return the output and exit code of the stop"
-        if not os.path.isdir( '/run/systemd/system' ):
+        if not systemdRunning():
             out, code = send( lab, 'exit' )
             return { 'output': out, 'exit': code }
         return run( [ 'systemctl', 'stop', unitName( lab ) ] )

@@ -65,7 +65,7 @@ Two systems are unofficial. Containernet works on them, but they are not part of
 - A user with `sudo` rights. Containernet needs root rights to create the network.
 - Internet access, to download the packages and the container images.
 - Python 3. The tests pass with Python 3.12 on Ubuntu 24.04, 3.13 on Debian 13 and 3.14 on Ubuntu 26.04 and Kali.
-- cgroup v2 at `/sys/fs/cgroup` with writable delegation for local workloads. Direct installations use systemd. Each supported system uses cgroup v2 by default.
+- A writable [cgroup v2 hierarchy](#workload-cgroups-and-cpu-limits) at `/sys/fs/cgroup` for local workloads. Each supported system uses cgroup v2 by default.
 
 The playbook installs everything else: Docker, Open vSwitch, the network tools, `mnexec` and the example image. `mnexec` is a small helper program of Mininet that runs commands in the network namespace of a node.
 
@@ -656,6 +656,10 @@ for node in net.hosts + net.switches:
 ### Workload cgroups and CPU limits
 
 A cgroup is a set of processes the kernel can account for and stop together. Each plain host, custom host derived from `Node`, local router, local controller and integrated VM gets one. A node joins its cgroup before starting its shell. The same group covers commands from the CLI, `popen()`, `pexec()`, `util/m` and terminals, including daemons that start a new session. Removing a node or calling `net.stop()` ends these processes even without `privatePids=True`. For a standalone node such as `Host( 'h1' )`, call `h1.stop()` when done.
+
+On the supported systems a foreground lab asks systemd for a delegated scope automatically. A detached lab uses its service. On a shared machine, an administrator can [assign each named lab its own CPU set](doc/automation.md#run-a-lab-in-a-specific-slice). A lab cannot fall back to the machine root if delegation fails.
+
+On a dedicated machine without systemd, you can run an installed venv script or the foreground CLI as root at the root of an unmanaged cgroup v2 hierarchy. Containernet creates only its own subtree. It leaves the machine's controllers unchanged, so the administrator must already have enabled any requested CPU or cpuset controller. See [Without systemd](doc/automation.md#without-systemd) for socket commands. Nested Docker still needs a writable private cgroup namespace.
 
 When `net.stop()` closes several ordinary hosts, their remaining services receive `SIGTERM` and share a one-second grace period. Containernet then kills any processes still in those groups. Integrated VMs keep their own guest shutdown sequence.
 

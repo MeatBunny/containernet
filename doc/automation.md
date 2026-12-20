@@ -39,7 +39,7 @@ A lab in the background is a detached lab. Give it an id with `--lab`, so that s
 
 After a failed start, `mn --detach` ends with exit code 1 and prints the end of the log of the unit, for example the error of the script. Nothing of the lab stays, see [Stop a lab](#stop-a-lab).
 
-`--detach` needs systemd. [Without systemd](#without-systemd) shows the way for a container.
+`--detach` needs systemd. A [script started from the shell](#without-systemd) can serve the same CLI socket without it.
 
 ## Send a line
 
@@ -160,9 +160,27 @@ The lab serves its CLI on the Unix socket `/run/containernet/lab-<id>.sock`, `la
 
 The lab sends the start notice when the line of the connection is next, after the lines of the earlier connections. The time limit of the line starts then, and a client that waits for the reply should count its own limit from there. The lab reads the request within 5 seconds of the notice. A client may close its side for sending after the request, as `nc -N` does. A client that closed the connection before the notice gets no line. The output has `\n` line ends.
 
+## Run a lab in a specific slice
+
+On a shared systemd machine, an administrator can run each lab in its own service. Give each trusted user a distinct [lab id](../README-beta.md#several-labs-on-one-machine). Lab ids prevent naming conflicts. Anyone with root access can control other labs.
+
+This example puts lab `ab` in `labs.slice` and restricts its processes to CPU 1. Choose a CPU available on your machine.
+
+```bash
+sudo systemd-run --unit=containernet-lab-ab --slice=labs.slice \
+    --collect --service-type=notify -p KillMode=mixed \
+    -p Delegate=yes -p DelegateSubgroup=manager -p AllowedCPUs=1 \
+    --setenv=CONTAINERNET_SERVE=1 \
+    "$PWD/venv/bin/mn" --lab ab --topo single,2 --switch ovsbr --controller none
+sudo venv/bin/mn --lab ab --cmd pingall
+sudo systemctl stop containernet-lab-ab
+```
+
+Use the same id for the unit and `--lab`. Keep `Delegate=yes` and `DelegateSubgroup=manager` so the manager and workload groups share the service's limits. For a topology script, set `--setenv=CONTAINERNET_LAB=ab` and replace the `mn` command with the absolute paths of the venv Python and script. After a crash of a custom service, stop the unit and run `sudo venv/bin/mn -c --lab ab` before reusing the id.
+
 ## Without systemd
 
-`mn --detach` starts the lab. When `CONTAINERNET_SERVE` is set, `CLI( net )` serves the socket in place of the prompt until `exit` or SIGTERM. You can also start the server from a shell. The [workload cgroup requirements](../README-beta.md#workload-cgroups-and-cpu-limits) still apply. A direct installation uses a delegated systemd scope. Without systemd, use the nested Docker deployment below.
+Start an installed script from the shell. When `CONTAINERNET_SERVE` is set, `CLI( net )` serves the socket in place of the prompt until `exit` or SIGTERM. On a dedicated machine without systemd the script must start at the [root of the unmanaged cgroup v2 hierarchy](../README-beta.md#workload-cgroups-and-cpu-limits).
 
 ```bash
 sudo env CONTAINERNET_SERVE=1 CONTAINERNET_LAB=ab venv/bin/python3 examples/containernet_example.py > /tmp/lab-ab.log 2>&1 &

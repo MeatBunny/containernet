@@ -52,6 +52,49 @@ class testCgroup( unittest.TestCase ):
             with self.assertRaisesRegex( RuntimeError, 'Delegate=yes' ):
                 self.leaf( 'h1' )
 
+    def testUnmanagedRoot( self ):
+        "A direct installation can run at the real root without a manager."
+        with patch( 'os.path.isdir', return_value=False ), \
+             patch.object( cgroup, '_group', return_value=cgroup.ROOT ) as here, \
+             patch.object( subprocess, 'Popen', side_effect=AssertionError ):
+            self.assertEqual( cgroup._delegate( '', 'abc' ), ( cgroup.ROOT, None ) )
+            here.return_value = cgroup.ROOT / 'other'
+            with self.assertRaisesRegex( RuntimeError, 'root' ):
+                cgroup._delegate( '', 'abc' )
+
+    def testManagedService( self ):
+        "The administrator's slice contains both the manager and workloads."
+        code = """
+from mininet import cgroup
+from mininet.node import Host
+from pathlib import Path
+host = Host( 'h1', lab='cg' )
+try:
+    unit = cgroup._group().parent
+    assert unit.name == 'containernet-lab-cg.service'
+    assert Path( host.cgroupPath ).parent.parent == unit
+    assert 'cg' in cgroup.cgroupLabs()
+    cgroup.cleanupLab( 'cg' )
+    assert not Path( host.cgroupPath ).exists()
+finally:
+    host.terminate()
+"""
+        subprocess.run( [ 'systemd-run', '--quiet', '--collect', '--pipe',
+                          '--wait', '--unit=containernet-lab-cg',
+                          '--slice=labtest.slice', '-p', 'Delegate=yes',
+                          '-p', 'DelegateSubgroup=manager',
+                          sys.executable, '-c', code ], check=True, timeout=30 )
+
+    def testMisconfiguredService( self ):
+        "Never escape a lab unit through a fresh foreground scope."
+        service = cgroup.ROOT / 'labtest.slice' / 'containernet-lab-cg.service'
+        with patch.object( cgroup, '_group' ) as here, \
+             patch.object( subprocess, 'Popen', side_effect=AssertionError ):
+            for path, lab in ( service, 'cg' ), ( service / 'manager', 'cx' ):
+                here.return_value = path
+                with self.assertRaisesRegex( RuntimeError, 'containernet-lab-cg' ):
+                    cgroup._delegate( lab, 'abc' )
+
     def testShellCleanup( self ):
         "Only exempt shells need a tree walk and escalation by process handle."
         from mininet import clean

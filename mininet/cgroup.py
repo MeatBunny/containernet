@@ -11,10 +11,9 @@ import subprocess
 from time import monotonic, sleep
 from threading import RLock
 
-from mininet.util import checkLab
+from mininet.util import checkLab, systemdRunning
 
 ROOT = Path( '/sys/fs/cgroup' )
-_SYSTEM = ROOT / 'system.slice'
 _MARK = 'trusted.containernet'
 _LAB = re.compile( r'cn-(default|[a-z0-9]{2})-([0-9a-f]{16})' )
 _active = {}  # (network token, lab id) -> (lab directory, scope keeper)
@@ -98,13 +97,25 @@ def _delegate( lab, token ):
             raise RuntimeError( 'Nested Containernet needs a writable private '
                                 'cgroup v2 namespace (--cgroupns=private)' )
         return ROOT, None
-    detached = 'containernet-lab' + ( '-' + lab if lab else '' ) + '.service'
-    parent, keeper = _SYSTEM / detached, None
-    if here != parent / 'manager':
-        parent = _SYSTEM / ( 'containernet-%s.scope' % token )
+    if not systemdRunning():
+        if ( here != ROOT or ( ROOT / 'cgroup.kill' ).exists() or
+             not ( ROOT / 'cgroup.controllers' ).is_file() ):
+            raise RuntimeError( 'Without systemd run at the cgroup v2 hierarchy root' )
+        return ROOT, None
+
+    # A lab service may be in a slice chosen by the administrator.
+    parent = next( ( p for p in ( here, *here.parents )
+                     if p.match( 'containernet-lab*.service' ) ), None )
+    keeper = None
+    if parent:
+        expected = 'containernet-lab' + ( '-' + lab if lab else '' ) + '.service'
+        if parent.name != expected or here != parent / 'manager':
+            raise RuntimeError( 'Expected %s/manager, running in %s' % ( expected, here ) )
+    else:
+        unit = 'containernet-%s.scope' % token
         keeper = subprocess.Popen(
             [ 'systemd-run', '--quiet', '--collect', '--scope',
-              '--unit=' + parent.name, '-p', 'Delegate=yes',
+              '--unit=' + unit, '-p', 'Delegate=yes',
               '-p', 'TasksMax=infinity', '--expand-environment=no',
               'sh', '-c', 'echo $$; read -r line || :' ],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True )
@@ -112,13 +123,16 @@ def _delegate( lab, token ):
         if keeper:
             with keeper.stdout:
                 pid = keeper.stdout.readline().strip()
-            if not pid.isdigit() or _group( int( pid ) ) != parent:
-                raise RuntimeError( 'Could not start delegated systemd scope ' +
-                                    parent.name )
-        delegate = subprocess.check_output(
-            [ 'systemctl', 'show', '-P', 'Delegate', parent.name ] )
-        if delegate.strip() != b'yes':
+            parent = _group( int( pid ) ) if pid.isdigit() else None
+            if not parent or parent.name != unit:
+                raise RuntimeError( 'Could not start delegated systemd scope ' + unit )
+        properties = subprocess.check_output(
+            [ 'systemctl', 'show', '-p', 'Delegate', '-p', 'ControlGroup',
+              parent.name ], text=True ).splitlines()
+        if 'Delegate=yes' not in properties:
             raise RuntimeError( 'Need Delegate=yes on ' + parent.name )
+        if 'ControlGroup=/' + str( parent.relative_to( ROOT ) ) not in properties:
+            raise RuntimeError( 'Unexpected systemd cgroup: %s' % parent )
         if keeper:
             manager = parent / 'manager'
             _make( manager )
@@ -257,7 +271,15 @@ def removeGroup( path ):
 
 def _labs():
     "Find only marked subtrees, including those of dead lab processes."
-    for parent in [ ROOT, *_SYSTEM.glob( 'containernet-*' ) ]:
+    parents = [ ROOT ]
+    if ( systemdRunning() and not os.environ.get( 'CONTAINERNET_NESTED' )
+         and ( ROOT / 'cgroup.controllers' ).exists() ):
+        groups = subprocess.check_output(
+            [ 'systemctl', 'show', '-P', 'ControlGroup', 'containernet-*.scope',
+              'containernet-lab*.service' ], text=True )
+        parents.extend( ROOT / path[ 1: ] for path in groups.splitlines()
+                        if path.startswith( '/' ) )
+    for parent in parents:
         for root in parent.glob( 'cn-*' ):
             match = _LAB.fullmatch( root.name )
             if match and _owned( root ):

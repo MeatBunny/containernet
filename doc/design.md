@@ -73,7 +73,9 @@ The id is short because Linux limits a device name to 15 characters.
 ## One cgroup for each local workload
 
 **Decision.** The first local workload creates the lab's cgroup v2 subtree.
-A foreground lab asks systemd for a delegated scope. A detached lab uses its delegated service.
+On a systemd machine, a foreground lab requests a delegated scope. Detached labs and [administrator-managed labs](automation.md#run-a-lab-in-a-specific-slice) use their delegated service.
+Placement checks the service name, manager subgroup and delegation. Placement and crash recovery use the actual unit path, including the administrator's slice.
+Without systemd, a direct caller at the root of an unmanaged hierarchy creates its marked subtree there and leaves root controllers unchanged.
 The Python caller stays in its original group. The scope helper or detached manager has its own group outside the workload subtree.
 The nested Docker image uses the writable subtree of its private cgroup namespace.
 Each network has a distinct token, even when two Python networks have no id.
