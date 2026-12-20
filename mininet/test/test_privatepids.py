@@ -130,6 +130,24 @@ class testPrivatePids( unittest.TestCase ):
         time.sleep( .5 )
         self.assertFalse( running( 'sleep 4714' ) )
 
+    def testCredentialChange( self ):
+        "Changing group clears the kernel's parent-death signal."
+        _net, ( h1, ) = self.net()
+        cmd = [ 'setpriv', '--regid=65534', '--clear-groups', 'sh', '-c',
+                'echo ready; exec sleep 4716' ]
+        with h1.popen( 'sleep 4717' ) as sibling:
+            try:
+                with h1.popen( cmd ) as proc:
+                    self.assertEqual( proc.stdout.readline(), b'ready\n' )
+                    proc.kill()
+                    proc.wait( timeout=3 )
+                with self.assertRaises( subprocess.TimeoutExpired ):
+                    h1.pexec( cmd, timeout=1 )
+                self.assertFalse( running( '^sleep 4716$' ) )
+                self.assertIsNone( sibling.poll() )
+            finally:
+                sibling.kill()
+
     def testTerminalSignals( self ):
         """One Ctrl-C and one Ctrl-\\ in the terminal of mnexec -a reach
            the command in the host once each. The terminal signals the

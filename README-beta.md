@@ -719,7 +719,8 @@ r1 = net.addHost( 'r1', privatePids=True )
 - `ps` in the host shows only the processes of the host. Its shell is process 1, and the host gets its own `/proc`.
 - `hostname` in the host prints `r1`, the name of the node. The host name of the machine does not change.
 - System V IPC objects (`ipcs`) and POSIX message queues of the host are its own. The host gets its own `/dev/mqueue`, if the machine has that directory.
-- `cmd()`, `popen()`, `pexec()` and an `xterm` of the CLI run inside the namespaces. `host.pid` is the number of the shell on the machine. `host.lastPid` and `$!` are numbers inside the host: use them with commands in the host, for example `host.cmd( 'kill', host.lastPid )`. The `pid` of a `Popen` object from `popen()` is a helper process on the machine that passes signals on to the command and ends it when it dies.
+- `cmd()`, `popen()`, `pexec()` and an `xterm` of the CLI run inside the namespaces. `host.pid` is the number of the shell on the machine. `host.lastPid` and `$!` are numbers inside the host: use them with commands in the host, for example `host.cmd( 'kill', host.lastPid )`. The `pid` of a `Popen` object from `popen()` belongs to the waiting `mnexec` helper, which forwards signals to the command.
+- Use the returned object's `kill()` method to stop a command. It and a `pexec()` timeout kill the command's process group, including the helper, even if the command changed credentials. A daemon that starts a separate session can outlive that group. Stopping the host also stops its daemons.
 - Process 1 of a PID namespace gets a signal from inside the host only if it has a handler for it, so `kill 1` in the host does nothing.
 - `CPULimitedHost` takes the option too. A Docker host has its own PID and UTS namespaces, and its own IPC namespace unless `ipc_mode` of `addDocker()` shares one, so it ignores the option.
 

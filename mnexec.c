@@ -83,43 +83,61 @@ static void forward(int sig, siginfo_t *info, void *ctx)
 }
 
 /* Fork into the PID namespace that the last unshare() or setns() chose.
-   The child returns and goes on; it dies with the parent. The parent
+   The child returns and goes on. The parent
    passes signals on, waits, and ends as the child ended. */
 void forkchild(void)
 {
     sigset_t set, old;
     struct sigaction sa, oldsa[NFWD];
-    int status, sig;
+    int status, sig, parent[2];
+    char byte;
     unsigned i;
 
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = forward;
     sa.sa_flags = SA_SIGINFO;
     sigemptyset(&set);
+    for (i = 0; i < NFWD; i++)
+        sigaddset(&set, fwdsigs[i]);
+    /* A signal before the parent knows the child waits until it knows */
+    if (sigprocmask(SIG_BLOCK, &set, &old) == -1) {
+        perror("sigprocmask");
+        exit(1);
+    }
     for (i = 0; i < NFWD; i++) {
         sigaction(fwdsigs[i], NULL, &oldsa[i]);
         /* A signal that our caller ignores, as nohup does, stays
            ignored, here and in the child */
         if (oldsa[i].sa_handler == SIG_IGN)
             continue;
-        sigaddset(&set, fwdsigs[i]);
         sigaction(fwdsigs[i], &sa, NULL);
     }
-    /* A signal before the parent knows the child waits until it knows */
-    sigprocmask(SIG_BLOCK, &set, &old);
+    if (pipe2(parent, O_CLOEXEC | O_NONBLOCK) == -1) {
+        perror("pipe2");
+        exit(1);
+    }
     child = fork();
     if (child == -1) {
         perror("fork");
         exit(1);
     }
     if (child == 0) {
+        close(parent[1]);
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL) == -1) {
+            perror("PR_SET_PDEATHSIG");
+            _exit(1);
+        }
+        /* EOF catches a parent that died before prctl(). Its PID is
+           invisible here, so getppid() cannot distinguish that case. */
+        if (read(parent[0], &byte, 1) != -1 || errno != EAGAIN)
+            _exit(1);
+        close(parent[0]);
         for (i = 0; i < NFWD; i++)
             sigaction(fwdsigs[i], &oldsa[i], NULL);
         sigprocmask(SIG_SETMASK, &old, NULL);
-        /* A SIGKILL of the parent, for example Popen.kill(), ends us */
-        prctl(PR_SET_PDEATHSIG, SIGKILL);
         return;
     }
+    close(parent[0]);
     sigprocmask(SIG_SETMASK, &old, NULL);
     while (waitpid(child, &status, 0) == -1)
         if (errno != EINTR) {
