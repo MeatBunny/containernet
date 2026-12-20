@@ -92,6 +92,28 @@ def echo(peer, vm, kind):
         proc.wait()
 
 
+def guestFiles(vm):
+    print('== Binary file transfer', vm.backend)
+    source = work / 'input file'
+    destination = work / ('output ' + vm.backend)
+    guest = '/tmp/test file'
+    source.write_bytes(bytes(range(256)) * 1025)
+    vm.copyTo(source, guest)
+    vm.copyFrom(guest, destination)
+    assert destination.read_bytes() == source.read_bytes()
+    source.write_bytes(b'')
+    try:
+        vm.copyTo(source, guest)
+        raise AssertionError('replaced an existing guest file')
+    except RuntimeError:
+        pass
+    vm.copyFrom(guest, destination, overwrite=True)
+    assert destination.read_bytes() == bytes(range(256)) * 1025
+    vm.copyTo(source, guest, overwrite=True)
+    vm.copyFrom(guest, destination, overwrite=True)
+    assert destination.read_bytes() == b''
+
+
 def exercise(backend, second):
     before = checksum()
     net = lab()
@@ -136,6 +158,7 @@ def exercise(backend, second):
         assert '10.0.0.1' not in link.intf1.ipAddr()
         assert vm.pexec('test -f /persistent && touch /private')[2] == 0
         assert other.pexec('test -f /persistent && test ! -e /private')[2] == 0
+        guestFiles(vm)
         assert vm.pexec('echo first; echo second; echo error >&2; exit 23') == ('first\nsecond\n', 'error\n', 23)
         vm.sendCmd('uname -s')
         assert vm.waitOutput() == 'Linux\n'

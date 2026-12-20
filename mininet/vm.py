@@ -2,7 +2,7 @@
 
 import base64
 from concurrent.futures import Future
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import fcntl
 import hashlib
 import http.client
@@ -10,7 +10,7 @@ import ipaddress
 import json
 import math
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import select
 import shlex
@@ -19,6 +19,7 @@ import socket
 import stat
 import struct
 import subprocess
+from tempfile import NamedTemporaryFile
 import threading
 from time import monotonic, monotonic_ns, sleep
 import uuid
@@ -564,6 +565,127 @@ class VM( Node ):
         self._checkProcess()
         if self.state != 'ready':
             raise RuntimeError( 'Guest commands require qemu-ga. Use serial() for this guest.' )
+
+    def _checkedGuest( self, command, deadline ):
+        out, err, code = self.pexec( command, timeout=_remaining( deadline ) )
+        if code:
+            raise RuntimeError( 'Guest command failed (%s): %s' % ( code, err.strip() or out.strip() ) )
+        return out
+
+    def _powershell( self, script, deadline ):
+        script = "$ErrorActionPreference='Stop'; " + script
+        encoded = base64.b64encode( script.encode( 'utf-16le' ) ).decode()
+        return self._checkedGuest( [ r'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe',
+                                     '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded ],
+                                   deadline )
+
+    def _copyParams( self, guest, overwrite, timeout ):
+        self._requireAgent()
+        if type( overwrite ) is not bool:
+            raise ValueError( 'overwrite must be True or False' )
+        path = PureWindowsPath( guest ) if self.windows else Path( guest )
+        if ( not path.is_absolute() or path.name in ( '', '..' ) or '\0' in str( path )
+             or os.fspath( guest ).endswith( ( '/', '/.', '\\', '\\.' ) if self.windows else ( '/', '/.' ) ) ):
+            raise ValueError( 'Expected an absolute guest file path' )
+        return path, monotonic() + ( self.commandTimeout if timeout is None else _timeout( timeout ) )
+
+    @contextmanager
+    def _guestFile( self, path, mode, deadline ):
+        with self._agent( deadline ) as sock:
+            handle = _rpc( sock, deadline, 'guest-file-open', dict( path=str( path ), mode=mode ) )
+            if type( handle ) is not int or handle < 0:
+                raise ValueError( 'Invalid guest-file-open handle' )
+
+            def request( operation, **arguments ):
+                return _rpc( sock, deadline, 'guest-file-' + operation, dict( handle=handle, **arguments ) )
+
+            try:
+                yield request
+            except BaseException:
+                # A lost connection can fail both the transfer and the close.
+                with suppress( Exception ):
+                    request( 'close' )
+                raise
+            request( 'close' )
+
+    def _finishUpload( self, stage, destination, overwrite, deadline ):
+        "Publish a staged file atomically, or delete it on error."
+        if self.windows:
+            def literal( path ):
+                data = base64.b64encode( str( path ).encode() ).decode()
+                return "[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('%s'))" % data
+
+            script = '$src=' + literal( stage ) + '; '
+            if destination is None:
+                script += '[IO.File]::Delete($src)'
+            else:
+                script += '$dst=' + literal( destination ) + '; '
+                if overwrite:
+                    script += ( 'if ([IO.File]::Exists($dst)) { '
+                                '[IO.File]::Replace($src,$dst,[NullString]::Value); exit 0 }; ' )
+                script += '[IO.File]::Move($src,$dst)'
+            self._powershell( script, deadline )
+        else:
+            src = shlex.quote( str( stage ) )
+            command = 'rm -f -- ' + src
+            if destination is not None:
+                paths = src + ' ' + shlex.quote( str( destination ) )
+                command = 'mv -fT -- ' + paths if overwrite else 'ln -T -- ' + paths + ' && ' + command
+            self._checkedGuest( command, deadline )
+
+    def copyTo( self, source, destination, *, overwrite=False, timeout=None ):
+        "Upload one host file to an absolute guest path. Refuse replacement by default."
+        destination, deadline = self._copyParams( destination, overwrite, timeout )
+        stage = destination.with_name( '.containernet-' + uuid.uuid4().hex )
+        source = Path( source )
+        if not stat.S_ISREG( source.stat().st_mode ):
+            raise ValueError( 'Expected a regular host file' )
+        with source.open( 'rb' ) as stream:
+            # qemu-ga can create world-writable files regardless of the Linux umask.
+            if not self.windows:
+                self._checkedGuest( 'umask 077; set -C; : > ' + shlex.quote( str( stage ) ), deadline )
+            try:
+                with self._guestFile( stage, 'wb' if self.windows else 'r+b', deadline ) as request:
+                    # Larger base64 requests can overrun the Windows COM1 input buffer.
+                    while data := stream.read( 2048 if self.windows else 65536 ):
+                        while data:
+                            buf = base64.b64encode( data ).decode()
+                            count = request( 'write', **{ 'buf-b64': buf } )[ 'count' ]
+                            if type( count ) is not int or not 0 < count <= len( data ):
+                                raise ValueError( 'Invalid guest-file-write count' )
+                            data = data[ count: ]
+                    request( 'flush' )
+                self._finishUpload( stage, destination, overwrite, deadline )
+            except BaseException:
+                with suppress( Exception ):
+                    self._finishUpload( stage, None, False, deadline )
+                raise
+
+    def copyFrom( self, source, destination, *, overwrite=False, timeout=None ):
+        "Download one guest file to the specified host path. Refuse replacement by default."
+        source, deadline = self._copyParams( source, overwrite, timeout )
+        if not overwrite and os.path.lexists( destination ):
+            raise FileExistsError( destination )
+        stream = NamedTemporaryFile( dir=Path( destination ).parent, delete=False )
+        try:
+            with stream, self._guestFile( source, 'rb', deadline ) as request:
+                while True:
+                    result = request( 'read', count=65536 )
+                    data = base64.b64decode( result.get( 'buf-b64', '' ), validate=True )
+                    count, eof = result[ 'count' ], result[ 'eof' ]
+                    if ( type( count ) is not int or count != len( data ) or count > 65536
+                         or type( eof ) is not bool or not ( count or eof ) ):
+                        raise ValueError( 'Invalid guest-file-read reply' )
+                    stream.write( data )
+                    if eof:
+                        break
+            _remaining( deadline )
+            if overwrite:
+                os.replace( stream.name, destination )
+            else:
+                os.link( stream.name, destination )
+        finally:
+            Path( stream.name ).unlink( missing_ok=True )
 
     def pexec( self, *args, timeout=None, **_kwargs ):
         "Run a bounded guest command and return stdout, stderr and status."

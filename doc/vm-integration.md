@@ -165,6 +165,8 @@ that supports ACPI hotplug. Configure a new address inside the guest.
 The boot seed only covers links present at startup. If removal times
 out, let the guest release the device and retry the same call.
 
+### Guest commands and files
+
 `vm.cmd()` returns stdout followed by stderr. `vm.pexec()` returns
 the streams separately with the exit code. Commands run in a new guest
 shell each time. The CLI collects output on completion. Interactive
@@ -179,6 +181,24 @@ Connect with `with vm.serial(timeout=10) as port:` and use
 terminal to `vm.serialSocket`. This needs a guest console on ttyS0.
 Cloud images often lock password login. A managed guest reaches
 `ready` when its agent responds.
+
+Copy one file at a time over the guest agent, even without lab network
+connectivity. Give the source first and use absolute paths inside the
+guest. The destination directory must exist. Retrieve results before
+`net.stop()` discards a disposable disk.
+
+```python
+vm.copyTo('experiment.conf', '/tmp/experiment.conf')
+vm.copyFrom('/tmp/results.bin', 'results.bin', timeout=60)
+```
+
+Use `overwrite=True` to replace an existing file. The receiver stages
+the contents beside the destination before publishing them. File
+permissions and ownership are local to the receiver. A disconnected
+agent or expired deadline can leave a temporary file in the guest.
+These calls use `commandTimeout` unless you pass `timeout=`. Commands,
+file transfer and discovery require the `ready` state. With
+`agent=False`, `booted` only means the hypervisor started the guest.
 
 ### Windows guest commands
 
@@ -237,6 +257,12 @@ Commands run with the service account's privileges, normally SYSTEM.
 Strings run in a fresh `cmd.exe`. Pass a list with the full executable
 path and arguments to run a program directly. Windows output retains
 CRLF line endings. COM1 carries one command at a time.
+
+Keep inline commands short. A large request can overflow the COM1
+receive buffer and time out. For longer scripts, use `copyTo()` and
+then run the file. Windows uploads use 2 KiB chunks. The timeout
+covers the entire transfer, so increase `timeout=` for larger files.
+For bulk data, use the lab network.
 
 The timeout includes waiting for COM1. The helper gives the command
 the remaining time in a Windows Job Object. On timeout, Windows ends

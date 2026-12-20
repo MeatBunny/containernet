@@ -82,6 +82,20 @@ without a newline. With the reset byte immediately followed by the sync
 request, the first reconnect timed out. Putting the reset byte on its
 own line let the first reconnect complete.
 
+### Windows file transfers over COM1
+
+On Server Core, both backends timed out on a 64 KiB `guest-file-write`.
+A padded `guest-sync` also failed. QEMU's UART trace showed the entire
+5,560-byte request, but the agent received only the first 4,096 bytes.
+On Cloud Hypervisor, Windows recorded 79,442 receive buffer overruns
+during the large write. The file position stayed at zero.
+
+The failure depends on the size of a burst. A 2 KiB write expands to
+2,732 bytes of base64 plus the JSON envelope. Both backends transferred
+262,400 bytes in 129 writes and returned identical data on download.
+The test allowed 240 seconds per direction. A separate Cloud Hypervisor
+test verified 300 two-byte writes to a single open file.
+
 ### COM1 during UEFI boot
 
 QEMU can report the VM running while OVMF still accepts keyboard
