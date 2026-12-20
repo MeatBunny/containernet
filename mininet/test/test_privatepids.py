@@ -53,14 +53,19 @@ class testPrivatePids( unittest.TestCase ):
         self.assertNotEqual( host.cmd( PIDNS ).strip(),
                              str( os.stat( '/proc/self/ns/pid' ).st_ino ) )
 
-    def testProcessList( self ):
+    def assertProcessList( self, host ):
         "ps in the host shows only the shell as PID 1 and ps itself"
-        _net, ( h1, ) = self.net()
-        out = h1.cmd( 'ps -e -o pid=,comm=' )
+        # In a pipeline ps can see the forked shell before it execs sort.
+        out = host.cmd( 'ps -e -o pid=,comm=' )
         procs = sorted( line.split() for line in out.splitlines() )
         self.assertEqual( procs[ 0 ], [ '1', 'bash' ], out )
         self.assertEqual( sorted( p[ 1 ] for p in procs ), [ 'bash', 'ps' ],
                           out )
+
+    def testProcessList( self ):
+        "The private host shell is PID 1 inside its own namespace"
+        _net, ( h1, ) = self.net()
+        self.assertProcessList( h1 )
         # Node.pid is the shell as the machine sees it
         with open( '/proc/%d/cmdline' % h1.pid ) as f:
             self.assertIn( 'mininet:h1', f.read() )
@@ -210,8 +215,7 @@ class testPrivatePids( unittest.TestCase ):
         self.assertEqual( h1.cmd( 'cat /proc/1/cgroup' ).strip(), group )
         out, _err, _code = h1.pexec( 'cat /proc/self/cgroup' )
         self.assertEqual( out.strip(), group )
-        self.assertEqual( h1.cmd( 'ps -e -o comm= | sort' ).split(),
-                          [ 'bash', 'ps', 'sort' ] )
+        self.assertProcessList( h1 )
         net.stop()
         self.assertFalse( os.path.exists( path ) )
 
