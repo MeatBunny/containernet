@@ -1,6 +1,8 @@
 """Network entry points, final stop and lab ownership."""
 
 from pathlib import Path
+import subprocess
+import sys
 from unittest.mock import Mock, patch
 
 import docker
@@ -84,6 +86,30 @@ def testDockerFactory():
         for node in created:
             node.terminate()
         net.stop()
+
+
+def testRouterRestore():
+    "A dead shell cannot leave forwarding enabled in the caller's namespace."
+    code = """
+from mininet.nodelib import LinuxRouter
+from pathlib import Path
+flag = Path('/proc/sys/net/ipv4/ip_forward')
+flag.write_text('0')
+router = LinuxRouter('r1', inNamespace=False)
+try:
+    router.config(ip=None)
+    assert flag.read_text().strip() == '1'
+    router.shell.kill()
+    router.shell.wait()
+finally:
+    router.terminate()
+assert flag.read_text().strip() == '0'
+flag.write_text('1')
+router.terminate()
+assert flag.read_text().strip() == '1'
+"""
+    subprocess.run( [ 'unshare', '--net', sys.executable, '-c', code ],
+                    check=True, timeout=30 )
 
 
 def testStoppedNetwork():
