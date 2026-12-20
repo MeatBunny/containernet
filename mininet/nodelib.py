@@ -13,7 +13,7 @@ from time import sleep
 
 from mininet.node import Node, Switch
 from mininet.moduledeps import pathCheck
-from mininet.util import quietRun, labGroup, netParse
+from mininet.util import errFail, quietRun, labGroup, netParse
 
 
 class LinuxBridge( Switch ):
@@ -121,17 +121,23 @@ class LinuxRouter( Node ):
         state = ( ( k, self.cmd( 'sysctl -n -e', k ).strip() )
                   for k in self.keys )
         self.forwardState = { k: v for k, v in state if v }
+        self._forwarding = False
 
     # pylint: disable=arguments-differ
     def config( self, **params ):
         super( LinuxRouter, self ).config( **params )
+        self._forwarding = True
         self.cmd( 'sysctl -qw', *( '%s=1' % k for k in self.forwardState ) )
 
     def terminate( self ):
         try:
-            if self.shell and self.shell.poll() is None:
-                self.cmd( 'sysctl -qw', *( '%s=%s' % kv
-                                           for kv in self.forwardState.items() ) )
+            if self._forwarding:
+                cmd = [ 'sysctl', '-qw' ] + [ '%s=%s' % kv for kv in self.forwardState.items() ]
+                if not self.inNamespace:
+                    errFail( cmd )
+                elif self.shell and self.shell.poll() is None:
+                    self.netPexec( cmd )
+                self._forwarding = False
         finally:
             super( LinuxRouter, self ).terminate()
 
