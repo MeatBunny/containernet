@@ -1065,8 +1065,17 @@ class Mininet:
         servout = ''
         server.sendCmd( iperfArgs + '-s' )
         try:
-            if l4Type == 'TCP' and not waitListening( client, server.IP(), port ):
-                raise Exception( 'Could not connect to iperf on port %d' % port )
+            if l4Type == 'TCP':
+                # A different listener can answer the probe if our bind failed.
+                # Guest agents only return output after the command exits.
+                if not isinstance( server, VM ):
+                    while 'Server listening' not in servout:
+                        data = server.monitor( timeoutms=5000 )
+                        if not server.waiting or not data:
+                            raise RuntimeError( 'iperf server failed: ' + servout + data )
+                        servout += data
+                if not waitListening( client, server.IP(), port, timeout=5 ):
+                    raise RuntimeError( 'Could not connect to iperf on port %d' % port )
             cliout = client.cmd( iperfArgs + '-t %d -c ' % seconds +
                                  server.IP() + ' ' + bwArgs )
             debug( 'Client output: %s\n' % cliout )

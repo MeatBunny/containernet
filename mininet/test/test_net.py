@@ -11,13 +11,14 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest.mock import patch
 
 from mininet.clean import cleanup
 from mininet.link import Link
 from mininet.net import Mininet
 from mininet.node import Host, OVSBridge
 from mininet.topo import SingleSwitchTopo
-from mininet.util import numCores, quietRun
+from mininet.util import numCores, quietRun, waitListening
 
 # A TCP reset from argv[1] to port 80 of argv[2], for a connection that
 # nobody knows. conntrack marks it INVALID.
@@ -273,6 +274,25 @@ class testNet( unittest.TestCase ):
         up = net.ping( [ h1, h2 ] )
         net.stop()
         self.assertEqual( ( down, up ), ( 100, 0 ) )
+
+    def testIperfOccupied( self ):
+        "Do not send measurement traffic to someone else's listener."
+        net = self.lab()
+        client, server = net.hosts
+        other = server.popen( 'iperf -s' )
+        try:
+            self.assertTrue( waitListening( client, server.IP(), 5001, timeout=3 ) )
+            with patch.object( client, 'cmd', wraps=client.cmd ) as calls:
+                with self.assertRaisesRegex( RuntimeError, 'iperf' ):
+                    net.iperf( seconds=1 )
+                self.assertFalse( any( c.args[ 0 ].startswith( 'iperf' )
+                                       for c in calls.call_args_list ) )
+            self.assertIsNone( other.poll() )
+            self.assertFalse( server.waiting )
+        finally:
+            other.kill()
+            other.wait()
+            net.stop()
 
     def testIperfUdpNoReport( self ):
         "iperf() over UDP returns when the server gets nothing"
