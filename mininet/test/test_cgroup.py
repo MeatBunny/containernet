@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Ownership and recovery of delegated cgroup v2 subtrees."""
 
+import os
 from pathlib import Path
 import signal
 import subprocess
@@ -64,12 +65,17 @@ class testCgroup( unittest.TestCase ):
 
     def testManagedService( self ):
         "The administrator's slice contains both the manager and workloads."
+        cpu = max( os.sched_getaffinity( 0 ) )
         code = """
+import os, sys
 from mininet import cgroup
-from mininet.node import Host
+from mininet.net import Mininet
 from pathlib import Path
-host = Host( 'h1', lab='cg' )
+net = Mininet( lab='cg', autoPinCpus=True, controller=None )
 try:
+    host = net.addHost( 'h1' )
+    assert os.sched_getaffinity( host.pid ) == { int( sys.argv[1] ) }
+    assert host.cmd( 'grep Cpus_allowed_list /proc/self/status' ).split()[-1] == sys.argv[1]
     unit = cgroup._group().parent
     assert unit.name == 'containernet-lab-cg.service'
     assert Path( host.cgroupPath ).parent.parent == unit
@@ -77,13 +83,14 @@ try:
     cgroup.cleanupLab( 'cg' )
     assert not Path( host.cgroupPath ).exists()
 finally:
-    host.terminate()
+    net.stop()
 """
         subprocess.run( [ 'systemd-run', '--quiet', '--collect', '--pipe',
                           '--wait', '--unit=containernet-lab-cg',
                           '--slice=labtest.slice', '-p', 'Delegate=yes',
                           '-p', 'DelegateSubgroup=manager',
-                          sys.executable, '-c', code ], check=True, timeout=30 )
+                          '-p', 'AllowedCPUs=%d' % cpu,
+                          sys.executable, '-c', code, str( cpu ) ], check=True, timeout=30 )
 
     def testMisconfiguredService( self ):
         "Never escape a lab unit through a fresh foreground scope."
