@@ -356,12 +356,10 @@ class Node:
                 self.cmd( 'mount -n -t tmpfs tmpfs %s' % directory )
 
     def unmountPrivateDirs( self ):
-        "mount private directories"
+        "Unmount private directories even with a command on the shell."
+        run = self.pexec if self.waiting else self.cmd
         for directory in self.privateDirs:
-            if isinstance( directory, tuple ):
-                self.cmd( 'umount ', directory[ 0 ] )
-            else:
-                self.cmd( 'umount ', directory )
+            run( 'umount', directory[ 0 ] if isinstance( directory, tuple ) else directory )
 
     def _popen( self, cmd, **params ):
         """Internal method: spawn and return a process

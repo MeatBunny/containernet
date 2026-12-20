@@ -227,7 +227,13 @@ class Intf:
         # After mn -c the namespace is gone. Never restart it to delete a link.
         group = getattr( node, 'cgroupPath', None )
         if not self.external and ( not group or os.path.isdir( group ) ):
-            self.cmd( 'ip link del ' + self.name )
+            if node.waiting:
+                # A failed callback may have left a command on the shell.
+                _, err, code = node.netPexec( [ 'ip', 'link', 'del', self.name ] )
+                if code and not node.netPexec( [ 'ip', 'link', 'show', self.name ] )[ 2 ]:
+                    raise RuntimeError( err )
+            else:
+                self.cmd( 'ip link del ' + self.name )
         # We used to do this, but it slows us down:
         # if self.node.inNamespace:
         # Link may have been dumped into root NS
