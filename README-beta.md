@@ -692,7 +692,9 @@ finally:
 
 Docker and Podman manage their containers' own cgroups and limits. Switches, bridges, `NAT` and `RemoteController` also have no Containernet workload group. For these nodes `cgroupPath` is `None`. External VMs and Compose networks stay under their existing managers.
 
-**Migration.** Replace paths such as `/sys/fs/cgroup/h1` and `/sys/fs/cgroup/ab.h1` with `h1.cgroupPath`. Each lab gets a fresh token in its path. Read it from the live node, for example with `py h1.cgroupPath` in the CLI. Use `py h1.cpuStat()` to read the counters directly. A script launching commands can use `h1.popen()` or `util/m ab.h1`. For direct use of `mnexec -g`, give the path relative to `/sys/fs/cgroup` before any namespace options.
+**Migration.** Stop running labs and their `util/m` sessions before upgrading. The new cleanup code cannot identify processes in the old flat CPU groups by ownership marks.
+
+Replace paths such as `/sys/fs/cgroup/h1` and `/sys/fs/cgroup/ab.h1` with `h1.cgroupPath`. Each lab gets a fresh token in its path. Read it from the live node, for example with `py h1.cgroupPath` in the CLI. Use `py h1.cpuStat()` to read the counters directly. A script launching commands can use `h1.popen()` or `util/m ab.h1`. For direct use of `mnexec -g`, give the path relative to `/sys/fs/cgroup` before any namespace options.
 
 ### Hosts with their own processes, host name and IPC
 
