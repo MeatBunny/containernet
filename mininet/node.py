@@ -2278,15 +2278,6 @@ class Controller( Node ):
                   ' 1>' + cout + ' 2>' + cout + ' &' )
         self.execed = False
 
-    # pylint: disable=arguments-differ,signature-differs
-    def stop( self, *args, **kwargs ):
-        "Signal the controller. Group cleanup bounds the wait for it to exit."
-        try:
-            if self.shell and self.shell.poll() is None:
-                self.cmd( 'kill %' + self.command )
-        finally:
-            super( Controller, self ).stop( *args, **kwargs )
-
     def IP( self, intf=None ):
         "Return IP address of the Controller"
         if self.intfs:
@@ -2341,11 +2332,6 @@ class RemoteController( Controller ):
     def defaultPort( self ):
         "None: checkListening() probes the usual ports"
         return None
-
-    # pylint: disable=arguments-differ
-    def stop( self, deleteIntfs=False ):
-        "Close the local shell without signaling the remote controller"
-        Node.stop( self, deleteIntfs )
 
     def checkListening( self ):
         "Warn if remote controller is not accessible"
