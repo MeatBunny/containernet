@@ -142,6 +142,7 @@ def testCloudHypervisorDisks( tmp_path, persistent ):
     subprocess.run( [ 'qemu-img', 'create', '-f', 'qcow2', image, '1M' ], check=True )
     with closing( Disk( image, tmp_path, persistent=persistent ) ) as vm.disk:
         cmd = vm._launch( [], seed )
+        assert '--kernel' not in cmd and cmd[ cmd.index( '--firmware' ) + 1 ] == vm.firmware
         guest, config = cmd[ cmd.index( '--disk' ) + 1: ]
         backing = '' if persistent else ',backing_files=on'
         assert guest == 'path=%s,image_type=qcow2%s' % ( vm.disk.path, backing )

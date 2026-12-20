@@ -34,6 +34,9 @@ to `vm1`. Only `vm1` appears as a VM node in the CLI.
 
 ## Native VM nodes
 
+For direct Linux boot with a prepared disk or a converted Docker
+filesystem, see [Linux microVMs](#linux-microvms).
+
 ### Prepare a disk
 
 The [beta installation](../README-beta.md#option-1-direct-installation)
@@ -131,6 +134,92 @@ lab is running, add its links and call `vm.start()`. Use
 | `bootTimeout=120` | Overall deadline in seconds per VM. The VMM must report Running. With the agent enabled the guest must also answer guest-ping. |
 | `commandTimeout=30` | Default command deadline in seconds. Override per call with `timeout=`. |
 | `windows=True` | Enable Hyper-V CPU features. Use `seed=False` with a prepared UEFI guest with virtio drivers. COM1 defaults to console access. Set `agent=True` to dedicate it to qemu-ga. Installation and TPM management are outside this API. |
+
+### Linux microVMs
+
+`net.addMicroVM()` starts Linux directly on Cloud Hypervisor. It uses
+one vCPU, 256 MiB RAM and a private qcow2 overlay by default. Increase
+`memory=` in MiB to suit the workload. The same [KVM requirements](#prepare-a-disk)
+and VM lifecycle apply. Use exactly one of these inputs.
+
+| Input | What boots | Who supplies guest tools |
+| --- | --- | --- |
+| `image=` | A standalone Linux raw or qcow2 disk | The prepared guest |
+| `rootfs=` | A raw ext4 disk from `util/prepare-microvm` | The optional Containernet guest bundle |
+
+#### Direct boot of a prepared disk
+
+Supply the guest's own x86-64 bzImage or PVH ELF kernel and its matching
+initramfs. Include virtio block, network and vsock drivers. Omit
+`initramfs=` only if all needed drivers are built in. Set `root=` for
+the actual guest root device, for example `/dev/vda` for a whole disk or
+`/dev/vda1` for its first partition.
+
+```python
+vm = net.addMicroVM('m1', image='linux.qcow2', kernel='vmlinuz',
+                    initramfs='initrd.img', cmdline='console=ttyS0 root=/dev/vda1 rw')
+net.addLink(vm, switch)
+```
+
+No firmware, bootloader or cloud-init seed is involved. Arrange for
+`qemu-ga -m vsock-listen -p 3:9000` to start inside the guest. It needs
+`/bin/sh`, GNU `/usr/bin/timeout` and `ip` for guest commands and network
+configuration. With `agent=False`, the guest manages its own network.
+Startup then confirms only that the hypervisor is running. Use
+[serial access](#interactive-consoles) with a guest configured for ttyS0.
+The disk options `persistent=True` and `reflink=True` work as for `addVM()`.
+
+#### Convert a Docker image once
+
+For the optional guest bundle, use the [beta installation](../README-beta.md#run-the-steps-by-hand)
+on x86-64 with Docker CE and add `-e microvm=true` to its playbook command.
+From the repository root the complete playbook command is
+
+```bash
+sudo ansible-playbook -i "localhost," -c local ansible/install.yml -e microvm=true
+```
+
+Complete the normal venv installation. With the venv active, convert a
+trusted local Linux/amd64 image and start the [example](../examples/microvm.py).
+Conversion and guest commands have been exercised with the project's
+Debian 13 image, Ubuntu 24.04, Alpine 3.22 and a shell-free test image.
+
+```bash
+sudo env PATH="$PATH" util/prepare-microvm containernet_example:debian13 lab.raw
+sudo env PATH="$PATH" python3 examples/microvm.py lab.raw
+```
+
+The converter resolves the local image ID and exports a temporary
+container without starting it. It writes a sparse ext4 disk using a
+private copy of the filesystem tools and verifies the result. It refuses
+to replace existing files. Choose the total filesystem size, including
+space for guest writes, with `--size-mib` (default 2048). Rerun conversion
+to a new file after updating an image. The lab only needs the resulting
+disk and installed bundle to start a microVM.
+
+```python
+vm = net.addMicroVM('m1', rootfs='lab.raw')
+net.addLink(vm, switch)
+```
+
+Several guests can use the same disk. Each writes to its own disposable
+qcow2 overlay on host storage. Keep the base unchanged while in use.
+The guest sees a writable root. Persistent writes and reflink clones
+require a prepared disk with `image=`.
+
+**Only the filesystem carries over.** Docker volumes and runtime settings
+such as the entrypoint, command, environment, user and working directory
+are absent. Start programs explicitly with guest commands, which run as
+guest root. A small init runs the vsock agent and provides a shell,
+networking and file tools under `/run/cnet`. It mounts the guest's own
+`/dev`, `/proc`, `/sys` and `/run`. Images must leave these paths available
+as directories. Serial output shows boot diagnostics. The bundle provides
+no login service.
+
+With the agent enabled, the first interface uses the requested address or
+the usual automatic lab address. Use `ip=None` to leave it unconfigured.
+The bundled init does not run a DHCP client. Additional addresses and
+live interface changes use the [VM network API](#networking-and-access).
 
 ### Interactive consoles
 

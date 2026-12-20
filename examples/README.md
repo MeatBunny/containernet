@@ -23,6 +23,11 @@ from a prepared image, runs a guest command and tests connectivity to a
 Docker host. It uses Cloud Hypervisor by default. Pass `--backend qemu`
 to run QEMU or `--backend qemu --gui` for a QEMU VNC console.
 
+#### microvm.py:
+
+[microvm.py](microvm.py) connects a [Linux microVM](../doc/vm-integration.md#convert-a-docker-image-once)
+to a Docker host. Pass the raw ext4 disk produced by `util/prepare-microvm`.
+
 #### controllers.py:
 
 This example creates a network with multiple controllers, by

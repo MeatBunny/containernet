@@ -95,3 +95,10 @@ network traffic, shaping, hotplug, live IP changes, shutdown and recovery.
 A skip for missing
 KVM provides no evidence of guest functionality. Enable nested KVM
 and repeat the check before accepting a release.
+
+For [converted Linux microVMs](../doc/vm-integration.md#convert-a-docker-image-once),
+install with the playbook option `-e microvm=true` on an x86-64 Docker CE
+test VM with nested KVM. Run `make testall SUITE=checks PYTEST_ARGS='-k 69-microvm'`
+in the venv. Check 69 converts the local example image, boots two guests
+and verifies their traffic, hotplug, file transfers and independent overlays.
+It skips a lab without the optional guest assets.

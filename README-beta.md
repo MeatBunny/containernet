@@ -485,6 +485,12 @@ or `vnc vm1` for a graphical QEMU guest. The agent supports
 changes](doc/vm-integration.md#networking-and-access). Try the
 [example](examples/chvm.py) with a [prepared image](doc/vm-integration.md#prepare-a-disk).
 
+For [Linux microVMs](doc/vm-integration.md#linux-microvms),
+`net.addMicroVM()` boots a kernel directly on Cloud Hypervisor with
+one vCPU and 256 MiB by default. Supply a prepared disk and its kernel,
+or add `-e microvm=true` to the playbook and convert a local Docker
+filesystem to an ext4 disk. Each guest writes to its own temporary overlay.
+
 ### Devices of the machine and VMs on a lab switch
 
 `net.addExternal( name, switch )` of the class `Containernet` connects a lab switch to a network device that already exists on the machine. The device can be a plain network interface, a Linux bridge, the bridge of a libvirt network or a Docker network with the driver `bridge`. The switch must be an `OVSSwitch`. The method returns the new port of the switch.

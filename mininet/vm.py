@@ -365,6 +365,8 @@ class VM( Node ):
        guest and the host side of the link use separate command paths."""
 
     autoIP = False
+    kernel = initramfs = None
+    guestTimeout, guestShell = '/usr/bin/timeout', '/bin/sh'
 
     def __init__( self, name, image, cpus=2, memory=1024, persistent=False,
                   firmware=None, executable=None, seed=True,
@@ -387,7 +389,8 @@ class VM( Node ):
         self.image, self.persistent = _file( image ), persistent
         self.reflink = reflink
         self.executable = _file( self.executable if executable is None else executable )
-        self.firmware = _file( self.firmware if firmware is None else firmware )
+        if self.kernel is None:
+            self.firmware = _file( self.firmware if firmware is None else firmware )
         self.seed = seed if seed in ( True, False, None ) else _file( seed )
         self.username, self.sshKeys, self.windows = username, sshKeys, windows
         self.directory = self.process = self.disk = None
@@ -504,7 +507,8 @@ class VM( Node ):
 
     def _configureNIC( self, intf, deadline ):
         "Leave unrequested fields, DHCP and unmanaged links to the guest."
-        ip = '%s/%s' % ( intf.ip, intf.prefixLen ) if intf.requestedIP else None
+        managedIP = intf.requestedIP or ( self.kernel and intf.ip )
+        ip = '%s/%s' % ( intf.ip, intf.prefixLen ) if managedIP else None
         mtu = intf.params.get( 'mtu' )
         if intf.params.get( 'managed', True ) and ( ip or mtu is not None ):
             self._requireAgent()
@@ -687,8 +691,11 @@ class VM( Node ):
             self._checkProcess()
             return
         self.bootDeadline = deadline = monotonic() + self.bootTimeout
-        if not os.access( self.executable, os.X_OK ) or not os.access( self.firmware, os.R_OK ):
-            raise PermissionError( 'Check hypervisor and firmware permissions' )
+        if not os.access( self.executable, os.X_OK ):
+            raise PermissionError( self.executable )
+        for path in ( self.firmware, self.kernel, self.initramfs ):
+            if path and not os.access( path, os.R_OK ):
+                raise PermissionError( path )
         if not os.access( '/dev/kvm', os.R_OK | os.W_OK ) or not Path( '/dev/kvm' ).is_char_device():
             raise RuntimeError( 'VM nodes need /dev/kvm and nested KVM in a VM' )
         _VM_ROOT.mkdir( mode=0o700, exist_ok=True )
@@ -894,8 +901,8 @@ class VM( Node ):
         deadline = monotonic() + seconds
         request = { 'capture-output': True }
         if not self.windows:
-            request.update( path='/usr/bin/timeout',
-                            arg=[ '-k', '1', str( seconds ), '/bin/sh', '-c', _shell( args ) ] )
+            request.update( path=self.guestTimeout,
+                            arg=[ '-k', '1', str( seconds ), self.guestShell, '-c', _shell( args ) ] )
         elif len( args ) == 1 and isinstance( args[ 0 ], ( list, tuple ) ):
             path, *argv = map( str, args[ 0 ] )
             request.update( path=path, arg=argv )
@@ -1056,8 +1063,14 @@ class CloudHypervisor( VM ):
     def _launch( self, nics, seed ):
         self.vsockSocket = self.directory / 'vsock'
         cpu = 'boot=%d' % self.cpus + ( ',kvm_hyperv=on' if self.windows else '' )
+        if self.kernel:
+            boot = [ '--kernel', str( self.kernel ), '--cmdline', self.cmdline ]
+            if self.initramfs:
+                boot.extend( [ '--initramfs', str( self.initramfs ) ] )
+        else:
+            boot = [ '--firmware', str( self.firmware ) ]
         cmd = [ str( self.executable ), '--api-socket', 'path=' + str( self.apiSocket ),
-                '--firmware', str( self.firmware ), '--cpus', cpu,
+                *boot, '--cpus', cpu,
                 '--memory', 'size=%dM' % self.memory, '--console', 'off',
                 '--serial', 'socket=' + str( self.serialSocket ),
                 '--vsock', 'cid=3,socket=' + str( self.vsockSocket ),
@@ -1070,6 +1083,57 @@ class CloudHypervisor( VM ):
             cmd.append( '--net' )
             cmd.extend( 'tap={tap},mac={mac},id={id},mtu={mtu}'.format( **nic ) for nic in nics )
         return cmd
+
+
+class MicroVM( CloudHypervisor ):
+    "Linux direct boot from a prepared disk or a converted Docker filesystem."
+
+    firmware = None
+    assets = Path( '/usr/local/share/containernet/microvm' )
+
+    def __init__( self, name, image, kernel=None, initramfs=None, cmdline=None,
+                  cpus=1, memory=256, agent=True, rootfs=None, **params ):
+        for option in ( 'backend', 'firmware', 'windows', 'gui', 'seed', 'username', 'sshKeys' ):
+            if option in params:
+                raise ValueError( 'MicroVMs do not support ' + option )
+        if ( image is None ) == ( rootfs is None ):
+            raise ValueError( 'Supply exactly one of image or rootfs' )
+        self.converted = rootfs is not None
+        if self.converted:
+            if kernel is not None or initramfs is not None or cmdline is not None or not agent:
+                raise ValueError( 'A converted rootfs uses the bundled Linux kernel, initramfs and agent' )
+            if params.get( 'persistent' ) or params.get( 'reflink' ):
+                raise ValueError( 'A converted rootfs requires a disposable overlay' )
+            image, kernel, initramfs = _file( rootfs ), self.assets / 'kernel', self.assets / 'initramfs'
+            if not kernel.is_file() or not initramfs.is_file():
+                raise FileNotFoundError( 'Install the guest bundle with the playbook option -e microvm=true' )
+            with image.open( 'rb' ) as disk:
+                disk.seek( 1024 + 56 )  # ext superblock magic
+                if disk.read( 2 ) != b'\x53\xef':
+                    raise ValueError( 'Expected a raw ext4 disk from util/prepare-microvm' )
+            cmdline = 'console=ttyS0 panic=1'
+            self.guestTimeout, self.guestShell = '/run/cnet/bin/timeout', '/run/cnet/bin/sh'
+        if kernel is None:
+            raise ValueError( 'Direct disk boot requires image and kernel' )
+        if not isinstance( cmdline, str ) or not cmdline.strip() or '\0' in cmdline:
+            raise ValueError( 'Supply the Linux kernel command line with cmdline=' )
+        self.kernel, self.cmdline = _file( kernel ), cmdline
+        self.initramfs = _file( initramfs ) if initramfs is not None else None
+        super().__init__( name, image, cpus=cpus, memory=memory, seed=False, agent=agent, **params )
+
+    def _ready( self, deadline ):
+        super()._ready( deadline )
+        if self.converted:
+            self._checkedGuest( [ '/run/cnet/bin/hostname', self.name ], deadline )
+
+    def _powerButton( self ):
+        if not self.converted:
+            return super()._powerButton()
+        # BusyBox init powers off on SIGUSR2. Let the agent reply before it exits.
+        deadline = monotonic() + 2
+        with self._agent( deadline ) as sock:
+            _rpc( sock, deadline, 'guest-exec',
+                  dict( path=self.guestShell, arg=[ '-c', 'sleep 0.1; kill -USR2 1' ] ) )
 
 
 class QEMU( VM ):

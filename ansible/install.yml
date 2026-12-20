@@ -8,6 +8,10 @@
     # The container engine: docker or podman. Set it with
     # -e containernet_engine=podman. Podman support is best effort.
     containernet_engine: docker
+    # Opt in to the guest kernel and tools for converted Docker images.
+    microvm: false
+    # Digest of SHA256SUMS exported by util/microvm/Dockerfile.
+    microvm_sha256: 3bb89c17cdac71c6a701148a0d81a32a7a223370a85e24435a7d6f72052b72fa
     # The source of Docker: docker, Docker CE of the Docker apt repository, or
     # distribution, docker.io and the Docker Compose of the distribution. Set
     # it with -e docker_source=distribution. Containernet does not support
@@ -643,6 +647,46 @@
           ansible.builtin.debug:
             msg: "WARNING: addVM needs access to /dev/kvm. Other nodes still work."
           when: not (kvm.stat.ischr | default(false) and kvm.stat.readable and kvm.stat.writeable)
+
+    - name: Build the microVM guest and the ext4 converter
+      when:
+        - microvm | bool
+        - ansible_facts['architecture'] == 'x86_64'
+        - containernet_engine == 'docker'
+      tags: [microvm, notindocker, nopull]
+      block:
+        - name: Create a private directory for the build
+          ansible.builtin.tempfile:
+            state: directory
+          register: microvm_build
+        - name: Export the microVM assets
+          ansible.builtin.command:
+            cmd: docker build --output type=local,dest={{ microvm_build.path }} util/microvm
+            chdir: "{{ playbook_dir | dirname }}"
+          changed_when: true
+        - name: Verify the microVM manifest before trusting its checksums
+          ansible.builtin.command:
+            cmd: sha256sum -c -
+            stdin: "{{ microvm_sha256 }}  SHA256SUMS"
+            chdir: "{{ microvm_build.path }}"
+          changed_when: false
+        - name: Verify the exported files
+          ansible.builtin.command:
+            cmd: sha256sum -c SHA256SUMS
+            chdir: "{{ microvm_build.path }}"
+          changed_when: false
+        - name: Install the verified microVM assets
+          ansible.builtin.copy:
+            remote_src: true
+            src: "{{ microvm_build.path }}/"
+            dest: /usr/local/share/containernet/microvm/
+            mode: preserve
+      always:
+        - name: Remove the microVM build directory
+          ansible.builtin.file:
+            path: "{{ microvm_build.path }}"
+            state: absent
+          when: microvm_build.path is defined
 
     # The man page of mn needs the venv, which the user creates later
     - name: Build and install mnexec and its man page

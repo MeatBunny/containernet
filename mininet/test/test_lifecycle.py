@@ -123,6 +123,7 @@ def testStoppedNetwork():
                         lambda: net.addSwitch( 's1', cls=factory ),
                         lambda: net.addDocker( 'd1', cls=factory ),
                         lambda: net.addVM( 'vm1', image='unused' ),
+                        lambda: net.addMicroVM( 'm1', image='unused' ),
                         lambda: net.addNAT( connect=False ),
                         lambda: net.addLink( object(), object(), cls=factory ),
                         lambda: net.addExternal( 'device', object() ),
