@@ -17,11 +17,12 @@ int wmain(int argc, wchar_t **argv)
 {
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
     STARTUPINFOEXW startup = {0};
-    PROCESS_INFORMATION process;
+    PROCESS_INFORMATION process = {0};
+    HANDLE standard[3], handles[3], job = NULL;
     SIZE_T size = 0;
-    DWORD millis, code;
-    HANDLE job;
+    DWORD millis, code, count = 0, i, j;
     wchar_t *end;
+    int attributes = 0, status = 125;
 
     if (argc != 3 || argv[1][0] < L'0' || argv[1][0] > L'9' ||
         !(millis = wcstoul(argv[1], &end, 10)) || *end || millis == INFINITE) {
@@ -34,46 +35,93 @@ int wmain(int argc, wchar_t **argv)
         return failure("CreateJobObject");
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation,
-                                 &limits, sizeof(limits)))
-        return failure("SetInformationJobObject");
+                                 &limits, sizeof(limits))) {
+        status = failure("SetInformationJobObject");
+        goto done;
+    }
+
+    standard[0] = GetStdHandle(STD_INPUT_HANDLE);
+    standard[1] = GetStdHandle(STD_OUTPUT_HANDLE);
+    standard[2] = GetStdHandle(STD_ERROR_HANDLE);
+    for (i = 0; i < 3; i++) {
+        if (!standard[i] || standard[i] == INVALID_HANDLE_VALUE) {
+            status = failure("GetStdHandle");
+            goto done;
+        }
+        for (j = 0; j < count; j++)
+            if (handles[j] == standard[i])
+                break;
+        if (j == count)
+            handles[count++] = standard[i];
+    }
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = standard[0];
+    startup.StartupInfo.hStdOutput = standard[1];
+    startup.StartupInfo.hStdError = standard[2];
 
     /* Assign at creation so even the first child is inside the job. */
-    InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+    if (!InitializeProcThreadAttributeList(NULL, 2, 0, &size) &&
+        GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+        status = failure("InitializeProcThreadAttributeList");
+        goto done;
+    }
     startup.lpAttributeList = malloc(size);
     if (!startup.lpAttributeList) {
         fputs("cnet-timeout: out of memory\n", stderr);
-        return 125;
+        goto done;
     }
-    if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &size) ||
-        !UpdateProcThreadAttribute(startup.lpAttributeList, 0,
+    if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 2, 0, &size)) {
+        status = failure("InitializeProcThreadAttributeList");
+        goto done;
+    }
+    attributes = 1;
+    if (!UpdateProcThreadAttribute(startup.lpAttributeList, 0,
                                    PROC_THREAD_ATTRIBUTE_JOB_LIST,
-                                   &job, sizeof(job), NULL, NULL))
-        return failure("job assignment");
+                                   &job, sizeof(job), NULL, NULL)) {
+        status = failure("UpdateProcThreadAttribute(JOB_LIST)");
+        goto done;
+    }
+    if (!UpdateProcThreadAttribute(startup.lpAttributeList, 0,
+                                   PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                   handles, count * sizeof(handles[0]),
+                                   NULL, NULL)) {
+        status = failure("UpdateProcThreadAttribute(HANDLE_LIST)");
+        goto done;
+    }
 
     startup.StartupInfo.cb = sizeof(startup);
-    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    startup.StartupInfo.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-    startup.StartupInfo.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
-    startup.StartupInfo.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-    if (!CreateProcessW(NULL, argv[2], NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT,
-                        NULL, NULL, &startup.StartupInfo, &process))
-        return failure("CreateProcess");
-    DeleteProcThreadAttributeList(startup.lpAttributeList);
-    free(startup.lpAttributeList);
+    if (!CreateProcessW(NULL, argv[2], NULL, NULL, TRUE,
+                        EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
+                        NULL, NULL, &startup.StartupInfo, &process)) {
+        status = failure("CreateProcess");
+        goto done;
+    }
     CloseHandle(process.hThread);
+    process.hThread = NULL;
 
     switch (WaitForSingleObject(process.hProcess, millis)) {
     case WAIT_OBJECT_0:
-        if (!GetExitCodeProcess(process.hProcess, &code))
-            return failure("GetExitCodeProcess");
+        if (!GetExitCodeProcess(process.hProcess, &code)) {
+            status = failure("GetExitCodeProcess");
+            goto done;
+        }
+        status = (int)code;
         break;
     case WAIT_TIMEOUT:
-        code = 124;
+        status = 124;
         break;
     default:
-        return failure("WaitForSingleObject");
+        status = failure("WaitForSingleObject");
+        goto done;
     }
-    CloseHandle(process.hProcess);
-    CloseHandle(job);
-    return (int)code;
+
+done:
+    if (attributes)
+        DeleteProcThreadAttributeList(startup.lpAttributeList);
+    free(startup.lpAttributeList);
+    if (process.hProcess)
+        CloseHandle(process.hProcess);
+    if (job)
+        CloseHandle(job);
+    return status;
 }
