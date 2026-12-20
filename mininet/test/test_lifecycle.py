@@ -3,11 +3,12 @@
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import docker
 import pytest
 
 from mininet.clean import cleanup
 from mininet.net import Containernet, Mininet
-from mininet.node import Controller, Host, OVSBridge
+from mininet.node import Controller, Docker, Host, OVSBridge
 
 
 @pytest.mark.parametrize( 'interactive', [ False, True ] )
@@ -58,6 +59,30 @@ def testBusyHost():
         if host.shell and host.waiting:
             host.sendInt()
             host.waitOutput()
+        net.stop()
+
+
+def testDockerFactory():
+    "A factory can fail after starting a container but before registration."
+    net = Containernet( lab='ab', controller=None )
+    created = []
+
+    def fail( name, **params ):
+        created.append( Docker( name, **params ) )
+        raise RuntimeError( 'factory failed' )
+
+    try:
+        with pytest.raises( RuntimeError, match='factory failed' ):
+            net.addDocker( 'd1', cls=fail, dimage='containernet_example:debian13' )
+        assert not net.hosts
+        node = created[ 0 ]
+        with pytest.raises( docker.errors.NotFound ):
+            node.dcli.inspect_container( node.did )
+        replacement = net.addDocker( 'd1', dimage='containernet_example:debian13' )
+        assert replacement._is_container_running()
+    finally:
+        for node in created:
+            node.terminate()
         net.stop()
 
 
