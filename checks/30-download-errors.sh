@@ -28,12 +28,15 @@ for l in "${product[@]}"; do
 done
 [ $r = 0 ] || fail "download-errors.txt does not tell the faults of a mirror from the faults of the product"
 
-# A limit 40 s ahead and a try of 2 s with a download error: a second try
-# fits, a third one does not, so infra after 2 tries instead of a time-out
-printf '%s\n' "${mirror[2]}" > "$CHECK_DIR/err"
-t=$SECONDS
-out=$(CHECK_LIMIT=$((SECONDS + 40)); download "$CHECK_DIR/dl.log" bash -c 'sleep 2; cat "$1"; exit 100' - "$CHECK_DIR/err"); rc=$?
-echo "$out"; echo "exit code $rc after $((SECONDS - t)) s"
+# Advance the clock only in this subshell. A second try fits, a third does not.
+out=$(
+    sleep() { echo "retry delay $1"; SECONDS=$((SECONDS + $1)); }
+    failed_fetch() { SECONDS=$((SECONDS + 2)); echo "${mirror[2]}"; return 100; }
+    CHECK_LIMIT=$((SECONDS + 40))
+    download "$CHECK_DIR/dl.log" failed_fetch
+); rc=$?
+echo "$out"; echo "exit code $rc"
+[ "$(grep '^retry delay ' <<< "$out")" = "retry delay 30" ] || fail "wrong retry delay"
 [ $rc = 75 ] && grep -q '^INFRA: download failed after 2 tries' <<< "$out" || fail "download does not fit its tries in the time limit of the check"
 
 { echo "${mirror[0]}"; printf 'fatal: %03000d\n' 0; seq 1 40; } > "$CHECK_DIR/build.log"
