@@ -20,8 +20,8 @@ node in a Mininet topology.
 
 [chvm.py](chvm.py) boots an [integrated Linux VM](../doc/vm-integration.md#native-vm-nodes)
 from a prepared image, runs a guest command and tests connectivity to a
-Docker host. It uses QEMU/KVM by default. Pass `--gui` for the QEMU VNC
-console or `--backend cloud-hypervisor` to use Cloud Hypervisor.
+Docker host. It uses Cloud Hypervisor by default. Pass `--backend qemu`
+to run QEMU or `--backend qemu --gui` for a QEMU VNC console.
 
 #### controllers.py:
 

@@ -11,7 +11,7 @@ QEMU guests started by libvirt are external to Containernet.
 | --- | --- | --- |
 | What you supply | A standalone raw or qcow2 disk image | An existing tap, lab NIC or Linux bridge on the lab machine |
 | What you get | `addVM()` returns a host node. Connect it with `addLink()`. | `addExternal()` returns a port on an `OVSSwitch`. |
-| What runs the VM | Direct QEMU/KVM by default, or Cloud Hypervisor. Both need KVM on the lab machine. | Your existing hypervisor. The network attachment needs no KVM on the lab machine. |
+| What runs the VM | Cloud Hypervisor by default, or QEMU. Both need KVM on the lab machine. | Your existing hypervisor. The network attachment needs no KVM on the lab machine. |
 | Guest access | Run commands through the guest agent, use a configured serial console or enable VNC on QEMU. | Use the existing console or a network service such as SSH or RDP. |
 | At `net.stop()` | The guest stops and the lab discards its overlay or reflink clone. With `persistent=True`, writes go directly to the supplied image. | The lab disconnects the network. The guest keeps running and its manager retains the disk. |
 | Remove during a lab | `net.removeVM(vm)` stops the guest and removes its links. | `net.removeExternal('virbr5')` detaches the bridge. |
@@ -38,9 +38,9 @@ to `vm1`. Only `vm1` appears as a VM node in the CLI.
 
 The [beta installation](../README-beta.md#option-1-direct-installation)
 installs `qemu-img`, QEMU with OVMF and Cloud Hypervisor with CLOUDHV.fd on
-supported x86-64 hosts. `addVM()` runs QEMU directly with KVM by default.
-It needs no libvirt daemon. Pass `backend='cloud-hypervisor'` to keep
-using Cloud Hypervisor. Both backends can share one lab.
+supported x86-64 hosts. `addVM()` runs Cloud Hypervisor by default.
+Pass `backend='qemu'` to run QEMU directly. Both backends can share
+one lab and neither needs a libvirt daemon.
 The machine running the lab needs Linux 6.8 or newer, read and write
 access to KVM, and the tun driver. A bare-metal lab needs no nesting.
 When Containernet runs inside a VM, as it does in the project tests,
@@ -120,7 +120,7 @@ lab is running, add its links and call `vm.start()`. Use
 
 | Option | Behavior |
 | --- | --- |
-| `backend='qemu'` | Direct QEMU/KVM. Use `'cloud-hypervisor'` for Cloud Hypervisor. Both require KVM. |
+| `backend='cloud-hypervisor'` | Use `'qemu'` for direct QEMU/KVM. Both backends require KVM. |
 | `gui=False` | Set to `True` on QEMU to add VGA, a USB tablet and a private VNC socket. |
 | `cpus=2`, `memory=1024` | vCPUs and RAM in MiB per guest. |
 | `persistent=False` | Discard the overlay when the VM stops. Allow space under `/var/tmp` for each guest's writes. With `True`, take an exclusive lock and write directly to the supplied image. Keep a backup. |
@@ -134,7 +134,7 @@ lab is running, add its links and call `vm.start()`. Use
 
 ### Graphical console
 
-Use `net.addVM('vm1', image, gui=True)` or pass `--gui` to
+Use `net.addVM('vm1', image, backend='qemu', gui=True)` or pass `--backend qemu --gui` to
 `examples/chvm.py`. The example prints the socket path. In the CLI
 use `py print(vm1.vncSocket)`. Connect a Unix socket VNC viewer such
 as TigerVNC with `vncviewer /path/to/socket` from a session with

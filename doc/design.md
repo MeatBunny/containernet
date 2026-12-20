@@ -19,7 +19,7 @@ The section [Removed parts and their replacements](../README-beta.md#removed-par
 
 **Decision.** `net.addVM()` registers a guest as a lab host. Containernet
 starts it after the switch ports are ready and stops it with the lab.
-It runs QEMU/KVM directly by default or Cloud Hypervisor on request.
+It runs Cloud Hypervisor by default or QEMU/KVM on request.
 `net.addExternal()` attaches an existing interface or bridge to a lab
 switch and leaves the external guest under its own manager's control.
 

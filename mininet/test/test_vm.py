@@ -157,9 +157,11 @@ def testSeed( tmp_path ):
     user = json.loads( files[ 'user-data' ].split( b'\n', 1 )[ 1 ] )
     assert user[ 'user' ][ 'name' ] == 'guest'
     assert user[ 'ssh_authorized_keys' ] == [ 'ssh-ed25519 example' ]
-    assert user[ 'runcmd' ][ -1 ] == [ 'systemctl', 'start', 'qemu-guest-agent.service' ]
-    cloud = seedFiles( 'vm1', nics, backend='cloud-hypervisor' )
-    assert b'vsock-listen' in cloud[ 'user-data' ]
+    assert b'vsock-listen -p 3:9000' in files[ 'user-data' ]
+    assert user[ 'runcmd' ][ -1 ] == [ 'systemctl', 'enable', '--now', 'containernet-agent.service' ]
+    qemu = seedFiles( 'vm1', nics, backend='qemu' )
+    serial = json.loads( qemu[ 'user-data' ].split( b'\n', 1 )[ 1 ] )
+    assert serial[ 'runcmd' ][ -1 ] == [ 'systemctl', 'start', 'qemu-guest-agent.service' ]
     config = json.loads( files[ 'network-config' ] )[ 'ethernets' ]
     assert config[ 'nic0' ][ 'addresses' ] == [ '10.0.0.2/24' ]
     assert config[ 'nic1' ][ 'match' ][ 'macaddress' ] == nics[ 1 ][ 'mac' ]
@@ -180,8 +182,10 @@ def testSeed( tmp_path ):
         _fat( seed, { 'user-data': bytes( 1500000 ) } )
 
 
-@pytest.mark.parametrize( 'params', [ {}, dict( backend='cloud-hypervisor' ) ] )
-def testVMRegistration( tmp_path, monkeypatch, params ):
+@pytest.mark.parametrize( 'params, provider', [
+    ( {}, CloudHypervisor ), ( dict( backend='cloud-hypervisor' ), CloudHypervisor ),
+    ( dict( backend='qemu' ), QEMU ) ] )
+def testVMRegistration( tmp_path, monkeypatch, params, provider ):
     from mininet.net import Containernet
     net = Containernet( controller=None )
     image = tmp_path / 'image'
@@ -192,13 +196,13 @@ def testVMRegistration( tmp_path, monkeypatch, params ):
     for invalid in ( dict( inNamespace=False ), dict( privatePids=False ),
                      dict( persistent=True, reflink=True ),
                      dict( cpus=0 ), dict( memory=-1 ), dict( bootTimeout=float( 'nan' ) ),
-                     dict( backend='bogus' ), dict( backend='cloud-hypervisor', gui=True ) ):
+                     dict( backend='bogus' ), dict( gui=True ), dict( backend='cloud-hypervisor', gui=True ) ):
         with pytest.raises( ValueError ):
             net.addVM( 'vm1', **invalid, **options )
     assert not net.hosts
     vm = net.addVM( 'vm1', **options, **params )
     try:
-        assert isinstance( vm, CloudHypervisor if params else QEMU ) and vm is net[ 'vm1' ]
+        assert isinstance( vm, provider ) and vm is net[ 'vm1' ]
         assert vm.privatePids and vm.inNamespace
         assert vm.netCmd( 'hostname' ).strip() == 'vm1'
         monkeypatch.setattr( 'mininet.vm.os.access', lambda path, mode: path != '/dev/kvm' )

@@ -51,7 +51,8 @@ def lab():
 
 def prepare():
     # Install the agent inside a persistent test guest without Internet access.
-    files = seedFiles('prep', [dict(id='nic0', mac=mac, ip='10.0.0.1/24', mtu=1400)])
+    # Keep the vsock service out of the shared base so each Cloud Hypervisor seed must start it.
+    files = seedFiles('prep', [dict(id='nic0', mac=mac, ip='10.0.0.1/24', mtu=1400)], backend='qemu')
     config = json.loads(files['user-data'].split(b'\n', 1)[1])
     config['runcmd'].insert(0, 'mount -o ro /dev/vdb /mnt && dpkg-deb -x /mnt/agent.deb / && umount /mnt')
     files['user-data'] = b'#cloud-config\n' + json.dumps(config).encode()
@@ -60,7 +61,7 @@ def prepare():
     _fat(seed, files)
     net = lab()
     try:
-        vm = net.addVM('prep', image, persistent=True, seed=seed, agent=True, mac=mac)
+        vm = net.addVM('prep', image, backend='qemu', persistent=True, seed=seed, agent=True, mac=mac)
         assert vm.backend == 'qemu'
         net.addLink(vm, net.addHost('h0'))
         net.start()
@@ -96,7 +97,9 @@ def exercise(backend, second):
     net = lab()
     try:
         vm = net.addVM('vm1', image, ip='10.0.0.1/24', mac=mac, backend=backend, gui=backend == 'qemu')
-        other = net.addVM('vm2', image, ip='10.0.0.2/24', backend=second)
+        options = {} if second == 'cloud-hypervisor' else dict(backend=second)
+        other = net.addVM('vm2', image, ip='10.0.0.2/24', **options)
+        assert other.backend == second
         peer = net.addDocker('d1', dimage='containernet_example:debian13', ip='10.0.0.3/24')
         host = net.addHost('h1', ip='10.0.0.4/24')
         switch = net.addSwitch('s1', failMode='standalone')

@@ -469,13 +469,13 @@ Version 4 can boot integrated VMs and attach the networks of external VMs to the
 An integrated VM is a native lab node. It requires KVM on the lab machine.
 Use `net.addVM('vm1', image='/path/to/guest.qcow2', ip='10.0.0.10/24')`
 and connect it with `net.addLink()` before `net.start()`. A VM defaults
-to direct QEMU/KVM, two vCPUs, 1 GiB RAM and a disposable disk overlay.
+to Cloud Hypervisor, two vCPUs, 1 GiB RAM and a disposable disk overlay.
 Keep the base image in place and unchanged while overlays use it.
 For an independent disposable clone, set `reflink=True` on a filesystem
 that supports reflinks and holds both the image and the VM directory.
-With QEMU, set `gui=True` for a private [VNC console](doc/vm-integration.md#graphical-console).
-Use `backend='cloud-hypervisor'` to select Cloud Hypervisor. Managed
-Linux guests need cloud-init and qemu-guest-agent in the image.
+Use `backend='qemu'` to run QEMU and add `gui=True` for a private
+[VNC console](doc/vm-integration.md#graphical-console).
+Managed Linux guests need cloud-init and qemu-guest-agent in the image.
 Prepared [Windows guests](doc/vm-integration.md#windows-guest-commands)
 use the QEMU Guest Agent on COM1 and need `cnet-timeout.exe` for guest commands.
 See [the VM guide](doc/vm-integration.md#native-vm-nodes) for disk

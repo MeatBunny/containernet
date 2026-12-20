@@ -117,7 +117,7 @@ def testStoppedNetwork():
     net = Containernet( controller=None )
     net.stop()
     factory = Mock( side_effect=AssertionError( 'allocated after stop' ) )
-    with patch( 'mininet.net.NAT', factory ), patch( 'mininet.net.QEMU', factory ):
+    with patch( 'mininet.net.NAT', factory ), patch( 'mininet.net.CloudHypervisor', factory ):
         for action in ( lambda: net.addHost( 'h1', cls=factory ),
                         lambda: net.addController( controller=factory ),
                         lambda: net.addSwitch( 's1', cls=factory ),

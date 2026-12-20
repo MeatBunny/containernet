@@ -243,7 +243,8 @@ def _rpc( sock, deadline, operation, arguments=None ):
     return reply[ 'return' ]
 
 
-def seedFiles( hostname, interfaces, username=None, sshKeys=(), agent=True, backend='qemu' ):
+def seedFiles( hostname, interfaces, username=None, sshKeys=(), agent=True,
+               backend='cloud-hypervisor' ):
     "Build JSON (a YAML subset) for NoCloud, with addresses matched by MAC."
     meta = { 'instance-id': str( uuid.uuid4() ), 'local-hostname': hostname }
     user = { 'hostname': hostname }

@@ -1250,7 +1250,7 @@ class Containernet( Mininet ):
         self._externalNames = {}
         Mininet.__init__(self, *args, **params)
 
-    def addVM( self, name, image, backend='qemu', **params ):
+    def addVM( self, name, image, backend='cloud-hypervisor', **params ):
         "Register an isolated guest. Boot it after the switches start."
         self._checkActive()
         if name in self.nameToNode:
