@@ -15,6 +15,8 @@ static int failure(const char *operation)
 
 int wmain(int argc, wchar_t **argv)
 {
+    static const DWORD streams[] = { STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE };
+    static const char *const names[] = { "input", "output", "error" };
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
     STARTUPINFOEXW startup = {0};
     PROCESS_INFORMATION process = {0};
@@ -40,11 +42,13 @@ int wmain(int argc, wchar_t **argv)
         goto done;
     }
 
-    standard[0] = GetStdHandle(STD_INPUT_HANDLE);
-    standard[1] = GetStdHandle(STD_OUTPUT_HANDLE);
-    standard[2] = GetStdHandle(STD_ERROR_HANDLE);
     for (i = 0; i < 3; i++) {
-        if (!standard[i] || standard[i] == INVALID_HANDLE_VALUE) {
+        standard[i] = GetStdHandle(streams[i]);
+        if (!standard[i]) {
+            fprintf(stderr, "cnet-timeout: missing standard %s handle\n", names[i]);
+            goto done;
+        }
+        if (standard[i] == INVALID_HANDLE_VALUE) {
             status = failure("GetStdHandle");
             goto done;
         }
