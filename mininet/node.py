@@ -1266,6 +1266,10 @@ class Docker ( Host ):
             except docker.errors.APIError:
                 pass  # the error of the start counts
             raise
+        # The factory may still fail before addDocker registers the host.
+        context = _construction.get()
+        if context:
+            context[ 1 ].callback( self.terminate )
 
     def build(self, **kwargs):
         # docker-py keeps the build containers unless told otherwise
