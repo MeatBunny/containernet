@@ -73,21 +73,26 @@ def shells( lab=None ):
     return [ pid for pid, args in procs( SHELL ) if lab is None or
              nameLab( args.rsplit( 'mininet:', 1 )[ 1 ] ) == lab ]
 
-def stopShells( pids, mine ):
+def stopShells( lab ):
     "Walk only trees outside cgroup cleanup. Never escalate by a reused PID."
+    targets = { pid for pid in shells( lab ) if ungrouped( pid ) }
+    if not targets:
+        return
+    # util/m into a switch starts a separate tree outside the node shell.
+    parents = targets | { pid for pid, args in procs( r'^sudo mnexec -a [0-9]+' )
+                          if args.split()[ 3 ] in targets }
+    mine = ancestors()
     with ExitStack() as close:
         handles = []
-        while pids:
-            parents = [ pid for pid in pids if ungrouped( pid ) ]
-            if not parents:
-                break
+        while parents:
             for pid in parents:
                 if pid not in mine:
                     with suppress( ProcessLookupError ):
                         fd = os.pidfd_open( int( pid ) )
                         close.callback( os.close, fd )
                         handles.append( fd )
-            pids = pgrep( '-P', ','.join( parents ) )
+            parents = [ pid for pid in pgrep( '-P', ','.join( parents ) )
+                        if ungrouped( pid ) ]
         if handles:
             for sig in signal.SIGTERM, signal.SIGKILL:
                 if sig == signal.SIGKILL:
@@ -192,19 +197,10 @@ class Cleanup:
         info( "*** Killing the node shells and their processes\n" )
         # A cleanup that a node shell started (h1 mn -c) must not end
         # itself or the shell it runs in, so that it finishes its work
-        targets = set( shells( lab ) )
-        mine = ancestors() if targets else []
-        stopShells( targets, mine )
+        stopShells( lab )
 
         cleanupLab( lab )
         cleanVMs( lab )
-
-        # And kill off the sudo mnexec of util/m into these shells
-        if targets:
-            for pid, args in procs( r'^sudo mnexec (-g \S+ )?-a [0-9]+' ):
-                if pid not in mine and re.search( r' -a ([0-9]+)', args )[ 1 ] in targets:
-                    with suppress( ProcessLookupError ):
-                        os.kill( int( pid ), signal.SIGKILL )
 
         info( "*** Removing the logs of %s in %s\n" % ( name, LOGDIR ) )
         for path in glob( LOGDIR + '/*' ):

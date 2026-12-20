@@ -122,6 +122,19 @@ finally:
         self.assertNotIn( str( host.lastPid ), walked )
         self.assertIn( signal.SIGKILL, [ call.args[ 1 ] for call in send.call_args_list ] )
 
+    def testAttachments( self ):
+        "Cleaning the lab ends both util/m and the command it started."
+        for cls, name in ( Host, 'h1' ), ( Switch, 's1' ):
+            with self.subTest( name=name ):
+                node = cls( name, lab='cg' )
+                self.addCleanup( node.terminate )
+                cmd = [ 'util/m', 'cg.' + name, 'sh', '-c', 'echo $$; exec sleep 30' ]
+                with subprocess.Popen( cmd, stdout=subprocess.PIPE, text=True ) as proc:
+                    pid = int( proc.stdout.readline() )
+                    cleanup( 'cg' )
+                    proc.wait( timeout=3 )
+                    self.assertFalse( Path( '/proc/%s' % pid ).exists() )
+
     def testReplaced( self ):
         "A directory at the right path without the marker is not ours."
         owner = object()
