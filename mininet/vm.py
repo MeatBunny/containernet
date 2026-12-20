@@ -803,22 +803,26 @@ class VM( Node ):
 
     @contextmanager
     def _guestFile( self, path, mode, deadline ):
-        with self._agent( deadline ) as sock:
-            handle = _rpc( sock, deadline, 'guest-file-open', dict( path=str( path ), mode=mode ) )
-            if type( handle ) is not int or handle < 0:
-                raise ValueError( 'Invalid guest-file-open handle' )
+        handle = None
+        try:
+            with self._agent( deadline ) as sock:
+                opened = _rpc( sock, deadline, 'guest-file-open', dict( path=str( path ), mode=mode ) )
+                if type( opened ) is not int or opened < 0:
+                    raise ValueError( 'Invalid guest-file-open handle' )
+                handle = opened
 
-            def request( operation, **arguments ):
-                return _rpc( sock, deadline, 'guest-file-' + operation, dict( handle=handle, **arguments ) )
+                def request( operation, **arguments ):
+                    return _rpc( sock, deadline, 'guest-file-' + operation, dict( handle=handle, **arguments ) )
 
-            try:
                 yield request
-            except BaseException:
-                # A lost connection can fail both the transfer and the close.
-                with suppress( Exception ):
-                    request( 'close' )
-                raise
-            request( 'close' )
+                request( 'close' )
+        except BaseException:
+            # Release the serial lock and resync before closing a stalled transfer.
+            if handle is not None:
+                cleanup = monotonic() + 2
+                with suppress( Exception ), self._agent( cleanup ) as agent:
+                    _rpc( agent, cleanup, 'guest-file-close', dict( handle=handle ) )
+            raise
 
     def _finishUpload( self, stage, destination, overwrite, deadline ):
         "Publish a staged file atomically, or delete it on error."
@@ -870,7 +874,7 @@ class VM( Node ):
                 self._finishUpload( stage, destination, overwrite, deadline )
             except BaseException:
                 with suppress( Exception ):
-                    self._finishUpload( stage, None, False, deadline )
+                    self._finishUpload( stage, None, False, monotonic() + 2 )
                 raise
 
     def copyFrom( self, source, destination, *, overwrite=False, timeout=None ):

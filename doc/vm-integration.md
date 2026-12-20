@@ -331,9 +331,11 @@ vm.copyFrom('/tmp/results.bin', 'results.bin', timeout=60)
 
 Use `overwrite=True` to replace an existing file. The receiver stages
 the contents beside the destination before publishing them. File
-permissions and ownership are local to the receiver. A disconnected
-agent or expired deadline can leave a temporary file in the guest.
-These calls use `commandTimeout` unless you pass `timeout=`. Commands,
+permissions and ownership are local to the receiver.
+These calls use `commandTimeout` unless you pass `timeout=`. After a
+failure, cleanup can take up to two extra seconds to close a guest file
+and another two to remove a staged upload. If the agent stays unreachable,
+the handle or temporary file can remain in the guest. Commands,
 file transfer and discovery require the `ready` state. With
 `agent=False`, `booted` only means the hypervisor started the guest.
 

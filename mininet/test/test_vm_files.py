@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from mininet.vm import QEMU
+from mininet.vm import QEMU, _remaining
 
 
 @pytest.fixture
@@ -54,7 +54,48 @@ def testUploadDeadline( vm, tmp_path, monkeypatch ):
     monkeypatch.setattr( 'mininet.vm._rpc', rpc )
     with pytest.raises( TimeoutError ):
         vm.copyTo( source, '/tmp/test', timeout=2 )
-    vm.pexec.assert_called_once()
+    create, cleanup = vm.pexec.call_args_list
+    assert create.args[ 0 ].startswith( 'umask ' )
+    assert cleanup.args[ 0 ].startswith( 'rm -f -- ' )
+
+
+@pytest.mark.parametrize( 'upload', [ True, False ] )
+def testExpiredTransfer( vm, tmp_path, monkeypatch, upload ):
+    "A timed-out request leaves an unsynchronized serial port and an open file."
+    local = tmp_path / 'input'
+    local.write_bytes( b'original' )
+    vm.agentSocket = 'agent'
+    vm.pexec = Mock( return_value=( '', '', 0 ) )
+    now = Mock( return_value=10 )
+    monkeypatch.setattr( 'mininet.vm.monotonic', now )
+    sockets = [ object(), object() ]
+    monkeypatch.setattr( 'mininet.vm._connect', Mock( side_effect=map( nullcontext, sockets ) ) )
+    syncs, closed = [], []
+
+    def exchange( sock, deadline, request, sync=None ):
+        _remaining( deadline )
+        if sync is not None:
+            syncs.append( sock )
+        elif b'guest-file-open' in request:
+            return b'{"return":7}'
+        elif b'guest-file-close' in request:
+            closed.append( ( sock, deadline ) )
+            return b'{"return":{}}'
+        else:
+            now.return_value = deadline
+            raise TimeoutError( 'transfer stalled' )
+
+    monkeypatch.setattr( 'mininet.vm._exchange', exchange )
+    with pytest.raises( TimeoutError, match='transfer stalled' ):
+        if upload:
+            vm.copyTo( local, '/tmp/test', timeout=2 )
+        else:
+            vm.copyFrom( '/tmp/test', local, overwrite=True, timeout=2 )
+    assert syncs == sockets and closed == [ ( sockets[ 1 ], 14 ) ]
+    assert not vm._serialLock.locked()
+    assert local.read_bytes() == b'original' and list( tmp_path.iterdir() ) == [ local ]
+    if upload:
+        assert vm.pexec.call_args.args[ 0 ].startswith( 'rm -f -- ' )
 
 
 @pytest.mark.parametrize( 'payload', [ b'', bytes( range( 256 ) ) * 600 ], ids=[ 'empty', 'binary' ] )
