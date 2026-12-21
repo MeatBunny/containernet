@@ -14,13 +14,6 @@ This is the 4.x beta line, a fork of [Containernet](https://github.com/container
 > Default nodes only have ~240KB of overhead but run with full access to the host except for their own `/sys` and network namespace (IP address, routing, etc).
 > For more information about Linux namespaces and what each one isolates, see [Linux namespaces(7)](https://man7.org/linux/man-pages/man7/namespaces.7.html). 
 
-## Linux microVMs and full VMs
-
-Connect a Linux microVM, a Windows server and a Docker container to the same switch. Both kinds of VM start and stop with the lab and get a private disk overlay by default.
-
-- **[Linux microVMs](/doc/vm-integration.md#linux-microvms)** boot a kernel directly on Cloud Hypervisor. `net.addMicroVM()` defaults to one vCPU and 256 MiB of RAM. Use a prepared disk or [convert a Docker image to ext4](/doc/vm-integration.md#convert-a-docker-image-once). The [microVM example](/examples/microvm.py) runs both a microVM and a container from the same image.
-- **[Full VMs](/doc/vm-integration.md#native-vm-nodes)** boot Linux or Windows from a UEFI disk. `net.addVM()` uses Cloud Hypervisor by default. Choose QEMU/KVM for a [graphical console](/doc/vm-integration.md#graphical-console).
-
 ## Why this fork exists
 
 Upstream Containernet has had no commit since September 2024. On current Ubuntu its install fails part way through, and newer compilers, Python 3.12 and later, cgroup v2 and Docker 28 each broke a part.
@@ -29,6 +22,8 @@ The 4.x line goes further on its own: about 300 commits on top of upstream `mast
 
 ## What is new in 4.x
 
+- [Linux microVMs](/doc/vm-integration.md#linux-microvms) boot a kernel directly on Cloud Hypervisor. `net.addMicroVM()` defaults to one vCPU and 256 MiB of RAM. Use a prepared disk or [convert a Docker image to ext4](/doc/vm-integration.md#convert-a-docker-image-once).
+- [Full VMs](/doc/vm-integration.md#native-vm-nodes) run Linux or Windows and start and stop with the lab. `net.addVM()` uses Cloud Hypervisor by default. Choose QEMU/KVM for a [graphical console](/doc/vm-integration.md#graphical-console).
 - `net.addExternal()` connects [external VM networks](/doc/vm-integration.md#externally-managed-vms), host devices and Docker Compose networks to a lab switch. External VMs stay under their own manager's control.
 - `privatePids=True` gives a plain host its own processes, host name and IPC, so it runs services without an image.
 - Docker hosts need no network tools in their image and can run systemd as their main process.
