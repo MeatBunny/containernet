@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 
-from mininet.vm import CloudHypervisor, Disk, QEMU
+from mininet.vm import CloudHypervisor, Disk, QEMU, seedFiles, writeFatDisk
 
 
 def testReleasePins( tmp_path, monkeypatch ):
@@ -150,7 +150,6 @@ def testCloudHypervisorDisks( tmp_path, persistent ):
 
 
 def testSeed( tmp_path ):
-    from mininet.vm import seedFiles, _fat
     nics = [ dict( id='nic0', mac='02:00:00:00:00:01', ip='10.0.0.2/24', mtu=1400 ),
              dict( id='nic1', mac='02:00:00:00:00:02', mtu=1500 ) ]
     files = seedFiles( 'vm1', nics, 'guest', [ 'ssh-ed25519 example' ] )
@@ -168,7 +167,9 @@ def testSeed( tmp_path ):
     assert config[ 'nic1' ][ 'match' ][ 'macaddress' ] == nics[ 1 ][ 'mac' ]
     assert config[ 'nic1' ][ 'dhcp4' ]
     seed = tmp_path / 'seed'
-    _fat( seed, files )
+    files[ 'agent.deb' ] = bytes( range( 256 ) ) * 10
+    writeFatDisk( str( seed ), files )
+    assert seed.stat().st_mode & 0o777 == 0o600
     image = seed.read_bytes()
     assert image[ 43:54 ].strip() == b'cidata'
     assert image[ 512:5120 ] == image[ 5120:9728 ]
@@ -179,8 +180,39 @@ def testSeed( tmp_path ):
         assert { f.name: f.read_bytes() for f in mount.iterdir() } == files
     finally:
         subprocess.run( [ 'umount', mount ], check=True )
-    with pytest.raises( ValueError ):
-        _fat( seed, { 'user-data': bytes( 1500000 ) } )
+    with pytest.raises( FileExistsError ):
+        writeFatDisk( seed, files )
+    assert seed.read_bytes() == image
+    link = tmp_path / 'link'
+    link.symlink_to( tmp_path / 'missing' )
+    with pytest.raises( FileExistsError ):
+        writeFatDisk( link, files )
+    assert link.is_symlink() and not link.exists()
+
+
+def testInvalidFatDisk( tmp_path ):
+    path = tmp_path / 'disk'
+    for name in ( '', '.', '..', 'a.', 'a/b', 'a\\b', 'é', 'a\0b', 'a' * 65,
+                  'cidata', 'NUL.txt', 'file0002.dat', 'DATA', 1 ):
+        with pytest.raises( ValueError ):
+            writeFatDisk( path, { name: b'a', 'data': b'b' } )
+    for files in ( [], {}, { 'a': b'' }, { 'a': 'text' }, { 'a': bytes( 1500000 ) },
+                   { str( i ): b'a' for i in range( 112 ) } ):
+        with pytest.raises( ValueError ):
+            writeFatDisk( path, files )
+    assert not path.exists()
+
+
+def testFatWriteFailure( tmp_path, monkeypatch ):
+    from unittest.mock import mock_open
+    path = tmp_path / 'disk'
+    stream = mock_open()
+    stream.return_value.write.side_effect = OSError( 'disk full' )
+    monkeypatch.setattr( 'mininet.vm.open', stream, raising=False )
+    path.touch()
+    with pytest.raises( OSError, match='disk full' ):
+        writeFatDisk( path, { 'data': b'a' } )
+    assert not path.exists()
 
 
 @pytest.mark.parametrize( 'params, provider', [

@@ -1,6 +1,7 @@
 """QEMU/KVM and Cloud Hypervisor guests and NoCloud disks for Containernet."""
 
 import base64
+from collections.abc import Mapping
 from concurrent.futures import Future
 from contextlib import contextmanager, suppress
 import fcntl
@@ -155,9 +156,13 @@ def _longName( name, alias ):
                            part[ 10:22 ], part[ 22: ] )
 
 
-def _fat( path, files ):
-    """A 1.44 MiB FAT12 volume. One reserved sector, two nine-sector
-       FATs, 224 root entries and one sector per data cluster."""
+def writeFatDisk( path, files ):
+    """Create a private, caller-owned 1.44 MB FAT12 disk labelled cidata.
+       Map simple ASCII filenames (up to 64 characters) to nonempty bytes.
+       The destination must not exist. No directories or short alias names."""
+    if not isinstance( files, Mapping ) or not files:
+        raise ValueError( 'Expected a nonempty mapping of filenames to bytes' )
+    names = { 'CIDATA' }
     image = bytearray( 2880 * 512 )
     label = b'cidata     '
     struct.pack_into( '<3s8sHBHBHHBHHHII3BI11s8s', image, 0,
@@ -169,13 +174,24 @@ def _fat( path, files ):
     fat[ :3 ] = b'\xf0\xff\xff'
     cluster = 2
     for number, ( name, data ) in enumerate( files.items(), 1 ):
+        if not isinstance( name, str ) or not re.fullmatch( r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', name ):
+            raise ValueError( 'Invalid FAT filename' )
+        upper = name.upper()
+        if ( name.endswith( '.' ) or upper in names or re.fullmatch( r'FILE[0-9]{4}\.DAT', upper )
+                or re.fullmatch( r'CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]', upper.split( '.' )[ 0 ] ) ):
+            raise ValueError( 'Reserved or duplicate FAT filename: ' + name )
+        names.add( upper )
+        if not isinstance( data, bytes ) or not data:
+            raise ValueError( 'Expected nonempty bytes for ' + name )
+        offset = ( 33 + cluster - 2 ) * 512
+        if offset + len( data ) > len( image ):
+            raise ValueError( 'FAT disk full' )
         alias = ( 'FILE%04dDAT' % number ).encode()
         for entry in _longName( name, alias ):
             root.extend( entry )
         root.extend( struct.pack( '<11sB14xHI', alias, 32, cluster, len( data ) ) )
-        offset = ( 33 + cluster - 2 ) * 512
-        if not data or offset + len( data ) > len( image ) or len( root ) > 224 * 32:
-            raise ValueError( 'Invalid NoCloud seed size' )
+        if len( root ) > 224 * 32:
+            raise ValueError( 'FAT root directory full' )
         image[ offset:offset + len( data ) ] = data
         end = cluster + ( len( data ) + 511 ) // 512
         while cluster < end:
@@ -187,7 +203,14 @@ def _fat( path, files ):
             cluster += 1
     image[ 512:10 * 512 ] = image[ 10 * 512:19 * 512 ] = fat
     image[ 19 * 512:19 * 512 + len( root ) ] = root
-    path.write_bytes( image )
+    path = Path( path )
+    disk = open( path, 'xb', opener=lambda p, flags: os.open( p, flags, 0o600 ) )
+    try:
+        with disk:
+            disk.write( image )
+    except BaseException:
+        os.unlink( path )
+        raise
 
 
 _AGENT = """[Unit]
@@ -686,8 +709,8 @@ class VM( Node ):
         seed = self.seed
         if seed is True:
             seed = directory / 'seed.img'
-            _fat( seed, seedFiles( self.name, nics, self.username, self.sshKeys,
-                                   self.agent, self.backend ) )
+            files = seedFiles( self.name, nics, self.username, self.sshKeys, self.agent, self.backend )
+            writeFatDisk( seed, files )
         return self._launch( nics, seed )
 
     def start( self ):
@@ -1101,14 +1124,18 @@ class MicroVM( CloudHypervisor ):
     assets = Path( '/usr/local/share/containernet/microvm' )
 
     def __init__( self, name, image, kernel=None, initramfs=None, cmdline=None,
-                  cpus=1, memory=256, agent=True, rootfs=None, **params ):
-        for option in ( 'backend', 'firmware', 'windows', 'gui', 'seed', 'username', 'sshKeys' ):
+                  cpus=1, memory=256, agent=True, rootfs=None, seed=False, **params ):
+        for option in ( 'backend', 'firmware', 'windows', 'gui' ):
             if option in params:
                 raise ValueError( 'MicroVMs do not support ' + option )
+        if seed is not True and ( 'username' in params or 'sshKeys' in params ):
+            raise ValueError( 'username and sshKeys require seed=True' )
         if ( image is None ) == ( rootfs is None ):
             raise ValueError( 'Supply exactly one of image or rootfs' )
         self.converted = rootfs is not None
         if self.converted:
+            if seed is not False:
+                raise ValueError( 'The bundled init does not read seed disks' )
             if kernel is not None or initramfs is not None or cmdline is not None or not agent:
                 raise ValueError( 'A converted rootfs uses the bundled Linux kernel, initramfs and agent' )
             if params.get( 'persistent' ) or params.get( 'reflink' ):
@@ -1122,13 +1149,20 @@ class MicroVM( CloudHypervisor ):
                     raise ValueError( 'Expected a raw ext4 disk from util/prepare-microvm' )
             cmdline = 'console=ttyS0 panic=1'
             self.guestTimeout, self.guestShell = '/run/cnet/bin/timeout', '/run/cnet/bin/sh'
+        elif not isinstance( seed, bool ):
+            if not isinstance( seed, ( str, os.PathLike ) ):
+                raise ValueError( 'Expected seed=False, True or a raw disk path' )
+            seed = _file( seed )
+            with seed.open( 'rb' ) as disk:
+                if _diskType( disk ) != 'raw':
+                    raise ValueError( 'Expected a raw seed disk' )
         if kernel is None:
             raise ValueError( 'Direct disk boot requires image and kernel' )
         if not isinstance( cmdline, str ) or not cmdline.strip() or '\0' in cmdline:
             raise ValueError( 'Supply the Linux kernel command line with cmdline=' )
         self.kernel, self.cmdline = _file( kernel ), cmdline
         self.initramfs = _file( initramfs ) if initramfs is not None else None
-        super().__init__( name, image, cpus=cpus, memory=memory, seed=False, agent=agent, **params )
+        super().__init__( name, image, cpus=cpus, memory=memory, seed=seed, agent=agent, **params )
 
     def _checkedGuest( self, command, deadline ):
         if self.converted:

@@ -490,6 +490,8 @@ For [Linux microVMs](doc/vm-integration.md#linux-microvms),
 one vCPU and 256 MiB by default. Supply a prepared disk and its kernel,
 or add `-e microvm=true` to the playbook and convert a local Docker
 filesystem to an ext4 disk. Each guest writes to its own temporary overlay.
+With a prepared disk, pass `seed=True` for NoCloud or supply a
+[read-only seed disk](doc/vm-integration.md#seed-disks-for-direct-boot).
 
 ### Devices of the machine and VMs on a lab switch
 

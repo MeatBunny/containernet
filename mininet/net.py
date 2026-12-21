@@ -1265,7 +1265,8 @@ class Containernet( Mininet ):
         return self._addVM( name, providers[ backend ], image=image, **params )
 
     def addMicroVM( self, name, image=None, **params ):
-        "Boot Linux directly on Cloud Hypervisor, with no firmware or NoCloud disk."
+        """Boot Linux directly on Cloud Hypervisor. With image=, seed may be
+           False (default), True for NoCloud, or a read-only raw disk path."""
         return self._addVM( name, MicroVM, image=image, **params )
 
     def _addVM( self, name, provider, **params ):

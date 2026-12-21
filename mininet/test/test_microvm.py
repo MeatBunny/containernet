@@ -10,8 +10,8 @@ from mininet.net import Containernet
 from mininet.vm import MicroVM
 
 
-@pytest.mark.parametrize( 'initrd', [ False, True ] )
-def testDirectBoot( tmp_path, monkeypatch, initrd ):
+@pytest.mark.parametrize( 'initrd, options', [ ( False, {} ), ( True, dict( seed=False ) ) ] )
+def testDirectBoot( tmp_path, monkeypatch, initrd, options ):
     image = tmp_path / 'base'
     image.write_bytes( bytes( 512 ) )
     kernel = tmp_path / 'test kernel'
@@ -24,7 +24,7 @@ def testDirectBoot( tmp_path, monkeypatch, initrd ):
     net = Containernet( controller=None )
     try:
         vm = net.addMicroVM( 'm1', image, kernel=kernel, initramfs=initramfs,
-                             cmdline=cmdline, executable='/bin/false' )
+                             cmdline=cmdline, executable='/bin/false', **options )
         assert isinstance( vm, MicroVM ) and vm.agent and not vm.seed and not vm.firmware
         assert vm.cpus == 1 and vm.memory == 256
         with pytest.raises( ValueError, match='Duplicate node' ):
@@ -44,20 +44,63 @@ def testDirectBoot( tmp_path, monkeypatch, initrd ):
         net.stop()
 
 
+@pytest.mark.parametrize( 'generated, agent', [ ( True, True ), ( True, False ), ( False, True ) ] )
+def testSeedDisk( tmp_path, generated, agent ):
+    image, seed = tmp_path / 'base', tmp_path / 'seed'
+    image.write_bytes( bytes( 512 ) )
+    directory = tmp_path / 'vm'
+    if generated:
+        options = dict( seed=True, username='guest', sshKeys=[ 'example-key' ] )
+        seed = directory / 'seed.img'
+    else:
+        seed.write_bytes( bytes( 512 ) )
+        options = dict( seed=seed )
+    if not agent:
+        options[ 'agent' ] = False
+    net = Containernet( controller=None )
+    try:
+        vm = net.addMicroVM( 'm1', image, kernel=image, cmdline='root=/dev/vda',
+                             executable='/bin/false', **options )
+        assert vm.agent is agent
+        intf = net.addLink( vm, net.addHost( 'h1' ), params1=dict( ip='192.0.2.1/24' ) ).intf1
+        vm.directory = directory
+        directory.mkdir()
+        command = vm._command( monotonic() + 10 )
+        assert command[ command.index( '--disk' ) + 2 ] == 'path=%s,image_type=raw,readonly=on' % seed
+        if generated:
+            data = seed.read_bytes()
+            assert b'"name": "guest"' in data and b'example-key' in data
+            assert ( b'vsock-listen' in data ) == agent
+            assert b'192.0.2.1/24' in data and intf.assignedIP == '192.0.2.1/24'
+        else:
+            assert intf.assignedIP is None
+    finally:
+        net.stop()
+    assert not directory.exists()
+    if not generated:
+        assert seed.read_bytes() == bytes( 512 )
+
+
 def testInvalidBoot( tmp_path ):
     image = tmp_path / 'image'
     image.touch()
-    options = dict( image=image, kernel=image, cmdline='root=/dev/vda' )
+    raw = tmp_path / 'seed'
+    raw.write_bytes( bytes( 512 ) )
+    options = dict( image=image, kernel=image, cmdline='root=/dev/vda', executable='/bin/false' )
     net = Containernet( controller=None )
     try:
         for invalid in ( dict( image=None ), dict( kernel=None ), dict( cmdline='' ),
-                         dict( cmdline='a\0b' ), dict( seed=True ), dict( username='test' ),
+                         dict( cmdline='a\0b' ), dict( username='test' ), dict( seed=None ),
+                         dict( seed=0 ), dict( seed=1 ), dict( seed=tmp_path ), dict( seed=image ),
+                         dict( seed=raw, username='test' ), dict( seed=raw, sshKeys=[] ),
                          dict( firmware=image ), dict( backend='qemu' ), dict( windows=True ),
                          dict( gui=True ), dict( sshKeys=[] ) ):
             with pytest.raises( ValueError ):
                 net.addMicroVM( 'm1', **( options | invalid ) )
         with pytest.raises( FileNotFoundError ):
             net.addMicroVM( 'm1', **options, initramfs=tmp_path / 'missing' )
+        with pytest.raises( FileNotFoundError ):
+            net.addMicroVM( 'm1', **options, seed=tmp_path / 'missing' )
         assert not net.hosts
     finally:
         net.stop()
@@ -71,7 +114,8 @@ def testConvertedRoot( tmp_path, monkeypatch ):
     try:
         for invalid in ( dict( image=image ), dict( kernel=image ), dict( cmdline='custom' ),
                          dict( initramfs=image ), dict( agent=False ), dict( persistent=True ),
-                         dict( reflink=True ) ):
+                         dict( reflink=True ), dict( seed=True ), dict( seed=image ),
+                         dict( username='guest' ), dict( sshKeys=[] ) ):
             with pytest.raises( ValueError ):
                 net.addMicroVM( 'm1', rootfs=image, **invalid )
         with pytest.raises( FileNotFoundError ):
@@ -81,7 +125,7 @@ def testConvertedRoot( tmp_path, monkeypatch ):
         with pytest.raises( ValueError, match='raw ext4 disk' ):
             net.addMicroVM( 'm1', rootfs=image )
         image.write_bytes( bytes( 1080 ) + b'\x53\xef' + bytes( 966 ) )
-        vm = net.addMicroVM( 'm1', rootfs=image, executable='/bin/false' )
+        vm = net.addMicroVM( 'm1', rootfs=image, seed=False, executable='/bin/false' )
         assert vm.kernel == tmp_path / 'kernel' and vm.initramfs == tmp_path / 'initramfs'
         assert vm.image == image and vm.agent and not vm.seed
     finally:

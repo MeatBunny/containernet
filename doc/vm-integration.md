@@ -161,13 +161,60 @@ vm = net.addMicroVM('m1', image='linux.qcow2', kernel='vmlinuz',
 net.addLink(vm, switch)
 ```
 
-No firmware, bootloader or cloud-init seed is involved. Arrange for
-`qemu-ga -m vsock-listen -p 3:9000` to start inside the guest. It needs
+Direct boot skips firmware and the bootloader. With any seed option,
+`agent=True` is the default. The guest must start
+`qemu-ga -m vsock-listen -p 3:9000`. It needs
 `/bin/sh`, GNU `/usr/bin/timeout` and `ip` for guest commands and network
 configuration. With `agent=False`, the guest manages its own network.
 Startup then confirms only that the hypervisor is running. Use
 [serial access](#interactive-consoles) with a guest configured for ttyS0.
 The disk options `persistent=True` and `reflink=True` work as for `addVM()`.
+
+#### Seed disks for direct boot
+
+With `image=`, choose how to pass settings to the guest.
+
+| Option | Guest setup |
+| --- | --- |
+| `seed=False` (default) | Boot the prepared disk alone. |
+| `seed=True` | Containernet generates a NoCloud disk. The guest needs cloud-init for initial addressing. With the agent enabled, the generated service also needs systemd and an installed `/usr/sbin/qemu-ga`. Only this option accepts `username=` and `sshKeys=`. Containernet removes the disk at shutdown. |
+| `seed=path` | Supply a regular raw disk file, a nonzero multiple of 512 bytes. The guest reads it as a second read-only disk, usually `/dev/vdb`. You own the file and its contents. Keep it unchanged while in use and remove it yourself. |
+
+With a custom seed or none, the agent configures managed interfaces.
+Use `managed=False` on the guest side of a link when the guest handles
+[networking](#networking-and-access) itself. The bundled init used by
+`rootfs=` has no seed reader and accepts only `seed=False`.
+
+For a guest that reads a file called `settings` from a VFAT volume,
+create a disk in a private directory and pass its path to `addMicroVM()`.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from mininet.vm import writeFatDisk
+
+with TemporaryDirectory() as directory:
+    seed = Path(directory) / 'seed.img'
+    writeFatDisk(seed, {'settings': b'hostname=m1\n'})
+    try:
+        vm = net.addMicroVM('m1', image='linux.raw', kernel='vmlinuz',
+                            cmdline='console=ttyS0 root=/dev/vda rw', seed=seed)
+        net.addLink(vm, switch, params1={'managed': False})
+        net.start()
+        print(vm.cmd('hostname'))
+    finally:
+        net.stop()
+```
+
+`writeFatDisk(path, files)` creates a private FAT12 disk labelled `cidata`
+and refuses existing files and symlinks. Use trusted settings. Guest
+startup programs may apply them as root. Map flat filenames to nonempty
+bytes. Names start with an ASCII letter or digit and allow letters,
+digits, underscores, hyphens and dots, up to 64 characters. Avoid trailing
+dots, DOS device names, `cidata`, short aliases like `FILE0001.DAT` and
+case-insensitive duplicates. The fixed volume has 2,847 data sectors
+of 512 bytes and 223 free root directory entries. Each file takes at
+least one sector and two directory entries.
 
 #### Convert a Docker image once
 
