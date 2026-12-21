@@ -46,14 +46,14 @@ One command starts a small internet: 36 routers in 5 autonomous systems with BGP
 sudo venv/bin/python3 examples/internetinabox.py
 ```
 
-- The prompt comes in under 35 seconds. The stop takes about 11 seconds and removes what the lab made.
+- The lab converts the OpenWrt container image into a bootable disk for the first home router. Its microVM runs OpenWrt’s own kernel with one vCPU and 80 MiB of RAM. Run `homegw cat /etc/openwrt_release` at the lab prompt or open its serial console with `console homegw`.
 - Failover test: with the peering link between the two Tier-1 networks cut on purpose, BGP moved the traffic to the path through AS 64500. In a recorded run, the traffic paused for 0.36 seconds.
-- The lab used about 1.34 GB of memory. It needs at least 2 cores and 4 GB of free memory.
+- The lab needs x86-64 with KVM, at least 2 cores and 4 GB of free memory. Enable nested KVM if you run it inside a VM.
 - With `--sealed`, no packet from the lab reaches the internet or the host. Its test acts as a hostile process with root inside the lab would: it sends packets from every kind of node and forged frames on every bridge of the lab and on one switch, and none leave the machine. See [the sealed mode](/doc/internetinabox.md#the-sealed-mode).
 
 ```mermaid
 flowchart TB
-  home["Home 1<br/>home PC, VMs"] --- homegw["homegw<br/>OpenWrt"]
+  home["Home 1<br/>home PC, VMs"] --- homegw["homegw<br/>OpenWrt microVM"]
   cgn["Home 2<br/>home PC, VMs"] --- cgnhomegw["cgnhomegw<br/>home NAT"]
 
   subgraph acc["AS 64496 access provider, 8 routers"]

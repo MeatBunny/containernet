@@ -1,0 +1,12 @@
+# Home router of examples/internetinabox.py. OpenWrt boots its own init.
+FROM openwrt/rootfs:x86-64-25.12.6@sha256:14401c04218c2e0da0448f099710ada2460636a92395f353351cc616cf3f67af
+
+# Enable services offline. The guest starts them at boot.
+# Guest commands and atomic uploads need GNU timeout, ln and mv.
+RUN mkdir -p /var/lock && \
+    IPKG_INSTROOT=/ apk add --preserve-env --no-cache luci qemu-ga kmod-vsock-virtio \
+        kmod-fs-vfat kmod-nls-cp437 kmod-nls-iso8859-1 \
+        coreutils-timeout coreutils-ln coreutils-mv && \
+    /etc/init.d/qemu-ga enabled
+COPY openwrt/99-inetbox /etc/uci-defaults/99-inetbox
+COPY openwrt/qemu-ga.conf /etc/qemu/qemu-ga.conf

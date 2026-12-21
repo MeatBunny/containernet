@@ -32,7 +32,7 @@ These features of Containernet are part of the lab:
 - The Docker network joins the lab after `net.start()`.
 - The Compose project runs unchanged, with the method of [compose-networks.md](compose-networks.md).
 - The routers but `homegw` are plain hosts with their own PID, UTS and IPC namespaces (`privatePids=True`). The 34 routers with FRR run the programs of a Docker image without a container. [The routers](#the-routers) explains it.
-- The home router `homegw` is OpenWrt in a Docker host, on the image of the OpenWrt project. The image has no `bash`, and `shell='sh'` of `addDocker()` gives the node the shell of the image. The init of OpenWrt is the main process of the container, which is not privileged. See [The OpenWrt home](#the-openwrt-home).
+- The home router `homegw` runs OpenWrt in a [Linux microVM](vm-integration.md#linux-microvms) with one vCPU and 80 MiB of RAM. See [The OpenWrt home](#the-openwrt-home).
 - The host `cpulimited` uses a cgroup v2 limit.
 - The host `notools` runs on the image `debian:13`, which has no `ip` and no `ping`.
 - `Containernet( dockerNetMode='none' )` keeps each container off the Docker networks: its lab links are its only network.
@@ -47,7 +47,8 @@ These features of Containernet are part of the lab:
 ## Preconditions
 
 - Containernet, installed by the playbook as [README-beta.md](../README-beta.md#installation) says.
-- The engine can pull the image `openwrt/rootfs:x86-64-25.12.6` of the OpenWrt project at the first start. The image is for x86-64 machines. The lab was tested only on x86-64.
+- An x86-64 machine with [KVM and Cloud Hypervisor](vm-integration.md#prepare-a-disk). Enable nested KVM when running inside a VM. The optional Docker conversion bundle is unnecessary.
+- Internet access on first start to pull the [OpenWrt container image](https://github.com/openwrt/docker), its packages and the matching kernel. This preparation also runs on first start with `--sealed`.
 - libvirt with the command `virsh`, only for the option `--libvirt`. The install of Containernet does not install libvirt. With `--libvirt` and without a working libvirt, the example ends with a message. Without the option, the example does not use libvirt. See [Without libvirt](#without-libvirt).
 - Docker Compose, the command `docker compose`. Without it, the example ends with a message. With Podman, `docker compose` runs `podman-compose`, which the playbook installs from PyPI in a venv of its own and sets as the Compose of Podman, see [podman.md](podman.md#install).
 - The command `pivot_root` for the routers. The playbook installs it with the package `util-linux-extra`. Without it, the example ends with a message.
@@ -58,10 +59,10 @@ The lab needs a machine of at least this size:
 
 | Resource | Minimum | Measured |
 |---|---|---|
-| Memory | 4 GB free | While the lab ran with its routing up, the machine used about 1.34 GB more than before. |
+| Memory | 4 GB free | The OpenWrt guest has 80 MiB of RAM. The 34 FRR routers account for most of the memory use. |
 | CPU | 2 cores | While the routing came up, the routers used up to 1.2 cores. At rest, they used less than 0.2 cores. |
-| Disk | 2 GB free | The router image `containernet_example:frr3` uses 362 MB with the containerd image store of Docker 29, or about 248 MB with the older image store. Its unpacked copy uses 256 MB. The image `containernet_example:systemd` of `vps1` uses 212 MB. The image of OpenWrt uses about 20 MB, its download about 5 MB. |
-| Time | 3 minutes for the first start | The first start builds the router image in about 28 seconds and the image of `vps1` in about 9 seconds, and unpacks the router image. With a package mirror nearby, it reached the CLI prompt after 78 seconds. With the images built, the start took about 34 seconds to the prompt. All 122 BGP sessions (61 router pairs, each with an IPv4 and an IPv6 session) and 47 IS-IS adjacencies were up 2 to 4 seconds later. The stop took about 11 seconds, of which OpenWrt takes about 4.5 seconds to power off. |
+| Disk | 4 GB free | The OpenWrt kernel and sparse disk used 28 MiB together. Allow space for the images, build cache and disposable overlay. |
+| Time | Several minutes for the first start | The lab builds and caches the images. The CLI waits for the guest agent and the home PC's DHCP lease. BGP and IS-IS can take a few more seconds to converge. |
 
 The measurements come from tests on machines with 4 cores and 8 or 16 GB of memory.
 The CPU values come from a test with the routers in Docker hosts.
@@ -91,8 +92,8 @@ The example does these steps:
 
 1. It makes the plain Linux bridges `cnet-home0`, `cnet-cgn0` and `cnet-cloud0`. With `--libvirt`, it defines and starts the libvirt networks `cnet-home`, `cnet-cgn` and `cnet-cloud` with these bridges. One line of its output names the form.
 2. It starts the Compose project of `examples/compose_network/` with the override file `internetinabox.yaml`.
-3. It builds the images `containernet_example:frr3` from `examples/example-containers/Dockerfile.frr` and `containernet_example:systemd` from `Dockerfile.systemd` in the same directory, if they are missing. It unpacks the router image to `/var/cache/internetinabox/<image ID>`, if that directory is missing.
-4. It starts the lab and the CLI. At the start of the lab, the engine pulls the image of OpenWrt if it is missing.
+3. It builds the images `containernet_example:frr3` from `examples/example-containers/Dockerfile.frr` and `containernet_example:systemd` from `Dockerfile.systemd` in the same directory, if they are missing. It unpacks the router image to `/var/cache/internetinabox/frr/<image ID>` if that directory is missing.
+4. It converts the OpenWrt container image into a microVM disk if needed, starts the lab and opens the CLI.
 
 `exit` in the CLI stops the lab, the Compose project and the three networks.
 The example removes the three bridges, or undefines the three libvirt networks.
@@ -108,7 +109,7 @@ An error during the start also stops all parts.
 Older releases of the example used the images `containernet_example:frr` and `containernet_example:frr2`.
 The example does not use them any more.
 `sudo docker image rm containernet_example:frr containernet_example:frr2` removes them.
-The first start with the new image removes the unpacked copy of the old image from `/var/cache/internetinabox`.
+The first start with a new FRR image replaces the unpacked copy under `/var/cache/internetinabox/frr` and keeps the OpenWrt cache.
 
 ### The router image
 
@@ -141,7 +142,7 @@ The lab has five kinds of node:
 
 | Kind | Nodes | Use |
 |---|---|---|
-| OpenWrt in a Docker host | `homegw` | A real home router: its own init, DHCP, DNS, router advertisements, DHCPv6 prefix delegation, NAT, a firewall and a web interface |
+| OpenWrt in a microVM | `homegw` | A real home router: its own init, DHCP, DNS, router advertisements, DHCPv6 prefix delegation, NAT, a firewall and a web interface |
 | `LinuxRouter` of the library | `cgnhomegw` | A simple home gateway: static routes, NAT, a firewall, router advertisements, no program of an image |
 | `InetboxRouter` of the example | the 34 other routers | FRR, and in some routers tayga, unbound or Kea, from the router image without a container |
 | Other Docker hosts | `dhcpdns`, `notools`, `vps1`, `homepc`, `cgnhomepc` | The DHCP and DNS server, a host on an image without tools, a rented server with systemd, and the two home PCs |
@@ -156,7 +157,7 @@ In a measurement on Ubuntu 26.04 with one FRR router in each node, a router in a
 
 The `InetboxRouter` runs the programs of the router image `containernet_example:frr3`, so nothing is installed on the host:
 
-- The example unpacks the image once to `/var/cache/internetinabox/<image ID>`. The next start uses this copy. A new image ID, for example after a change of `Dockerfile.frr`, gives a new copy, and the unpack removes the old one.
+- The example unpacks the image once to `/var/cache/internetinabox/frr/<image ID>`. The next start uses this copy. A new image ID, for example after a change of `Dockerfile.frr`, gives a new copy, and the unpack removes the old one.
 - The root of each router is this copy, read-only and shared by all routers, under a writable layer of its own in memory (overlayfs). So each router has its own `/etc`, `/run`, `/var/log` and `/var/lib`, and all routers share the memory of the program files.
 - Each router gets its own `/proc`, `/sys`, `/dev/shm`, and the `/dev` of the host.
 - These mounts are in the mount namespace of the router. The host does not see them, and they end with the last process of the router.
@@ -167,20 +168,19 @@ It has static default routes, the NAT rule and the firewall rules.
 A small Python program of the example sends its router advertisements on `cnet-cgn`: they give the VMs their IPv6 default route.
 The program runs in the router's cgroup and ends with the router.
 
-`homegw` is OpenWrt in a Docker host. [The OpenWrt home](#the-openwrt-home) explains it.
+`homegw` is OpenWrt in a microVM. [The OpenWrt home](#the-openwrt-home) explains it.
 
-A router but `homegw` is not a container, so `docker exec` does not reach it.
-Run a command in a router in the CLI, for example `t1aedge vtysh -c 'show bgp summary'`.
-`docker exec` works only for `homegw`, `dhcpdns`, `notools`, `vps1`, the home PCs and the Compose services.
+Run commands on a router directly in the CLI, for example `homegw uci show dhcp` or `t1aedge vtysh -c 'show bgp summary'`.
+`docker exec` works for `dhcpdns`, `notools`, `vps1`, the home PCs and the Compose services.
 
-The copy of the image uses about 256 MB on the disk.
-These commands remove it, the image and the build cache of Docker:
+The unpacked FRR image uses about 256 MB on disk. Stop the lab before removing its cache.
+These commands also remove the cached OpenWrt files, the two router images and the Docker build cache.
 
 Tested.
 
 ```
 sudo rm -rf /var/cache/internetinabox
-sudo docker image rm containernet_example:frr3
+sudo docker image rm containernet_example:frr3 containernet_example:openwrt
 sudo docker builder prune -f
 ```
 
@@ -292,13 +292,13 @@ The tables `DELAYS` and `SPEEDS` of the script hold the values.
 
 The path from `cnet-home` to `cnet-cloud` crosses three long lines: 10 + 15 + 10 ms.
 So a ping from a VM on `cnet-home` to a VM on `cnet-cloud` takes at least 70 ms.
-In the test, it took about 71 ms.
+In the test, it took about 71 ms. Allow a few seconds for routing to converge after the prompt appears.
 After `link t1apeer t1bpeer down`, the path through AS 64500 crosses a line of Tier-1 network A and the two lines of AS 64500: 10 + 15 + 15 = 40 ms in each direction.
 
 Tested.
 
 ```
-containernet> homegw ping -c 3 203.0.113.2
+containernet> homepc ping -c 3 203.0.113.2
 containernet> cpulimited ping -c 3 198.18.65.2
 ```
 
@@ -374,32 +374,28 @@ It runs OpenWrt, the open source system of many real home routers, from the imag
 So a VM on `cnet-home` meets the same router as at home.
 The router gives it its addresses and answers its DNS queries, translates IPv4, routes IPv6, blocks connections from the outside and has a web interface.
 
-### The container
+### The microVM
 
-The image `openwrt/rootfs:x86-64-25.12.6` is the stable release OpenWrt 25.12.6 for x86-64.
-The example names the fixed tag of the release: the tags `x86-64` and `x86-64-SNAPSHOT` move to new builds.
-To use another release, change the tag `OPENWRT` in `examples/internetinabox.py`.
+The example converts a container image to a disk and boots it with the matching OpenWrt kernel. On the first start it takes four steps.
 
-`addDocker()` gives the container these options:
+1. [Dockerfile.openwrt](../examples/example-containers/Dockerfile.openwrt) starts with the official x86-64 OpenWrt root filesystem, pinned by digest.
+2. It installs LuCI, QEMU Guest Agent, virtio-vsock and VFAT support and the GNU utilities for timeouts and file transfers. It copies the [agent configuration](../examples/example-containers/openwrt/qemu-ga.conf) and [seed reader](../examples/example-containers/openwrt/99-inetbox) into the image.
+3. [`util/prepare-microvm`](../util/prepare-microvm) streams the filesystem of the stopped container into a sparse 104 MiB ext4 disk. The example removes Docker's `/.dockerenv` marker and checks that it is gone before caching the disk so that OpenWrt mounts `/proc` and `/sys` at boot.
+4. The lab verifies the downloaded kernel against its SHA-256 digest and passes the disk and kernel to `net.addMicroVM()` with `image=` and `kernel=`. This lets OpenWrt start its own init system and manage both interfaces.
 
-- `shell='sh'`: the image has no `bash`. The control shell of the node is the shell of BusyBox. A command of the CLI for `homegw` runs in this shell.
-- `dcmd='/sbin/init'`: procd, the init of OpenWrt, is the main process, as on a real router. It starts the services of OpenWrt.
-- `stop_signal='SIGUSR2'` and `stop_timeout=10`: at the stop of the lab, procd gets the signal that powers it off. It stops its services and ends with exit code 0.
-- `tmpfs=['/tmp']`: OpenWrt keeps its state in `/tmp`, in memory as on a real router.
-- `sysctls` with the forwarding of IPv4 and IPv6: the container is not privileged, so `/proc/sys` is read-only in it, and OpenWrt cannot set the forwarding itself. The engine sets it.
+The lab caches the disk and kernel under `/var/cache/internetinabox`. Changes to the build recipe, kernel, agent configuration or seed reader select a new cache directory. Changing lab addresses reuses the same base disk.
 
-The container is not privileged on purpose.
-A privileged OpenWrt changes kernel settings of the whole machine from its `/etc/sysctl.d`, for example `kernel.panic`.
-Without privileges, procd cannot start a service in its jail `ujail`.
-The example removes `/sbin/ujail` at the start, and procd then starts each service without the jail.
-procd also logs `failed adding instance cgroup` for each service, because it cannot make cgroups.
-The services run anyway.
+Each start uses [`writeFatDisk()`](vm-integration.md#seed-disks-for-direct-boot) to put the network configuration and a UCI batch for the hostname, DHCP and DNS on a separate disk. The lab passes it to `addMicroVM(seed=...)`. These files come from the trusted lab script and OpenWrt applies them as root.
 
-OpenWrt keeps its configuration in UCI files in `/etc/config`.
-When procd has finished its start, the example writes the configuration of the lab and restarts the network, the firewall, dnsmasq and odhcpd of OpenWrt:
+Before network services start, the reader mounts `/dev/vdb` read-only as VFAT, applies the settings and unmounts the disk. The lab checks for `/tmp/inetbox-seeded` through the guest agent and stops if the reader did not finish. The lab removes its private temporary seed file after this check or on startup failure. Cloud Hypervisor holds the open disk until shutdown.
 
-- The home network `lan` on `homegw-eth0`: 192.168.148.1/24, and the first /64 of the delegated prefix.
-- The WAN `wan` on `homegw-eth1`: the static addresses 198.18.65.2/30 and 2001:db8:4cbd:3::2/64 with the default routes to `accedge`, as the provider gives them, and the DNS server of the lab, `dhcpdns`, as upstream.
+Cloud Hypervisor boots the kernel directly. Each run writes to its own disposable qcow2 overlay. Changes made in LuCI or the shell last until the lab stops.
+The guest agent listens on vsock port 9000. Commands and [file transfers](vm-integration.md#guest-commands-and-files) work even when the lab has no routes.
+
+OpenWrt runs its own kernel and init (`procd`). On first boot it applies these settings before starting network services.
+
+- The home network `lan` on `eth0`: 192.168.148.1/24, and the first /64 of the delegated prefix.
+- The WAN `wan` on `eth1`: the static addresses 198.18.65.2/30 and 2001:db8:4cbd:3::2/64 with the default routes to `accedge`, as the provider gives them, and the DNS server of the lab, `dhcpdns`, as upstream.
 - `wan6` on the same link: DHCPv6 for the prefix only.
 - dnsmasq of OpenWrt: the DHCP range 192.168.148.100 to 192.168.148.199, the domain `home1.cust.homeisp.example`, and the home PC with a static lease and a host name.
 - dnsmasq treats the documentation ranges as private, and the lab numbers its public networks from them. So the example turns off two options of dnsmasq. The rebind protection would drop each answer of the lab DNS with such an address, and `boguspriv` would answer each reverse lookup of such an address with "no such name".
@@ -417,18 +413,22 @@ The firewall and the other settings are the defaults of OpenWrt.
 
 ### Commands for the OpenWrt home
 
+Run commands through the guest agent at the lab prompt. The same guest supports `cmd()`, `pexec()`, `copyTo()` and `copyFrom()` from Python.
+
 Tested.
 
 ```
 containernet> homegw cat /etc/openwrt_release
 containernet> homegw ubus call network.interface.wan6 status
-containernet> homegw ip -6 address show dev homegw-eth0
+containernet> homegw ip -6 address show dev eth0
 containernet> accedge cat /var/log/kea-dhcp6.log
 containernet> homegw cat /tmp/dhcp.leases
 containernet> homegw logread -e dnsmasq
 containernet> homegw uci show dhcp
 containernet> homegw nft list chain inet fw4 forward_wan
 ```
+
+For an interactive shell, use `console homegw` and press Enter. Press Ctrl-] to detach.
 
 `ubus` shows the delegated prefix of `wan6`, `ip` its first /64 on the home network.
 The log of Kea in `accedge` shows the delegation.
@@ -558,7 +558,7 @@ What stays:
 
 Limits of the sealed mode:
 
-- The sealed mode closes network paths only. Containers and network namespaces are not security boundaries: each node of the lab, router or container, shares the kernel of the machine, and the routers run as root on it, see [Limits](#limits).
+- The sealed mode closes network paths only. Containers and network namespaces are not security boundaries: the plain hosts and containers share the kernel of the machine, and the FRR routers run as root on it. See [Limits](#limits).
 - The machine that runs Containernet is the boundary: a dedicated VM or a dedicated physical machine. When the lab itself runs VMs, it is a physical machine or a VM with nested virtualization. For a red team range, malware analysis, or tests of untrusted software or AI agents, lock that machine down: no shared folders, no credentials, and no network path out that you did not choose.
 - A VM in the lab with a second network device on another network has the path of that network.
 - One lab runs on a machine: the bridges of the lab have fixed names.
@@ -775,7 +775,6 @@ containernet> cgnhomepc ping -6 -c 2 vps1.bigcloud.example
 containernet> homepc ping -c 2 <address of the VM on cnet-home>
 containernet> homepc ping -c 2 <address of the VM on cnet-cloud>
 containernet> homepc cat /var/log/dhcpcd.log
-containernet> homegw cat /tmp/dhcp.leases
 ```
 
 The first ping crosses the lab to the Compose service `web`, the second one goes to the rented server over IPv6.
@@ -831,7 +830,7 @@ That happens for example after SIGKILL or a power loss.
 - The Compose project. With Podman, also the network `internetinabox_default` and its bridge `cnet-inetbox0`.
 - The lab containers and switches.
 
-The routers end with the example, also after SIGKILL: their shells lose their terminal.
+The plain routers end with the example, also after SIGKILL: their shells lose their terminal.
 With them end their processes, their mounts, their NAT rules, the firewall of `cgnhomegw`, its router advertisements and Kea.
 `mn -c` also ends the routers of a lab that still runs.
 The copy of the image in `/var/cache/internetinabox` stays for the next start.
@@ -886,7 +885,6 @@ sudo nft delete table bridge internetinabox
 - No IPv6 packet leaves the lab. The lab reaches the outside over IPv6 only through NAT64.
 - The CG-NAT of `acccgn` is a SNAT rule of iptables with paired pooling. It has no limit of ports for each customer, no port control protocol and no log of the translations. RFC 6888 asks for these.
 - The firewall of `cgnhomegw` drops a connection from the outside at once. RFC 6092 recommends to answer a TCP connection attempt with an ICMPv6 error after 6 seconds.
-- OpenWrt runs from its image for x86-64. The lab was tested only on x86-64 machines.
-- OpenWrt in `homegw` runs its services without the jail `ujail` and without cgroups of its own, as it is not privileged. The user `root` of OpenWrt has no password, and its web interface and SSH are open to `cnet-home`.
+- The user `root` of OpenWrt has no password, and its web interface and SSH are open to `cnet-home`.
 - The port 18080 of `vps1` must be free on the loopback of the machine. Else the start of the example fails. With `--sealed`, `vps1` has no such port.
 - The routers but `homegw` are plain hosts. Their programs run as root of the host with all capabilities. Their namespaces separate their network, mounts, processes, host name and IPC objects, but they do not limit the rights of these programs as a container does.

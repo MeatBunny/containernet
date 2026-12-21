@@ -93,8 +93,11 @@ the guest offline. Allow several GiB of free disk and RAM for two
 agent commands, binary file transfer, the QEMU VNC socket, disk isolation,
 network traffic, shaping, hotplug, live IP changes, shutdown and recovery.
 A skip for missing
-KVM provides no evidence of guest functionality. Enable nested KVM
-and repeat the check before accepting a release.
+KVM provides no evidence of guest functionality. The Internet in a Box
+tests that boot OpenWrt also skip without x86-64 and accessible KVM.
+Before accepting a release, enable nested KVM and verify that check 68
+and the OpenWrt tests run and pass. To run the example tests separately,
+use `make testall SUITE=examples TESTS=examples/test/test_internetinabox.py`.
 
 For [converted Linux microVMs](../doc/vm-integration.md#convert-a-docker-image-once),
 install with the playbook option `-e microvm=true` on an x86-64 Docker CE

@@ -1,0 +1,14 @@
+# Docker exports empty placeholders for hosts and resolv.conf.
+printf '127.0.0.1 localhost\n::1 localhost\n' >/etc/hosts
+ln -sf /tmp/resolv.conf /etc/resolv.conf
+mount -t vfat -o ro /dev/vdb /mnt || exit 1
+trap 'umount /mnt' EXIT
+cp /mnt/network /etc/config/network &&
+    uci get network.lan.ipaddr >/dev/null &&
+    uci get network.wan.ipaddr >/dev/null &&
+    uci batch </mnt/settings 2>/tmp/inetbox-errors &&
+    test ! -s /tmp/inetbox-errors &&
+    uci get dhcp.pc.ip >/dev/null || exit 1
+umount /mnt || exit 1
+trap - EXIT
+touch /tmp/inetbox-seeded

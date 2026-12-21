@@ -27,7 +27,7 @@ node.
 
 The lab has five kinds of node:
 
-- OpenWrt in a Docker host: the home gateway homegw, a real home router
+- OpenWrt in a microVM: the home gateway homegw, a real home router
   with its own init, on the image of the OpenWrt project. It serves DHCP,
   DNS and router advertisements to its home, asks its provider for its
   IPv6 prefix by DHCPv6, and has NAT, a firewall and its web interface
@@ -42,7 +42,7 @@ The lab has five kinds of node:
   that nothing is installed on this machine. A router costs about 37 MB
   of memory this way, about the same as in a Docker host, and starts
   about twice as fast.
-- Other Docker hosts: dhcpdns, the DHCP and DNS server of the lab,
+- Docker hosts: dhcpdns, the DHCP and DNS server of the lab,
   notools, the rented server vps1, and the home PCs homepc and cgnhomepc.
 - The Compose project, and the VMs on the libvirt networks of --libvirt.
 
@@ -61,7 +61,8 @@ The example needs Docker Compose, and libvirt (virsh) for --libvirt. It
 builds the router image containernet_example:frr3, with FRR from the
 release line frr-10.7 of the Debian repository of the FRR project, and
 the image of the server containernet_example:systemd at its first start.
-It pulls the image of OpenWrt for x86-64 at its first start.
+The OpenWrt microVM needs x86-64 and KVM. The first start converts
+the OpenWrt container image to ext4 and downloads the matching kernel.
 
     sudo venv/bin/python3 examples/internetinabox.py
     sudo venv/bin/python3 examples/internetinabox.py --libvirt
@@ -74,8 +75,8 @@ With --sealed, the lab is a closed network with no path to the real
 internet: the exit ends in uplinknat, a host of its own, vps1 has no
 Docker network, and this machine takes no frame from the bridges of the
 lab and keeps the devices of the lab switches down. It closes network
-paths only: each node shares the kernel of this machine, and the routers
-run as root on it. For untrusted code, run the lab on a dedicated
+paths only. The plain hosts and containers share this machine's kernel
+and the FRR routers run as root on it. For untrusted code, run the lab on a dedicated
 machine or VM.
 
 exit stops the lab, the Compose project and the three networks.
@@ -84,6 +85,7 @@ doc/internetinabox.md is the guide.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -94,6 +96,9 @@ import sys
 import time
 from contextlib import contextmanager
 from ipaddress import ip_address, ip_interface, ip_network
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.request import urlopen
 
 import docker
 from mininet.cli import CLI
@@ -103,6 +108,7 @@ from mininet.net import Containernet
 from mininet.node import Node, OVSBridge
 from mininet.nodelib import NAT, LinuxRouter
 from mininet.util import ensureRoot, errFail, errRun, quietRun
+from mininet.vm import writeFatDisk
 
 HERE = os.path.dirname( os.path.abspath( __file__ ) )
 FRR = 'containernet_example:frr3'
@@ -110,8 +116,9 @@ DEBIAN = 'containernet_example:debian13'
 SYSTEMD = 'containernet_example:systemd'
 # The image of the OpenWrt project for the home router homegw, a stable
 # release for x86-64
-OPENWRT = 'openwrt/rootfs:x86-64-25.12.6'
-# The unpacked router image, one directory for each image ID
+OPENWRT = '25.12.6'
+KERNEL_SHA256 = '8f70595f3a6eec3112e007450a1a600153904deffa52ab368712342583cb387c'
+# Private cache for the unpacked FRR image and OpenWrt disks
 ROOTS = '/var/cache/internetinabox'
 
 # The libvirt networks, the bridges and the lab switches. Each libvirt
@@ -131,7 +138,7 @@ SEAL = 'internetinabox'
 # hosting provider numbers its routers and the links between them from
 # 240.0.0.0/16. The home gateways run only static routes, as a home
 # router does.
-# homegw is OpenWrt in a Docker host, cgnhomegw a LinuxRouter, each other
+# homegw is OpenWrt in a microVM, cgnhomegw a LinuxRouter, each other
 # router an InetboxRouter with FRR.
 ROUTERS = {
     'homegw': ( None, None, None ),
@@ -661,8 +668,7 @@ def mirrors():
 def image( src=HERE ):
     """Build the router image from Dockerfile.frr and the image of the
        rented server from Dockerfile.systemd if they are missing, and
-       unpack the router image to ROOTS if this image ID is not there. An
-       unpack removes the older ones.
+       replace the unpacked FRR image if its image ID changed.
        returns: the directory of the unpacked router image"""
     for tag, dockerfile in ( ( FRR, 'Dockerfile.frr' ),
                              ( SYSTEMD, 'Dockerfile.systemd' ) ):
@@ -681,12 +687,16 @@ def image( src=HERE ):
     iid = subprocess.check_output( [ 'docker', 'image', 'inspect', '-f',
                                      '{{.Id}}', FRR ],
                                    universal_newlines=True )
-    root = os.path.join( ROOTS, iid.strip().split( ':' )[ -1 ] )
+    # Restrict access before unpacking setuid programs, also on an older cache.
+    os.makedirs( ROOTS, mode=0o700, exist_ok=True )
+    os.chmod( ROOTS, 0o700 )
+    frr = os.path.join( ROOTS, 'frr' )
+    root = os.path.join( frr, iid.strip().split( ':' )[ -1 ] )
     if not os.path.isdir( root ):
         info( '*** Unpacking %s to %s\n' % ( FRR, root ) )
         # Also an unpack that an earlier start did not finish
-        shutil.rmtree( ROOTS, ignore_errors=True )
-        os.makedirs( ROOTS, mode=0o700 )
+        if os.path.isdir( frr ):
+            shutil.rmtree( frr )
         os.makedirs( root + '.new' )
         cid = subprocess.check_output( [ 'docker', 'create', FRR ],
                                        universal_newlines=True ).strip()
@@ -703,9 +713,6 @@ def image( src=HERE ):
         with open( root + '.new/etc/hosts', 'w' ) as f:
             f.write( '127.0.0.1 localhost\n::1 localhost\n' )
         os.rename( root + '.new', root )
-    # Only root: the image has setuid programs and a tmp that each user
-    # can write, and the routers run as root. Also after an older start.
-    os.chmod( ROOTS, 0o700 )
     return root
 
 
@@ -773,16 +780,23 @@ def build( bridges, app, src=HERE, sealed=False ):
        sealed: no exit, vps1 without a Docker network, the devices of the
        lab switches down. seal() closes the bridges.
        returns: the running Containernet"""
+    if not os.access( '/dev/kvm', os.R_OK | os.W_OK ):
+        raise RuntimeError( 'OpenWrt needs /dev/kvm. Enable nested KVM in a VM.' )
     root = image( src )
+    gateway = openwrt( src )
     # The lab links are the only network of a container, unless
     # addDocker() sets network_mode itself
     net = Containernet( controller=None, dockerNetMode='none' )
     try:
-        # stop() removes only the parts that net holds: a signal waits
-        # while a container, a cgroup or a link is made
-        with deferred():
-            addNodes( net, bridges, root, sealed )
-        net.start()
+        with TemporaryDirectory( dir=ROOTS ) as tmp:
+            gateway[ 'seed' ] = Path( tmp, 'seed.img' )
+            writeFatDisk( gateway[ 'seed' ], openwrtSeed() )
+            # stop() removes only the parts that net holds: a signal waits
+            # while a container, a cgroup or a link is made
+            with deferred():
+                addNodes( net, bridges, root, sealed, gateway )
+            net.start()
+            checkOpenwrtSeed( net[ 'homegw' ] )
         for switch in net.switches if sealed else ():
             errFail( 'ip link set %s down' % switch.deployed_name )
         # An attachment after the start
@@ -797,28 +811,16 @@ def build( bridges, app, src=HERE, sealed=False ):
     return net
 
 
-def addNodes( net, bridges, root, sealed ):
+def addNodes( net, bridges, root, sealed, gateway ):
     """The nodes and links of the lab, and the libvirt bridges.
        root: the unpacked router image
        sealed: the exit ends in a host of its own, vps1 has no Docker
        network"""
-    # homegw is OpenWrt with its own init procd, not privileged: /proc/sys
-    # is read-only, so the engine sets the forwarding that OpenWrt asks for.
-    # The image has no bash. Its stop signal powers procd off. cgnhomegw
-    # needs no program of the image.
     for name in ROUTERS:
         if name == 'homegw':
-            ow = net.addDocker(
-                name, dimage=OPENWRT, ip=None, shell='sh', dcmd='/sbin/init',
-                tmpfs=[ '/tmp' ], stop_signal='SIGUSR2', stop_timeout=10,
-                sysctls={ 'net.ipv4.ip_forward': '1',
-                          'net.ipv6.conf.all.forwarding': '1',
-                          'net.ipv6.conf.default.forwarding': '1',
-                          'net.ipv6.conf.all.disable_ipv6': '0',
-                          'net.ipv6.conf.default.disable_ipv6': '0' } )
-            # procd starts dnsmasq and ntpd in its jail ujail, which needs
-            # privileges. Without ujail, it starts them without the jail.
-            ow.cmd( 'rm /sbin/ujail' )
+            net.addMicroVM( name, memory=80, ip=None,
+                            cmdline='console=ttyS0,115200 root=/dev/vda rootwait rw',
+                            **gateway )
         elif name == 'cgnhomegw':
             net.addHost( name, cls=LinuxRouter, privatePids=True, ip=None )
         else:
@@ -868,7 +870,7 @@ def addNodes( net, bridges, root, sealed ):
         # A switch port has no address: Open vSwitch leaves out a port
         # with an address. OpenWrt sets the addresses of homegw itself.
         seg = b if isSwitch( b ) else ( a, b )
-        p1, p2 = ( {} if isSwitch( n ) or n == 'homegw' else
+        p1, p2 = ( {} if isSwitch( n ) else { 'managed': False } if n == 'homegw' else
                    { 'ip': segments( n )[ seg ][ 0 ] } for n in ( a, b ) )
         # tc shapes what an interface sends: a's end the way to b, b's end
         # the way back.
@@ -1084,12 +1086,7 @@ def configure( net ):
     inet.netCmd( 'ip link set nat64 up && ip route add %s dev nat64 && '
                  'ip -6 route add %s dev nat64' % ( NAT64[ 1 ], NAT64[ 2 ] ) )
     inet.cmd( 'tayga -c /etc/tayga.conf && unbound -c /etc/unbound/lab.conf' )
-    # OpenWrt before FRR: the restart of its network takes its WAN link
-    # down for a moment. With FRR already running, bgpd of accedge then
-    # marked the route of the delegated prefix inaccessible in a test, and
-    # it did not announce the prefix again.
     delegate( net[ 'accedge' ], net[ 'homegw' ] )
-    openwrt( net[ 'homegw' ] )
     dhcpdns( net[ 'dhcpdns' ] )
     # The home PCs get their leases while FRR starts. dhcpcd asks for IPv4
     # only, and without the ARP probe of its address, which takes 6 s. The
@@ -1112,6 +1109,23 @@ def configure( net ):
             node.cmd( "sed -i -e 's/^bgpd=no/bgpd=yes/' "
                       "-e 's/^isisd=no/isisd=yes/' /etc/frr/daemons" )
         info( node.cmd( '/usr/lib/frr/frrinit.sh start' ) )
+
+    waitForLease( net[ 'homepc' ] )
+
+
+def waitForLease( pc ):
+    "Wait for the home PC's lease before presenting the CLI."
+    try:
+        _, detail, status = pc.pexec(
+            [ 'sh', '-c', 'until ip -4 addr show dev homepc-eth0 | '
+              'grep -Fq "inet %s/"; do sleep 0.2; done' % PCS[ 'homepc' ][ 2 ] ],
+            timeout=60 )
+        if not status:
+            return
+        detail = detail or 'Lease probe exited with status %d' % status
+    except subprocess.TimeoutExpired:
+        detail = pc.cmd( 'cat /var/log/dhcpcd.log' )
+    raise RuntimeError( 'OpenWrt did not give homepc its lease:\n' + detail )
 
 
 def nat( node, match, target ):
@@ -1147,40 +1161,29 @@ def delegate( server, client ):
                 '/etc/kea/kea-dhcp6.conf > /var/log/kea-dhcp6.log 2>&1 &' )
 
 
-def openwrt( node ):
-    """The UCI configuration of OpenWrt in node, after the end of its
-       init: the home network and the WAN link with the addresses of
-       LINKS, the prefix of the home by DHCPv6 prefix delegation, DHCP
-       and DNS for the home with the fixed address of the home PC, the
-       lab DNS server as upstream. The lab waits at most 60 seconds for
-       the init."""
-    try:
-        node.pexec( [ 'sh', '-c', 'until logread | grep -q "init complete"; '
-                      'do sleep 0.2; done' ], timeout=60 )
-    except subprocess.TimeoutExpired:
-        raise Exception( 'internetinabox: OpenWrt in %s did not start:\n%s'
-                         % ( node, node.cmd( 'logread' ) ) ) from None
+def openwrtSeed():
+    "The trusted UCI data for this instance of the home router."
     ( _, ( lan, _, _ ) ), ( _, ( wan4, wan6, peer ) ) = segments(
-        node.name ).items()
+        'homegw' ).items()
     dns = [ a.split( '/' )[ 0 ] for a in segments( 'dhcpdns' )[ 's4' ][ :2 ] ]
-    put( node, '/etc/config', { 'network': (
+    network = (
         "config interface 'loopback'\n\toption device 'lo'\n"
         "\toption proto 'static'\n\tlist ipaddr '127.0.0.1/8'\n\n"
         "config globals 'globals'\n\toption ula_prefix ''\n\n"
-        "config interface 'lan'\n\toption device '{0}-eth0'\n"
-        "\toption proto 'static'\n\tlist ipaddr '{1}'\n"
+        "config interface 'lan'\n\toption device 'eth0'\n"
+        "\toption proto 'static'\n\tlist ipaddr '{0}'\n"
         "\toption ip6assign '64'\n\n"
-        "config interface 'wan'\n\toption device '{0}-eth1'\n"
-        "\toption proto 'static'\n\tlist ipaddr '{2}'\n"
-        "\toption gateway '{3}'\n\tlist ip6addr '{4}'\n\toption ip6gw '{5}'\n"
-        "\tlist dns '{6}'\n\tlist dns '{7}'\n\n"
+        "config interface 'wan'\n\toption device 'eth1'\n"
+        "\toption proto 'static'\n\tlist ipaddr '{1}'\n"
+        "\toption gateway '{2}'\n\tlist ip6addr '{3}'\n\toption ip6gw '{4}'\n"
+        "\tlist dns '{5}'\n\tlist dns '{6}'\n\n"
         # The prefix only, the WAN address is static
-        "config interface 'wan6'\n\toption device '{0}-eth1'\n"
+        "config interface 'wan6'\n\toption device 'eth1'\n"
         "\toption proto 'dhcpv6'\n\toption reqaddress 'none'\n"
-        "\toption reqprefix '{8}'\n".format(
-            node, lan, wan4, hop( node.name, peer, 4 ), wan6,
-            hop( node.name, peer, 6 ), dns[ 0 ], dns[ 1 ],
-            ip_network( PD ).prefixlen ) ) } )
+        "\toption reqprefix '{7}'\n".format(
+            lan, wan4, hop( 'homegw', peer, 4 ), wan6,
+            hop( 'homegw', peer, 6 ), dns[ 0 ], dns[ 1 ],
+            ip_network( PD ).prefixlen ) )
     # The home has the domain of the name of the home PC. The PC has its
     # IPv4 address by a static lease, its SLAAC address by a host name.
     # dnsmasq of OpenWrt treats the documentation ranges as private, and
@@ -1189,7 +1192,8 @@ def openwrt( node ):
     # server, and it answers a reverse lookup of it itself.
     _, mac, ip, ip6 = PCS[ 'homepc' ]
     host, domain = NAMES[ 'homepc' ].split( '.', 1 )
-    put( node, '/tmp', { 'lab.uci': (
+    settings = (
+        'set system.@system[0].hostname=homegw\n'
         'set dhcp.@dnsmasq[0].domain={0}\nset dhcp.@dnsmasq[0].local=/{0}/\n'
         'set dhcp.@dnsmasq[0].rebind_protection=0\n'
         'set dhcp.@dnsmasq[0].boguspriv=0\n'
@@ -1199,12 +1203,55 @@ def openwrt( node ):
         'set dhcp.pc.ip={3}\n'
         'set dhcp.pc6=domain\nset dhcp.pc6.name={1}\nset dhcp.pc6.ip={4}\n'
         'commit\n'.format(
-            domain, host, mac, ip, ip6 ) ) } )
-    node.cmd( 'uci batch < /tmp/lab.uci && rm /tmp/lab.uci' )
-    # The checksum of a DHCP reply in software, as for dhcpdns
-    node.netCmd( 'ethtool -K %s-eth0 tx off' % node )
-    node.cmd( '/etc/init.d/network restart; /etc/init.d/firewall restart; '
-              '/etc/init.d/dnsmasq restart; /etc/init.d/odhcpd restart' )
+            domain, host, mac, ip, ip6 ) )
+
+    return { 'network': network.encode(), 'settings': settings.encode() }
+
+
+def checkOpenwrtSeed( gateway ):
+    "The guest agent can start even when applying the seed failed."
+    if gateway.pexec( 'test -f /tmp/inetbox-seeded' )[ 2 ]:
+        raise RuntimeError( 'OpenWrt failed to apply the seed disk on /dev/vdb' )
+
+
+def removeDockerMarker( disk ):
+    "OpenWrt skips mounting /proc and /sys if it sees Docker's marker."
+    subprocess.check_call( [ 'debugfs', '-w', '-R', 'rm /.dockerenv', disk ] )
+    # debugfs may return zero on errors. Require a readable root as well.
+    listing = subprocess.check_output( [ 'debugfs', '-R', 'ls -p /', disk ] )
+    if b'/etc/' not in listing or b'/.dockerenv/' in listing:
+        raise RuntimeError( 'Could not verify removal of /.dockerenv from OpenWrt disk' )
+
+
+def openwrt( src ):
+    "Cache a bootable OpenWrt disk independent of the lab addresses."
+    context = Path( src, 'example-containers' )
+    recipe = context / 'Dockerfile.openwrt'
+    digest = hashlib.sha256( KERNEL_SHA256.encode() )
+    for path in ( recipe, context / 'openwrt/99-inetbox', context / 'openwrt/qemu-ga.conf' ):
+        digest.update( path.read_bytes() )
+    key = digest.hexdigest()
+    cache = Path( ROOTS ) / ( 'openwrt-' + OPENWRT + '-' + key )
+    if not cache.is_dir():
+        info( '*** Building OpenWrt %s for homegw\n' % OPENWRT )
+        with TemporaryDirectory( dir=ROOTS ) as tmp:
+            out = Path( tmp, 'out' )
+            out.mkdir()
+            url = ( 'https://downloads.openwrt.org/releases/{0}/targets/x86/64/'
+                    'openwrt-{0}-x86-64-generic-kernel.bin'.format( OPENWRT ) )
+            with urlopen( url, timeout=60 ) as response:
+                kernel = response.read( 16 * 1024 * 1024 )
+            if hashlib.sha256( kernel ).hexdigest() != KERNEL_SHA256:
+                raise ValueError( 'OpenWrt kernel checksum mismatch' )
+            ( out / 'kernel.bin' ).write_bytes( kernel )
+            tag = 'containernet_example:openwrt'
+            subprocess.check_call( [ 'docker', 'build', '-f', recipe, '-t', tag, context ] )
+            subprocess.check_call( [ sys.executable, Path( src, '..', 'util', 'prepare-microvm' ),
+                                     tag, out / 'root.img', '--size-mib', '104' ] )
+            if not podman():
+                removeDockerMarker( out / 'root.img' )
+            out.rename( cache )
+    return dict( image=cache / 'root.img', kernel=cache / 'kernel.bin' )
 
 
 def zones( net ):
