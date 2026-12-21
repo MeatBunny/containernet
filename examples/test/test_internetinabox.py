@@ -7,6 +7,7 @@ the host must be the same before, during and after the lab.
 """
 
 import glob
+import hashlib
 import json
 import os
 import re
@@ -20,10 +21,13 @@ import time
 import unittest
 from contextlib import contextmanager
 from ipaddress import ip_address, ip_interface, ip_network
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 import pexpect
 import pytest
 import docker
+from mininet.examples import internetinabox as box
 from mininet.examples.internetinabox import ( APP, CGN, CLASSE, CONSOLE,
                                              DELAYS, FIXED, LIBVIRT, NAMES,
                                              OPENWRT, PCS, PD, ROOTS, ROUTERS,
@@ -32,6 +36,7 @@ from mininet.examples.internetinabox import ( APP, CGN, CLASSE, CONSOLE,
                                              hop, image, podman, seal,
                                              segments, stop )
 from mininet.node import Docker
+from mininet.vm import MicroVM, writeFatDisk
 from mininet.nodelib import LinuxRouter
 from mininet.util import numCores, quietRun
 from test_vmnet import DHCP, inVm, sh, vm
@@ -45,6 +50,10 @@ POOL = '192.52.193.0/24'  # the public pool of the CG-NAT
 # The programs of the lab routers: FRR, and the services of some routers
 FRRD = { 'watchfrr', 'zebra', 'mgmtd', 'staticd', 'bgpd', 'isisd' }
 DAEMONS = FRRD | { 'tayga', 'unbound', 'kea-dhcp6', 'dhcpcd' }
+requiresKVM = pytest.mark.skipif(
+    os.uname().machine != 'x86_64' or not Path( '/dev/kvm' ).is_char_device() or
+    not os.access( '/dev/kvm', os.R_OK | os.W_OK ),
+    reason='OpenWrt microVM needs x86-64 with nested KVM' )
 
 # DNS query of the type argv[3] (1 A, 28 AAAA, 12 PTR) for argv[2] at the
 # server argv[1]. Prints the address or name of each answer of that type,
@@ -487,6 +496,64 @@ def hostState():
     return state
 
 
+def testLeaseProbeFailure():
+    pc = Mock()
+    pc.pexec.return_value = ( '', 'container stopped', 1 )
+    pc.cmd.return_value = ''
+    with pytest.raises( RuntimeError, match='container stopped' ):
+        box.waitForLease( pc )
+    pc.pexec.side_effect = subprocess.TimeoutExpired( 'probe', 60 )
+    pc.cmd.return_value = 'no lease'
+    with pytest.raises( RuntimeError, match='no lease' ):
+        box.waitForLease( pc )
+
+
+def testDockerMarker( tmp_path ):
+    root, disk = tmp_path / 'root', tmp_path / 'root.img'
+    ( root / 'etc' ).mkdir( parents=True )
+    ( root / '.dockerenv' ).touch()
+    subprocess.check_call( [ '/usr/sbin/mke2fs', '-q', '-t', 'ext4', '-F',
+                             '-d', root, disk, '8M' ] )
+    # debugfs can exit successfully without removing the file.
+    with patch.object( subprocess, 'check_call', return_value=0 ):
+        with pytest.raises( RuntimeError, match='dockerenv' ):
+            box.removeDockerMarker( disk )
+    box.removeDockerMarker( disk )
+
+
+@pytest.mark.slow
+@requiresKVM
+def testOpenwrtSeeds( tmp_path ):
+    "Three private overlays share a base. Only the two valid seeds should apply."
+    Path( ROOTS ).mkdir( mode=0o700, exist_ok=True )
+    base = box.openwrt( SRC )
+
+    def checksum():
+        with base[ 'image' ].open( 'rb' ) as disk:
+            return hashlib.file_digest( disk, 'sha256' ).digest()
+
+    before = checksum()
+    net = box.Containernet( controller=None )
+    try:
+        for name in ( 'east', 'west', 'invalid' ):
+            files = box.openwrtSeed()
+            files[ 'settings' ] = ( b'bad-setting\n' if name == 'invalid' else
+                                    files[ 'settings' ].replace( b'homegw', name.encode() ) )
+            seed = tmp_path / ( name + '.img' )
+            writeFatDisk( seed, files )
+            net.addMicroVM( name, **base, seed=seed, memory=80, ip=None,
+                            cmdline='console=ttyS0,115200 root=/dev/vda rootwait rw' )
+        net.start()
+        for name in ( 'east', 'west' ):
+            box.checkOpenwrtSeed( net[ name ] )
+            assert net[ name ].cmd( 'uci get system.@system[0].hostname' ).strip() == name
+        with pytest.raises( RuntimeError, match='failed to apply the seed' ):
+            box.checkOpenwrtSeed( net[ 'invalid' ] )
+    finally:
+        net.stop()
+    assert checksum() == before
+
+
 class testInternetinabox( unittest.TestCase ):
 
     net = None
@@ -627,6 +694,7 @@ class testInternetinabox( unittest.TestCase ):
         return found
 
     @pytest.mark.slow
+    @requiresKVM
     def testLab( self ):
         "The lab with all its parts, then the host as before"
         found = self.lab()
@@ -906,9 +974,13 @@ class testInternetinabox( unittest.TestCase ):
         stream = docker.from_env().events( filters={ 'container': vps.did },
                                            until=int( time.time() ) + 120,
                                            decode=True )
+        process = net[ 'homegw' ].process
+        overlay = net[ 'homegw' ].disk.path
         start = time.time()
         stop( net )
         self.net = None
+        self.assertIsNotNone( process.poll() )
+        self.assertFalse( overlay.exists() )
         print( 'stop(): %.0f s' % ( time.time() - start ) )
         events = []
         for e in stream:
@@ -1047,7 +1119,7 @@ class testInternetinabox( unittest.TestCase ):
             for name, ( asn, _, _ ) in ROUTERS.items():
                 if asn != 64498:
                     self.assertEqual( re.sub( r'(?m)^blackhole .*\n?', '',
-                                              net[ name ].netCmd(
+                                              self.routerCmd( name,
                         'ip -4 route show root %s' % classe ) ), '' )
                 if asn:
                     table = json.loads( net[ name ].cmd(
@@ -1082,14 +1154,25 @@ class testInternetinabox( unittest.TestCase ):
             self.assertFalse( counted( inet.netCmd(
                 'iptables -v -x -n -L FORWARD' ), str( classe ) ) )
 
+    def gatewayCLI( self, command ):
+        "Run a command on the OpenWrt guest through the lab CLI."
+        self.cli.sendline( 'homegw ' + command )
+        self.cli.expect_exact( 'containernet>', timeout=35 )
+        return self.cli.before
+
+    def routerCmd( self, name, command ):
+        if name == 'homegw':
+            return self.net[ name ].cmd( command )
+        return self.net[ name ].netCmd( command )
+
     def routers( self ):
         """The routers but homegw are plain hosts with their own PID, UTS
            and IPC namespaces: cgnhomegw a LinuxRouter without FRR, the
            others InetboxRouters in the unpacked image. homegw is OpenWrt in
-           a Docker host."""
+           a microVM."""
         net = self.net
         frr = [ n for n in ROUTERS if isinstance( net[ n ], InetboxRouter ) ]
-        with self.subTest( 'no router but homegw is a container' ):
+        with self.subTest( 'no router is a container' ):
             self.assertEqual( len( frr ), len( ROUTERS ) - 2 )
             self.assertEqual(
                 { n for n in quietRun( 'docker ps -a --format '
@@ -1099,10 +1182,10 @@ class testInternetinabox( unittest.TestCase ):
                   if isinstance( h, Docker ) } )
             self.assertEqual( set( ROUTERS ) & { h.name for h in net.hosts
                                                  if isinstance( h, Docker ) },
-                              { 'homegw' } )
+                              set() )
             self.assertEqual( { h.name for h in net.hosts
                                 if isinstance( h, Docker ) },
-                              { 'homegw', 'dhcpdns', 'notools', 'vps1',
+                              { 'dhcpdns', 'notools', 'vps1',
                                 'homepc', 'cgnhomepc' } )
         with self.subTest( 'host name of each router' ):
             for name in ROUTERS:
@@ -1139,10 +1222,9 @@ class testInternetinabox( unittest.TestCase ):
         # gateways
         for name, ns in ( 'homegw', VMS[ 0 ] ), ( 'cgnhomegw', VMS[ 2 ] ):
             with self.subTest( 'the IPv6 default route from ' + name ):
-                ll = re.search( r'inet6 (fe80::[0-9a-f:]+)/64', net[
-                    name ].netPexec( [ 'ip', '-6', 'address', 'show', 'dev',
-                                       name + '-eth0', 'scope', 'link' ] )[
-                                           0 ] ).group( 1 )
+                dev = 'eth0' if name == 'homegw' else name + '-eth0'
+                addrs = self.routerCmd( name, 'ip -6 address show dev ' + dev )
+                ll = re.search( r'inet6 (fe80::[0-9a-f:]+)/64', addrs ).group( 1 )
                 self.assertIn( 'default via %s ' % ll,
                                inVm( ns, 'ip', '-6', 'route' ) )
         with self.subTest( 'the check of the stop sees the routers' ):
@@ -1230,37 +1312,57 @@ class testInternetinabox( unittest.TestCase ):
 
     def openwrtHome( self, home ):
         """The first home behind OpenWrt in homegw, with the IPv4 and IPv6
-           addresses of its stand-in home: the container, its WAN, the
+           addresses of its stand-in home: the microVM, its WAN, the
            delegated prefix, DNS of the home, the firewall and the web
            interface. lab() checked DHCP and SLAAC of the stand-in."""
         net = self.net
         gw = net[ 'homegw' ]
-        with self.subTest( 'homegw is OpenWrt without bash, not privileged' ):
-            self.assertIsInstance( gw, Docker )
-            attrs = gw.dcli.inspect_container( gw.dc )
-            # Podman names the image with its registry
-            self.assertEqual( attrs[ 'Image' ],
-                              gw.dcli.inspect_image( OPENWRT )[ 'Id' ] )
-            self.assertFalse( attrs[ 'HostConfig' ][ 'Privileged' ] )
+        with self.subTest( 'homegw boots OpenWrt on a private overlay' ):
+            self.assertIsInstance( gw, MicroVM )
+            self.assertTrue( gw.disk.overlay )
+            self.assertEqual( ( gw.cpus, gw.memory ), ( 1, 80 ) )
             self.assertEqual( gw.cmd( 'cat /proc/1/comm' ).strip(), 'procd' )
+            self.assertEqual( gw.cmd( 'cat /sys/block/vdb/ro' ).strip(), '1' )
+            self.assertEqual( gw.pexec( 'test -f /tmp/inetbox-seeded && '
+                                        '! grep -q /dev/vdb /proc/mounts' ), ( '', '', 0 ) )
+            self.assertEqual( gw.pexec( 'test ! -e /.dockerenv && test -d /sys/class/net' ),
+                              ( '', '', 0 ) )
             self.assertEqual( gw.cmd( 'command -v bash' ).strip(), '' )
             self.assertEqual( gw.pexec( [ 'sh', '-c', '. /etc/openwrt_release '
-                                          '&& echo $DISTRIB_RELEASE' ] )[ 0 ]
-                              .strip(), OPENWRT.split( '-' )[ -1 ] )
+                                          '&& echo $DISTRIB_RELEASE' ] ),
+                              ( OPENWRT + '\n', '', 0 ) )
+            print( 'OpenWrt:', gw.cmd( 'head -3 /proc/meminfo' ) )
+            self.assertEqual( gw.cmd( "dmesg | grep -Ei 'oom-kill|out of memory'" ),
+                              '' )
+        with self.subTest( 'guest agent transfers a file in both directions' ):
+            with tempfile.TemporaryDirectory() as folder:
+                local = Path( folder, 'lease' )
+                guest = '/tmp/lease-copy'
+                gw.copyFrom( '/tmp/dhcp.leases', local )
+                self.assertIn( PCS[ 'homepc' ][ 2 ], local.read_text() )
+                gw.copyTo( local, guest )
+                local.write_bytes( bytes( range( 256 ) ) )
+                gw.copyTo( local, guest, overwrite=True )
+                self.assertEqual( gw.pexec( 'wc -c < ' + guest )[ 0 ].strip(),
+                                  '256' )
+                gw.copyFrom( guest, local, overwrite=True )
+                self.assertEqual( local.read_bytes(), bytes( range( 256 ) ) )
+                gw.cmd( 'rm ' + guest )
         # The WAN link has the addresses of the address plan
-        wan = gw.netCmd( 'ip address show dev homegw-eth1' )
+        wan = gw.cmd( 'ip address show dev eth1' )
         for a in segments( 'homegw' )[ ( 'accedge', 'homegw' ) ][ :2 ]:
             self.assertIn( 'inet%s %s ' % ( '6' if ':' in a else '', a ), wan )
         # The prefix comes by DHCPv6 prefix delegation from Kea in accedge.
         # OpenWrt puts its first /64 on the home network.
-        status = json.loads( gw.pexec(
-            'ubus call network.interface.wan6 status' )[ 0 ] )
+        status = json.loads( gw.cmd(
+            'ubus call network.interface.wan6 status' ) )
         self.assertEqual( [ '%s/%d' % ( p[ 'address' ], p[ 'mask' ] )
                             for p in status[ 'ipv6-prefix' ] ], [ PD ],
                           net[ 'accedge' ].cmd( 'cat /var/log/kea-dhcp6.log' ) )
-        lan = gw.netCmd( 'ip -6 address show dev homegw-eth0 scope global' )
+        lan = gw.cmd( 'ip -6 address show dev eth0' )
         self.assertIn( 'inet6 %s1/64 ' % first64( PD ).network_address, lan )
-        self.assertNotIn( 'valid_lft forever', lan )
+        self.assertRegex( lan, r'inet6 %s1/64 [^\n]*\n +valid_lft \d+sec'
+                          % first64( PD ).network_address )
         # DNS of the home: OpenWrt answers the names of the lab and the
         # name of the home PC from its lease, it asks the lab DNS server
         # for all other names
@@ -1289,10 +1391,12 @@ class testInternetinabox( unittest.TestCase ):
         lan4 = ip_interface( segments( 'homegw' )[ 's1' ][ 0 ] ).network
         wan4 = hop( 'accedge', 'homegw', 4 )
         try:
+            def connects( addr ):
+                result = gw.cmd( 'nc %s 80 </dev/null && echo open' % addr )
+                return result.strip() == 'open'
+
             for addr in home:
-                self.assertTrue( until( lambda: gw.netPexec(
-                    [ sys.executable, '-c', CONNECT, addr ] )[ 0 ].strip() ==
-                    'open', 10 ), addr )
+                self.assertTrue( until( lambda: connects( addr ), 10 ), addr )
             with self.subTest( 'the firewall of OpenWrt' ):
                 self.assertEqual( inVm( VMS[ 1 ], sys.executable, '-c',
                                         CONNECT, home[ 1 ] ).strip(),
@@ -1305,9 +1409,7 @@ class testInternetinabox( unittest.TestCase ):
                 finally:
                     edge.netCmd( 'ip route del %s' % lan4 )
             for addr in home:
-                self.assertEqual( gw.netPexec(
-                    [ sys.executable, '-c', CONNECT, addr ] )[ 0 ].strip(),
-                    'open', addr )
+                self.assertTrue( connects( addr ), addr )
         finally:
             srv.kill()
             srv.wait()
@@ -1335,7 +1437,7 @@ class testInternetinabox( unittest.TestCase ):
         found = set()
         for name in list( ROUTERS ) + [ 'dhcpdns', 'cpulimited', 'notools' ]:
             found |= { ( name, a ) for a in re.findall(
-                r'inet ([\d.]+)/', net[ name ].netCmd( 'ip -4 -o address' ) )
+                r'inet ([\d.]+)/', self.routerCmd( name, 'ip -4 address' ) )
                 if ip_address( a ) in shared }
             if ROUTERS.get( name, ( None, ) )[ 0 ] not in ( None, 64496 ):
                 self.assertEqual( re.sub( r'(?m)^blackhole .*\n?', '', net[
@@ -1485,7 +1587,7 @@ class testInternetinabox( unittest.TestCase ):
         print( 'nat64 packets received: %d' % ( nat64rx() - rx ) )
         self.assertGreaterEqual( nat64rx() - rx, 10 )
         for name in ROUTERS:
-            self.assertNotIn( 'unreachable', net[ name ].netCmd(
+            self.assertNotIn( 'unreachable', self.routerCmd( name,
                 'ip -6 route get %s' % nat64( gw ) ) )
         # DNS64 for an outside name, if this machine resolves it. The
         # first home asks OpenWrt.
@@ -1503,6 +1605,7 @@ class testInternetinabox( unittest.TestCase ):
             print( 'DNS64 not tested: this machine resolves no outside name' )
 
     @pytest.mark.slow
+    @requiresKVM
     def testScript( self ):
         """The script as a user starts it, without --libvirt: plain Linux
            bridges take the place of the libvirt networks, and after exit
@@ -1581,8 +1684,13 @@ class testInternetinabox( unittest.TestCase ):
             srv = server( switch )
             # The DHCP server of the first home is OpenWrt in homegw, its
             # prefix comes by DHCPv6 prefix delegation
-            dhcp, leases, prefix = ( 'mn.homegw', '/tmp/dhcp.leases', PD ) if (
-                name == 'homepc' ) else ( 'mn.dhcpdns', '/tmp/leases', FIXED )
+            prefix = PD if name == 'homepc' else FIXED
+
+            def leases():
+                if name == 'homepc':
+                    return self.gatewayCLI( 'cat /tmp/dhcp.leases' )
+                return inContainer( 'mn.dhcpdns', 'cat /tmp/leases' )
+
             with self.subTest( 'the home PC ' + name ):
                 # On the bridge of its home network, not on a lab switch
                 self.assertIn( name + '-br',
@@ -1590,8 +1698,7 @@ class testInternetinabox( unittest.TestCase ):
                 self.assertNotIn( name, quietRun( 'ovs-vsctl show' ) )
                 # IPv4 by DHCP: the lease of the DHCP server, the gateway
                 # and the DNS server of the network
-                self.assertTrue( until( lambda: ' %s %s ' % ( mac, v4 ) in
-                                        inContainer( dhcp, 'cat ' + leases ),
+                self.assertTrue( until( lambda: ' %s %s ' % ( mac, v4 ) in leases(),
                                         30 ),
                                  inContainer( pc, 'cat /var/log/dhcpcd.log' ) )
                 self.assertIn( 'inet %s/24 ' % v4, inNetns(
@@ -1673,6 +1780,7 @@ class testInternetinabox( unittest.TestCase ):
                 p.wait()
 
     @pytest.mark.slow
+    @requiresKVM
     def testSealed( self ):
         """The script with --sealed: no node of each kind sends a packet
            out of this machine or reaches this machine itself, also when
@@ -1719,13 +1827,11 @@ class testInternetinabox( unittest.TestCase ):
         # The bridge without the seal for the control: before listening()
         sh( 'ip link add %s type bridge' % BRIDGES[ 0 ] )
         sh( 'ip link set %s up' % BRIDGES[ 0 ] )
-        # Each kind of node: an FRR router, the LinuxRouter, the CPU
-        # limited host, the end of the exit, Docker hosts, OpenWrt, the
-        # Compose services and the VM stand-ins
+        # Run OpenWrt probes through the guest agent. The other nodes
+        # can run the network probes in a host network namespace.
         nodes = [ 'appgw', 'internet', 'cgnhomegw', 'cpulimited', 'uplinknat',
                   'mn.dhcpdns', 'mn.vps1', 'mn.homepc', 'mn.cgnhomepc',
-                  'mn.homegw', 'internetinabox-web-1',
-                  'internetinabox-worker-1' ] + list( VMS )
+                  'internetinabox-web-1', 'internetinabox-worker-1' ] + list( VMS )
         # The lab inside works: each node reaches web, the end of the exit
         # reaches the router internet
         for name in nodes:
@@ -1734,6 +1840,8 @@ class testInternetinabox( unittest.TestCase ):
             self.assertTrue( until( lambda: ' 0% packet loss' in inNs(
                 name, 'ping', '-n', '-c', '1', '-W', '2', addr ), 120 ),
                              ( name, addr ) )
+        self.assertTrue( until( lambda: ' 0% packet loss' in self.gatewayCLI(
+            'ping -c 1 -W 2 ' + WEB[ 0 ] ), 120 ) )
         self.assertEqual( dns( 'www.smallshop.example', 1 ), [ WEB[ 0 ] ] )
         self.assertIn( '198.18.82.10', service(
             'worker', 'getent ahostsv4 demo-notools.westcarrier.example' ) )
@@ -1757,6 +1865,9 @@ class testInternetinabox( unittest.TestCase ):
             for name in nodes:
                 inNs( name, 'ping', '-n', '-c', '1', '-W', '1', outside )
                 inNs( name, sys.executable, '-c', SEND, outside )
+            self.assertIn( '100% packet loss', self.gatewayCLI(
+                'ping -c 1 -W 1 ' + outside ) )
+            self.gatewayCLI( 'nslookup example.org ' + outside )
             inNs( 'mn.cgnhomepc', 'ping', '-n', '-c', '1', '-W', '1',
                   nat64( outside ) )
             self.assertTrue( counted( inNs(
@@ -1957,12 +2068,17 @@ class testInternetinabox( unittest.TestCase ):
         """Only root reaches the unpacked router image, also when an
            earlier start left it open: it has setuid programs and a tmp
            that each user can write"""
-        shutil.rmtree( ROOTS, ignore_errors=True )
-        image( SRC )
-        self.assertEqual( os.stat( ROOTS ).st_mode & 0o777, 0o700 )
-        os.chmod( ROOTS, 0o755 )
-        image( SRC )
-        self.assertEqual( os.stat( ROOTS ).st_mode & 0o777, 0o700 )
+        with tempfile.TemporaryDirectory() as tmp, patch.object( box, 'ROOTS', tmp ):
+            cache = Path( tmp, 'openwrt-test' )
+            cache.mkdir()
+            disk = cache / 'root.img'
+            disk.write_bytes( b'keep' )
+            image( SRC )
+            self.assertEqual( os.stat( tmp ).st_mode & 0o777, 0o700 )
+            os.chmod( tmp, 0o755 )
+            image( SRC )
+            self.assertEqual( os.stat( tmp ).st_mode & 0o777, 0o700 )
+            self.assertEqual( disk.read_bytes(), b'keep' )
 
 
 if __name__ == '__main__':

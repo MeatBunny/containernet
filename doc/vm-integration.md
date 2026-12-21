@@ -219,9 +219,10 @@ least one sector and two directory entries.
 #### Convert a Docker image once
 
 If the image has its own init and guest agent, you can use the converted disk
-with `image=` and a matching `kernel=`. Without the optional guest bundle,
-the converter builds a small disk writer on Debian 13 and runs it in
-a temporary container with networking disabled.
+with `image=` and a matching `kernel=`. [Internet in a Box](internetinabox.md#the-microvm)
+does this with OpenWrt. Without the optional guest bundle, the converter
+builds a small disk writer on Debian 13 and runs it in a temporary container
+with networking disabled.
 
 For `rootfs=` with the optional guest bundle, use the [beta installation](../README-beta.md#run-the-steps-by-hand)
 on x86-64 with Docker CE and add `-e microvm=true` to its playbook command.

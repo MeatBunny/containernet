@@ -62,7 +62,11 @@ and a Docker Compose project, with IPv4 and IPv6. With the option
 are plain Linux bridges, and the example needs no libvirt. 35 routers
 are plain hosts with their own PID, UTS and IPC namespaces, 34 of them
 run FRR from a Docker image without a container. The router of the
-first home network is OpenWrt in a container. The second home network
+first home network is a microVM that boots the OpenWrt kernel with a
+disk converted from the OpenWrt container image. Each run supplies the
+router settings on a [read-only seed disk](../doc/internetinabox.md#the-microvm).
+The lab needs x86-64 with
+KVM, including nested KVM when run in a VM. The second home network
 is behind a carrier-grade NAT. Each home network has a home PC, a
 container on the bridge of the network. The guide is
 `doc/internetinabox.md`.
