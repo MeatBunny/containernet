@@ -222,17 +222,21 @@ class Topo:
         """Generate port mapping for new edge.
             src: source switch name
             dst: destination switch name"""
-        # Initialize if necessary
         ports = self.ports
-        ports.setdefault( src, {} )
-        ports.setdefault( dst, {} )
-        # New port: number of outlinks + base
-        if sport is None:
-            src_base = 1 if self.isSwitch( src ) else 0
-            sport = len( ports[ src ] ) + src_base
-        if dport is None:
-            dst_base = 1 if self.isSwitch( dst ) else 0
-            dport = len( ports[ dst ] ) + dst_base
+
+        def choose( node, port, other ):
+            used = ports.setdefault( node, {} )
+            reserved = other if src == dst else None
+            if port is None:
+                port = len( used ) + int( self.isSwitch( node ) )
+                while port in used or port == reserved:
+                    port += 1
+            elif port in used or port == reserved:
+                raise ValueError( 'Port %s of %s is in use' % ( port, node ) )
+            return port
+
+        sport = choose( src, sport, dport )
+        dport = choose( dst, dport, sport )
         ports[ src ][ sport ] = ( dst, dport )
         ports[ dst ][ dport ] = ( src, sport )
         return sport, dport
