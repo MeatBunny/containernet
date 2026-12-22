@@ -1,11 +1,12 @@
 """Regression tests for runtime setup, monitoring and cleanup."""
 
+import sys
 from unittest.mock import Mock, patch
 import pytest
 
 from mininet.net import Containernet
 from mininet.node import Host
-from mininet.util import LabInUse, lockLab
+from mininet.util import LabInUse, errRun, lockLab
 
 
 def testLabLockSurvivesFailedStart():
@@ -55,3 +56,11 @@ def testNodeRegistration():
         net.delHost( host )
     finally:
         net.stop()
+
+
+def testErrRunDrainsBothPipes():
+    # The child exits on alarm if the reader deadlocks.
+    code = ( 'import os, signal; signal.alarm(5); os.write(1, b"x"); '
+             'os.write(2, b"y" * 1048576)' )
+    out, err, status = errRun( [ sys.executable, '-c', code ] )
+    assert ( out, len( err ), status ) == ( 'x', 1048576, 0 )

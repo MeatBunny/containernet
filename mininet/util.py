@@ -55,42 +55,28 @@ def errRun( *cmd, **kwargs ):
         cmd = " ".join( arg for arg in cmd )
     debug( '*** errRun:', cmd, '\n' )
     popen = Popen( cmd, stdout=PIPE, stderr=stderr, shell=shell )
-    # We use poll() because select() doesn't work with large fd numbers,
-    # and thus communicate() doesn't work either
-    out, err = '', ''
     poller = poll()
-    poller.register( popen.stdout, POLLIN )
-    fdToFile = { popen.stdout.fileno(): popen.stdout }
-    fdToDecoder = { popen.stdout.fileno(): getincrementaldecoder() }
-    outDone, errDone = False, True
-    if popen.stderr:
-        fdToFile[ popen.stderr.fileno() ] = popen.stderr
-        fdToDecoder[ popen.stderr.fileno() ] = getincrementaldecoder()
-        poller.register( popen.stderr, POLLIN )
-        errDone = False
-    while not outDone or not errDone:
-        readable = poller.poll()
-        for fd, event in readable:
-            f = fdToFile[ fd ]
-            decoder = fdToDecoder[ fd ]
-            if event & ( POLLIN | POLLHUP ):
-                data = decoder.decode( f.read( 1024 ) )
-                if echo:
-                    output( data )
-                if f == popen.stdout:
-                    out += data
-                    if data == '':
-                        outDone = True
-                elif f == popen.stderr:
-                    err += data
-                    if data == '':
-                        errDone = True
-            else:  # something unexpected
-                if f == popen.stdout:
-                    outDone = True
-                elif f == popen.stderr:
-                    errDone = True
+    streams = {}
+    for stream in ( popen.stdout, popen.stderr ):
+        if stream:
+            poller.register( stream, POLLIN )
+            streams[ stream.fileno() ] = stream, getincrementaldecoder()
+    out, err = '', ''
+    while streams:
+        for fd, _event in poller.poll():
+            stream, decoder = streams[ fd ]
+            # A buffered read can wait for more data while the other pipe fills.
+            raw = os.read( fd, 4096 )
+            data = decoder.decode( raw, final=not raw )
+            if echo:
+                output( data )
+            if stream is popen.stdout:
+                out += data
+            else:
+                err += data
+            if not raw:
                 poller.unregister( fd )
+                del streams[ fd ]
 
     returncode = popen.wait()
     # Python 3 complains if we don't explicitly close these
