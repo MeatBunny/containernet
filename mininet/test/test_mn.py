@@ -102,6 +102,16 @@ class testMn( unittest.TestCase ):
                        'on port 6653', out )
         self.assertIn( 'pid=%d,' % os.getpid(), out )
 
+    def testTimedWait( self ):
+        "A test does not start an unlimited second controller wait."
+        p = subprocess.run( [ 'mn', '--controller', 'remote,port=1',
+                              '--twait', '1', '--test', 'pingall' ],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            timeout=20, text=True )
+        self.assertEqual( p.returncode, 1, p.stdout )
+        self.assertEqual( p.stdout.count( 'Waiting for switches' ), 1, p.stdout )
+        self.assertIn( 'Timed out', p.stdout )
+
     def testAll( self ):
         "mn --test all starts the network one time"
         out = mn( '--test', 'all' )
