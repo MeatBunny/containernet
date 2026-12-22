@@ -17,7 +17,7 @@ class TreeTopo( Topo ):
         # Build topology
         self.addTree( depth, fanout )
 
-    def addTree( self, depth, fanout ):
+    def addTree( self, depth, fanout, **host ):
         """Add a subtree starting with node n.
            returns: last node added"""
         isSwitch = depth > 0
@@ -25,37 +25,22 @@ class TreeTopo( Topo ):
             node = self.addSwitch( 's%s' % self.switchNum )
             self.switchNum += 1
             for _ in range( fanout ):
-                child = self.addTree( depth - 1, fanout )
+                child = self.addTree( depth - 1, fanout, **host )
                 self.addLink( node, child )
         else:
-            node = self.addHost( 'h%s' % self.hostNum )
+            node = self.addHost( 'h%s' % self.hostNum, **host )
             self.hostNum += 1
         return node
 
-class ContainerTreeTopo( Topo ):
+class ContainerTreeTopo( TreeTopo ):
     "Topology for a container tree network with a given depth and fanout."
 
     def build( self, depth=1, fanout=2, dimage="containernet_example:debian13" ):
-        # Numbering:  h1..N, s1..M
-        self.hostNum = 1
-        self.switchNum = 1
-        # Build topology
+        self.hostNum = self.switchNum = 1
         self.addTree( depth, fanout, dimage )
 
-    def addTree( self, depth, fanout, dimage ):
-        """Add a subtree starting with node n.
-           returns: last node added"""
-        isSwitch = depth > 0
-        if isSwitch:
-            node = self.addSwitch( 's%s' % self.switchNum )
-            self.switchNum += 1
-            for _ in range( fanout ):
-                child = self.addTree( depth - 1, fanout, dimage )
-                self.addLink( node, child )
-        else:
-            node = self.addHost( 'h%s' % self.hostNum, cls=Docker, dimage=dimage )
-            self.hostNum += 1
-        return node
+    def addTree( self, depth, fanout, dimage, cls=Docker ):
+        return super().addTree( depth, fanout, cls=cls, dimage=dimage )
 
 
 def TreeNet( depth=1, fanout=2, **kwargs ):
