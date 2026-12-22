@@ -884,7 +884,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - The [external VM instructions](doc/vm-integration.md#externally-managed-vms) and [Compose guide](doc/compose-networks.md) are drafts. A command block with the mark "not tested" did not run in a test. This includes the blocks for VMware Workstation and VirtualBox.
 - `addExternal()` requires an `OVSSwitch` and provides network access only. Use the external VM's own manager for power and console access.
 - The examples `vmnet.py` and `compose_network/lab.py` use IPv4 only. [doc/internetinabox.md](doc/internetinabox.md) describes a lab with IPv4 and IPv6. [doc/compose-networks.md](doc/compose-networks.md) lists the limits of a Compose network in a lab.
-- The option `--libvirt` of `examples/internetinabox.py` needs libvirt, which the install does not bring. Without the option, the example runs on plain Linux bridges, without VMs.
+- The OpenWrt router in `examples/internetinabox.py` always needs x86-64 with KVM. The example uses plain Linux bridges by default. The option `--libvirt` needs libvirt, which the install does not bring.
 - The nested Docker deployment does not support resource limits for containers.
 - With `shell='sh'` and BusyBox ash, as in Alpine and OpenWrt images, `cmd()` can hang when a background command of the host ends at the moment ash prints its prompt: ash then prints no prompt. After a `kill` of such a command, this happened up to about once in 100 times. End a background command with `kill <pid>; wait <pid> 2>/dev/null` in one command, or use an image with bash or dash.
 - Several labs on one machine, see [Several labs on one machine](#several-labs-on-one-machine):
