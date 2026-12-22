@@ -3,11 +3,12 @@
 """Test helper functions of mininet.util and mininet.term that need no
    network."""
 
+import subprocess
 import unittest
 from types import SimpleNamespace
 
 from mininet.term import makeTerm
-from mininet.util import mountCgroups, retry
+from mininet.util import mountCgroups, pmonitor, retry
 
 
 class testCgroupCompatibility( unittest.TestCase ):
@@ -36,6 +37,18 @@ class testRetry( unittest.TestCase ):
 
         retry( 2, 0, fn )
         self.assertEqual( len( calls ), 3 )
+
+
+class testPmonitor( unittest.TestCase ):
+    "Test pmonitor()"
+
+    def testChunks( self ):
+        "readline=False waits for the next output of a running process"
+        popen = subprocess.Popen( [ 'sh', '-c', 'printf one; sleep 1; printf two' ],
+                                  stdout=subprocess.PIPE )
+        with popen:
+            out = [ data for _, data in pmonitor( { 'h1': popen }, readline=False ) if data ]
+        self.assertEqual( out, [ 'one', 'two' ] )
 
 
 class testMakeTerm( unittest.TestCase ):
