@@ -228,6 +228,7 @@ def testVMRegistration( tmp_path, monkeypatch, params, provider ):
     image.write_bytes( bytes( 512 ) )
     for invalid in ( dict( inNamespace=False ), dict( privatePids=False ),
                      dict( persistent=True, reflink=True ),
+                     dict( persistent='false' ), dict( reflink='false' ),
                      dict( cpus=0 ), dict( memory=-1 ), dict( bootTimeout=float( 'nan' ) ),
                      dict( backend='bogus' ), dict( gui=True ), dict( backend='cloud-hypervisor', gui=True ) ):
         with pytest.raises( ValueError ):

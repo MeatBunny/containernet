@@ -111,6 +111,7 @@ class Disk:
     "Lock the base while in use. A completed reflink is independent."
 
     def __init__( self, image, directory, persistent=False, timeout=120, prefix=(), reflink=False ):
+        self.checkMode( persistent, reflink )
         image = _file( image )
         self.path = image if persistent else directory / 'guest.img'
         self.overlay = not persistent and not reflink
@@ -137,6 +138,13 @@ class Disk:
             if created:
                 self.path.unlink( missing_ok=True )
             raise
+
+    @staticmethod
+    def checkMode( persistent, reflink ):
+        if type( persistent ) is not bool or type( reflink ) is not bool:
+            raise ValueError( 'persistent and reflink must be True or False' )
+        if persistent and reflink:
+            raise ValueError( 'Choose either persistent=True or reflink=True' )
 
     def close( self ):
         self.lock.close()
@@ -401,8 +409,7 @@ class VM( Node ):
                   username=None, sshKeys=(), bootTimeout=120, windows=False,
                   agent=None, commandTimeout=30, inNamespace=True, privatePids=True,
                   gui=False, reflink=False, **params ):
-        if persistent and reflink:
-            raise ValueError( 'Choose either persistent=True or reflink=True' )
+        Disk.checkMode( persistent, reflink )
         if gui and self.backend != 'qemu':
             raise ValueError( 'Graphical consoles require backend=qemu' )
         self.gui, self.vncSocket = gui, None
