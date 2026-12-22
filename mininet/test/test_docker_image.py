@@ -216,11 +216,15 @@ class testDockerImage( unittest.TestCase ):
             hosts = [ net.addDocker( 'app01', dimage=IMAGE ),
                       net.addDocker( 'app', dimage=IMAGE, rm=True ) ]
             # An old mn.web, as a lab without a stop leaves it
-            old = hosts[ 0 ].dcli.create_container(
-                IMAGE, name='mn.web', labels=[ 'com.containernet' ] )
+            cli = hosts[ 0 ].dcli
+            old = cli.create_container(
+                IMAGE, name='mn.web', labels=[ 'com.containernet' ], volumes=[ '/data' ] )
+            cli.start( old )
+            volume = cli.inspect_container( old )[ 'Mounts' ][ 0 ][ 'Name' ]
             hosts += [ net.addDocker( 'web01', dimage=IMAGE ),
                        net.addDocker( 'web', dimage=IMAGE, rm=True ) ]
             self.assertNotEqual( hosts[ -1 ].did, old[ 'Id' ] )
+            self.assertNotIn( volume, [ v[ 'Name' ] for v in cli.volumes()[ 'Volumes' ] or [] ] )
             for d in hosts:
                 state = d.dcli.inspect_container( d.dc )[ 'State' ]
                 self.assertTrue( state[ 'Running' ], d.name )

@@ -1236,7 +1236,7 @@ class Docker ( Host ):
                             labels.get('com.containernet.lab', '') != lab):
                         raise Exception('Container %s belongs to another network' % cname)
                     self.dcli.stop(container['Id'], timeout=0)
-                    self.dcli.remove_container(container=container['Id'], force=True)
+                    self.dcli.remove_container(container=container['Id'], force=True, v=True)
                     break
 
         # create new docker container
