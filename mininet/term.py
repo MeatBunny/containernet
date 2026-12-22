@@ -202,7 +202,7 @@ def runX11( node, cmd ):
     if _display is None:
         return []
     popen = node.popen( cmd, env=x11Env( node ) )
-    return [ tunnel, popen ]
+    return [ tunnel, popen ] if tunnel else [ popen ]
 
 def cleanUpScreens( lab=None ):
     """Remove moldy socat X11 tunnels and the cookie files of x11Env().

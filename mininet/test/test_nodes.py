@@ -25,7 +25,7 @@ from mininet.net import Containernet, Mininet
 from mininet.node import ( CPULimitedHost, Controller, Docker, Node, OVSBridge,
                            OVSSwitch, RemoteController )
 from mininet.nodelib import LinuxBridge, LinuxRouter
-from mininet.term import makeTerm, tunnelX11
+from mininet.term import makeTerm, runX11, tunnelX11
 from mininet.topo import LinearTopo
 from mininet.util import errRun, waitListening
 
@@ -688,6 +688,12 @@ class testNodes( unittest.TestCase ):
             self.assertEqual( d1.cmd( 'echo hi' ), 'hi\r\n' )
         finally:
             net.stop()
+
+    def testX11Local( self ):
+        "On a local display only the client needs to be stopped."
+        node = mock.Mock( privatePids=False )
+        with mock.patch( 'mininet.term.tunnelX11', return_value=( ':0', None ) ):
+            self.assertEqual( runX11( node, 'xclock' ), [ node.popen.return_value ] )
 
     def testX11TunnelListens( self ):
         """tunnelX11() returns when its tunnel listens in the host, so an
