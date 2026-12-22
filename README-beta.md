@@ -179,7 +179,7 @@ Containernet can run inside a privileged Docker container. This setup is a neste
 
 The image needs a private cgroup v2 namespace with a writable `/sys/fs/cgroup`. Keep Docker's private namespace setting or pass `--cgroupns=private`. Leave the machine's cgroup hierarchy outside the container. A plain host in the nested lab can use quotas or pinning only if its parent already provides the corresponding controller.
 
-The machine needs Docker. Run this command in the directory of the clone to build the image:
+The machine needs Docker. If its kernel module `openvswitch` is not loaded, the container loads it. Run this command in the directory of the clone to build the image:
 
 ```bash
 sudo docker build -t containernet/containernet .
@@ -816,7 +816,7 @@ Some scripts and commands for version 3 need changes for version 4. If you use a
 | `addCleanupCallback()` and `killprocs()` of `mininet.clean` | None. `mn -c` kills the node shells with their processes. |
 | `NullCodec` and the `Pexpect` wrapper of `mininet.util` | `bytes.decode()`, `str.encode()` and `import pexpect` |
 | `run()` and `oldQuietRun()` of `mininet.util` | `errRun()` and `quietRun()` |
-| `OVS_KMOD`, `OF_KMOD`, `TUN`, `lsmod()`, `rmmod()`, `modprobe()` and `moduleDeps()` of `mininet.moduledeps` | None. Containernet loads no kernel module, and each supported system ships Open vSwitch 2.17 or later. `pathCheck()` of `mininet.moduledeps` stays. |
+| `OVS_KMOD`, `OF_KMOD`, `TUN`, `lsmod()`, `rmmod()`, `modprobe()` and `moduleDeps()` of `mininet.moduledeps` | None. The Python code loads no kernel module, and each supported system ships Open vSwitch 2.17 or later. `pathCheck()` of `mininet.moduledeps` stays. |
 | `OVSSwitch.attachInternalIntf()` | None. Each call of it failed. |
 | `examples/tree1024.py` and its test | `examples/treeping64.py` |
 | `examples/test/runner.py` and its option `-quick` | `pytest examples/test/` and the mark `slow` |

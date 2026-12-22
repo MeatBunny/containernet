@@ -1,7 +1,6 @@
 FROM ubuntu:24.04
 LABEL maintainer="MeatBunny"
-ENV TZ=Europe/PARIS \
-    DEBIAN_FRONTEND=noninteractive
+ENV DEBIAN_FRONTEND=noninteractive
 
 # The playbook installs the other packages
 RUN apt-get update \

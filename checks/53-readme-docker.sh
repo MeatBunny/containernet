@@ -1,9 +1,10 @@
 #!/bin/bash
-# The README nested Docker deployment: "sudo docker build" runs the playbook (no systemd), pip install with the extra test and make install-manpages of the final tree, the image has mnexec, both man pages, the Mininet tools and the extra test (pytest, pexpect), and the default "sudo docker run" example pings. Takes about 7.5 minutes.
+# The README nested Docker deployment: "sudo docker build" runs the playbook (no systemd), pip install with the extra test and make install-manpages of the final tree, the image has mnexec, both man pages, the Mininet tools and the extra test (pytest, pexpect), and the default "sudo docker run" example pings on a machine without Open vSwitch and its kernel module. Takes about 7.5 minutes.
 . "$CHECKS/lib.sh"
 img=containernet/containernet
 images_note
-trap 'clean_mn; sudo docker rm -f containernet > /dev/null 2>&1; images_restore' EXIT
+ovs=openvswitch-switch; [ -e /usr/lib/systemd/system/$ovs.service ] || ovs=openvswitch
+trap 'sudo systemctl start $ovs; clean_mn; sudo docker rm -f containernet > /dev/null 2>&1; images_restore' EXIT
 v=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' mininet/net.py)
 
 b='sudo docker build -t containernet/containernet .'
@@ -27,8 +28,19 @@ grep -qx "mnexec -v: $v" "$CHECK_DIR/img.log" || fail "mnexec -v in the image is
 ! grep -qE '^[a-z-]+: $' "$CHECK_DIR/img.log" || fail "a tool is missing in the image"
 grep -qx "import pexpect: ok" "$CHECK_DIR/img.log" || fail "the image lacks the Python packages of the extra test"
 
+echo "== entrypoint arguments, without the Docker socket, which only a Docker host needs"
+sudo docker run --rm --privileged "$img" \
+    printf '<%s>' 'two words' '' '*' > "$CHECK_DIR/args.log" || fail "entrypoint command failed"
+grep -Fxq '<two words><><*>' "$CHECK_DIR/args.log" || fail "entrypoint changed the arguments"
+
+echo "== the machine has only Docker: no Open vSwitch runs and its kernel module is not loaded"
+sudo systemctl stop $ovs
+sudo ovs-dpctl show > "$CHECK_DIR/dp.log" || fail "ovs-dpctl show failed"
+for dp in $(sed -n 's/^\([^ ].*\):$/\1/p' "$CHECK_DIR/dp.log"); do need "the datapath $dp stays" sudo ovs-dpctl del-dp "$dp"; done
+need "the kernel module openvswitch stays loaded" sudo rmmod openvswitch
+
 echo "== \$ ${r/ -it / -i } (input pingall, exit; -i: the check has no terminal)"
-printf 'py "controller-group " + c0.cgroupPath + " " + open("/proc/"+str(c0.pid)+"/cgroup").read().strip()\npingall\nexit\n' | eval "${r/ -it / -i }" > "$CHECK_DIR/run.log" 2>&1; rc=$?
+printf 'py "controller-group " + c0.cgroupPath + " " + open("/proc/"+str(c0.pid)+"/cgroup").read().strip()\npingall\nexit\n' | eval "timeout 300 ${r/ -it / -i }" > "$CHECK_DIR/run.log" 2>&1; rc=$?
 grep -E 'Results|rror' "$CHECK_DIR/run.log"; echo "exit code $rc"
 [ "$rc" = 0 ] || { tail -n 5 "$CHECK_DIR/run.log"; fail "docker run of the default example failed"; }
 grep -Eq 'controller-group /sys/fs/cgroup(/cn-default-[a-f0-9]+/c0) 0::\1' "$CHECK_DIR/run.log" || fail "controller outside its group"
