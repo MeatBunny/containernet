@@ -2,12 +2,14 @@
 
 import sys
 from unittest.mock import Mock, patch
+
 import pytest
 
 from mininet.clean import bridges
 from mininet.net import Containernet
 from mininet.node import Docker, Host, OVSSwitch
-from mininet.util import LabInUse, errRun, lockLab, waitListening
+from mininet.util import LabInUse, errRun, getincrementaldecoder, lockLab, waitListening
+from mininet.vm import QEMU
 
 
 def testLabLockSurvivesFailedStart():
@@ -124,3 +126,20 @@ def testProbeDeadline():
         assert not waitListening( client, timeout=1 )
     client.netCmd.assert_called_once()
     assert float( client.netCmd.call_args.args[ 0 ].split()[ 1 ] ) == .75
+
+
+def testGuestMonitor():
+    vm = object.__new__( QEMU )
+    vm.waiting, vm.readbuf, vm.stdin = False, '', None
+    vm.decoder = getincrementaldecoder()
+    vm._requireAgent = Mock()
+    vm.cmd = Mock( return_value='a\nb\n' )
+    net = Containernet( controller=None )
+    try:
+        vm.sendCmd( 'example' )
+        assert list( net.monitor( [ vm ] ) ) == [ ( vm, 'a' ), ( vm, 'b' ) ]
+        assert not vm.waiting and vm.stdout is vm.stdin
+        with pytest.raises( ValueError, match='streaming' ):
+            net.iperf( [ 'client', vm ] )
+    finally:
+        net.stop()

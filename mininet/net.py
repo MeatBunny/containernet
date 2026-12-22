@@ -838,9 +838,19 @@ class Mininet:
         ended = ( select.POLLHUP | select.POLLRDHUP | select.POLLERR |
                   select.POLLNVAL )
         while fdToHost:
+            for host in fdToHost.values():
+                while '\n' in host.readbuf:
+                    yield host, host.readline()
             ready = poller.poll( timeoutms )
             for fd, event in ready:
                 host = fdToHost[ fd ]
+                if isinstance( host, VM ) and host.waiting:
+                    # A guest wakes the poller on completion. Its output is in the future.
+                    poller.unregister( fd )
+                    del fdToHost[ fd ]
+                    for line in host.monitor().splitlines():
+                        yield host, line
+                    continue
                 if event & ended:
                     poller.unregister( fd )
                     del fdToHost[ fd ]
@@ -1071,6 +1081,8 @@ class Mininet:
         hosts = hosts or [ self.hosts[ 0 ], self.hosts[ -1 ] ]
         assert len( hosts ) == 2
         client, server = hosts
+        if isinstance( server, VM ):
+            raise ValueError( 'iperf requires a streaming server. Use the VM as the client.' )
         output( '*** Iperf: testing', l4Type, 'bandwidth between',
                 client, 'and', server, '\n' )
         iperfArgs = 'iperf -p %d ' % port
@@ -1087,13 +1099,11 @@ class Mininet:
         try:
             if l4Type == 'TCP':
                 # A different listener can answer the probe if our bind failed.
-                # Guest agents only return output after the command exits.
-                if not isinstance( server, VM ):
-                    while 'Server listening' not in servout:
-                        data = server.monitor( timeoutms=5000 )
-                        if not server.waiting or not data:
-                            raise RuntimeError( 'iperf server failed: ' + servout + data )
-                        servout += data
+                while 'Server listening' not in servout:
+                    data = server.monitor( timeoutms=5000 )
+                    if not server.waiting or not data:
+                        raise RuntimeError( 'iperf server failed: ' + servout + data )
+                    servout += data
                 if not waitListening( client, server.IP(), port, timeout=5 ):
                     raise RuntimeError( 'Could not connect to iperf on port %d' % port )
             cliout = client.cmd( iperfArgs + '-t %d -c ' % seconds +
