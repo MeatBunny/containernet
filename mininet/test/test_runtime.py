@@ -1,10 +1,22 @@
 """Regression tests for runtime setup, monitoring and cleanup."""
 
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import pytest
 
 from mininet.net import Containernet
 from mininet.node import Host
+from mininet.util import LabInUse, lockLab
+
+
+def testLabLockSurvivesFailedStart():
+    with lockLab( 'ab', hold=True ):
+        net = Containernet( lab='ab', controller=None )
+        with patch.object( net, '_start', side_effect=ValueError ), pytest.raises( ValueError ):
+            net.start()
+        assert net.stopped
+        with pytest.raises( LabInUse ):
+            lockLab( 'ab' ).close()
+    lockLab( 'ab' ).close()
 
 
 def testPrivateDirs( tmp_path, monkeypatch ):

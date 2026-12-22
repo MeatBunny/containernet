@@ -210,8 +210,7 @@ _heldLabs = {}  # lab -> the lock that the next lockLab( lab ) takes over
 def lockLab( lab, hold=False ):
     """Return the lock of a lab: a socket with an abstract name, which
        the kernel frees when the process ends
-       hold: the next call for lab in this process takes the lock over, as
-       mn locks its lab before Mininet builds it"""
+       hold: share a named lab lock with the next call in this process"""
     lock = _heldLabs.pop( lab, None )
     if lock:
         return lock
@@ -222,8 +221,9 @@ def lockLab( lab, hold=False ):
         lock.close()
         raise LabInUse( 'a lab %s runs already' % (
             'with the id ' + lab if lab else 'without an id' ) ) from None
-    if hold:
-        _heldLabs[ lab ] = lock
+    if hold and lab:
+        # The CLI must still own its id during cleanup after a failed start.
+        _heldLabs[ lab ] = lock.dup()
     return lock
 
 
