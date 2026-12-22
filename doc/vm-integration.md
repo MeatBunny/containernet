@@ -379,6 +379,15 @@ shell each time. The CLI collects output on completion. Use
 `console vm1` for interactive programs. Guest `popen()` is unsupported.
 Namespace administration uses `vm.netCmd()` and `vm.netPexec()` explicitly.
 
+The detached CLI returns the guest command's exit code and applies the
+shorter of the CLI and guest deadlines. Ctrl-C asks the agent to stop
+the command. The VM waits for the result, allowing up to two extra
+seconds for the guest timeout helper to finish. If the agent cannot
+interrupt the command, the helper still enforces its deadline.
+
+`net.iperf()` needs a server that streams output. It rejects a VM as
+the server. Use a Linux guest with Bash and iperf installed as the client.
+
 Copy one file at a time over the guest agent, even without lab network
 connectivity. Give the source first and use absolute paths inside the
 guest. The destination directory must exist. Retrieve results before

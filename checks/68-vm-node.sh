@@ -31,6 +31,8 @@ import sys
 import time
 from unittest.mock import patch
 
+from mininet.cli import CLI
+from mininet.control import run
 from mininet.link import TCLink
 from mininet.net import Containernet
 from mininet.vm import seedFiles, vmLabs, writeFatDisk
@@ -194,6 +196,19 @@ def exercise(backend, second):
         assert vm.pexec('echo first; echo second; echo error >&2; exit 23') == ('first\nsecond\n', 'error\n', 23)
         vm.sendCmd('uname -s')
         assert vm.waitOutput() == 'Linux\n'
+        vm.sendCmd('sleep 3 && touch /late-interrupt')
+        time.sleep(.3)
+        vm.sendInt()
+        vm.waitOutput()
+        assert vm.lastExitCode != 0
+        reader, writer = socket.socketpair()
+        with reader, writer, reader.makefile() as stdin:
+            cli = CLI(net, stdin=stdin, script='/dev/null')
+            cli.serving = True
+            assert run(cli, 'vm1 sleep 2 && touch /late-timeout', 1)[1] == 124
+            assert run(cli, 'vm1 exit 7', 2)[1] == 7
+        time.sleep(2)
+        assert vm.pexec('test ! -e /late-interrupt && test ! -e /late-timeout')[2] == 0
         try:
             vm.cmd('sleep 10', timeout=.3)
             raise AssertionError('missing command timeout')
