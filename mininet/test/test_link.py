@@ -4,6 +4,7 @@ import os
 from shutil import which
 import pytest
 
+from mininet.link import TCLink
 from mininet.net import Mininet
 from mininet.node import Docker, OVSBridge
 
@@ -44,3 +45,16 @@ def testAddressRollback( net, tmp_path, monkeypatch, params ):
         assert addr in port.ipAddr()
     port.setIP( '192.0.2.3/24' )
     assert port.updateIP() == '192.0.2.3'
+
+
+def testClearLoss( net ):
+    port = net.addLink( net.addHost( 'h1' ), net.addHost( 'h2' ), cls=TCLink ).intf1
+    net.start()
+    # Keep ARP retries from outlasting the simulated outage.
+    net.staticArp()
+    assert net.ping( timeout=1 ) == 0
+    port.config( loss=100 )
+    assert net.ping( timeout=1 ) == 100
+    port.config( loss=0 )
+    assert 'netem' not in port.tc( '%s qdisc show dev %s' )
+    assert net.ping( timeout=1 ) == 0
