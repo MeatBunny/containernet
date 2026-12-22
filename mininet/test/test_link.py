@@ -1,0 +1,73 @@
+"""Interface changes and Open vSwitch startup and patch ports."""
+
+import os
+import re
+from shutil import which
+import pytest
+
+from mininet.net import Mininet
+from mininet.node import Docker, OVSBridge
+
+
+@pytest.fixture
+def net():
+    network = Mininet( controller=None, switch=OVSBridge )
+    try:
+        yield network
+    finally:
+        network.stop()
+
+
+@pytest.mark.parametrize( 'params', [
+    {}, dict( privatePids=True ),
+    dict( cls=Docker, dimage='containernet_example:debian13', network_mode='none' )
+] )
+def testRefusedAddress( net, tmp_path, monkeypatch, params ):
+    "A refused address fails with the message of ip. The old addresses are gone, the next one works"
+    host = net.addHost( 'h1', **params )
+    port = net.addLink( host, net.addHost( 'h2' ) ).intf1
+    port.setIP( '192.0.2.1/24' )
+    port.setIP( '192.0.2.2/24', overwrite=False )
+    for invalid in '192.0.2.3', '192.0.2.3/33':
+        with pytest.raises( ValueError ):
+            port.setIP( invalid )
+    # Let the kernel flush the old addresses, then fail only the add.
+    ip = tmp_path / 'ip'
+    ip.write_text( '#!/bin/sh\n[ "$2" != add ] || { echo refused >&2; exit 1; }\nexec %s "$@"\n' % which( 'ip' ) )
+    ip.chmod( 0o755 )
+    with monkeypatch.context() as env:
+        env.setenv( 'PATH', str( tmp_path ) + ':' + os.environ[ 'PATH' ] )
+        with pytest.raises( RuntimeError, match='refused' ):
+            port.setIP( '192.0.2.3/24' )
+    assert 'inet ' not in port.ipAddr()
+    port.setIP( '192.0.2.3/24' )
+    assert port.updateIP() == '192.0.2.3'
+
+
+def testLinkLocal( net ):
+    "An IPv6 address replaces the global address, not the link-local one"
+    host = net.addHost( 'h1' )
+    port = net.addLink( host, net.addHost( 'h2' ) ).intf1
+    net.start()
+    local = re.search( 'fe80::[0-9a-f:]+/64', port.ipAddr() ).group()
+    for addr in '2001:db8::1/64', '2001:db8::2/64':
+        port.setIP( addr )
+        assert addr in port.ipAddr()
+        assert local in port.ipAddr()
+    assert '2001:db8::1/64' not in port.ipAddr()
+    port.setIP( 'fe80::1/64' )
+    assert local not in port.ipAddr() and 'fe80::1/64' in port.ipAddr()
+
+
+def testAddressReady( net ):
+    "Hosts can use the IPv6 address of ip= and of setIP() at once"
+    hosts = [ net.addHost( 'h%d' % i, ip='2001:db8::%d/64' % i ) for i in ( 1, 2 ) ]
+    port = net.addLink( *hosts ).intf1
+    net.start()
+    # The link-local address can still be tentative
+    states = re.findall( 'inet6 2001:db8::.*', ''.join( host.intf().ipAddr() for host in hosts ) )
+    assert len( states ) == 2 and 'tentative' not in ' '.join( states )
+    assert net.ping() == 0
+    port.setIP( '2001:db8::3/64', overwrite=False )
+    state = re.search( 'inet6 2001:db8::3/64.*', port.ipAddr() ).group()
+    assert 'tentative' not in state

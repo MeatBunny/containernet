@@ -24,8 +24,10 @@ TCIntf: interface with bandwidth limiting and delay via tc
 Link: basic link class for creating veth pairs
 """
 
+from ipaddress import ip_interface
 import os
 import re
+import shlex
 
 from mininet.log import info, error, debug, warn
 from mininet.util import canonicalIntfName, makeIntfPair, removedAttr
@@ -95,23 +97,27 @@ class Intf:
         return output
 
     def setIP( self, ipstr, prefixLen=None, overwrite=True ):
-        """Set our IP address"""
-        # This is a sign that we should perhaps rethink our prefix
-        # mechanism and/or the way we specify IP addresses
-
-        # remove all old adresses (to remove side effects)
-        if overwrite:
-            self.cmd("ip", "address", "flush", "dev", self.name)
-        # add the new address
-        if '/' in ipstr:
-            self.ip, self.prefixLen = ipstr.split( '/' )
-            return self.cmd('ip', 'address', 'add', ipstr, 'dev', self.name)
-        else:
+        "Replace addresses of the same family, or add an address."
+        if '/' not in ipstr:
             if prefixLen is None:
-                raise Exception( 'No prefix length set for IP address %s'
-                                 % ( ipstr, ) )
-            self.ip, self.prefixLen = ipstr, prefixLen
-            return self.cmd('ip', 'address', 'add', '%s/%s' % (ipstr, prefixLen), 'dev', self.name)
+                raise ValueError( 'No prefix length set for IP address %s' % ipstr )
+            ipstr = '%s/%s' % ( ipstr, prefixLen )
+        addr = ip_interface( ipstr )
+        cmd = [ 'ip', 'address', 'add', str( addr ), 'dev', self.name ]
+        if addr.version == 6:
+            # Else the kernel uses the address only after 1 to 2 seconds
+            cmd.append( 'nodad' )
+        if overwrite:
+            flush = [ 'ip', '-%d' % addr.version, 'address', 'flush', 'dev', self.name ]
+            if addr.version == 6 and not addr.is_link_local:
+                # The kernel does not give the link-local address again
+                flush += [ 'scope', 'global' ]
+            cmd = [ 'sh', '-c', shlex.join( flush ) + ' && ' + shlex.join( cmd ) ]
+        out, err, code = self.node.netPexec( cmd )
+        if code:
+            raise RuntimeError( '%s: %s' % ( self.name, err.strip() ) )
+        self.ip, self.prefixLen = str( addr.ip ), addr.network.prefixlen
+        return out
 
     def setMAC( self, macstr ):
         """Set the MAC address for an interface.

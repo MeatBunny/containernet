@@ -86,6 +86,53 @@ def testNodeRegistration():
         net.stop()
 
 
+def testFailedRouteChange():
+    "A refused default route is an error message, and the lab goes on"
+    net = Containernet( controller=None )
+    try:
+        net.addHost( 'alone', defaultRoute='via 10.0.0.9' )
+        h1 = net.addHost( 'h1', defaultRoute='via 192.0.2.1' )
+        net.addLink( h1, net.addHost( 'h2' ) )
+        with patch( 'mininet.node.error' ) as log:
+            net.start()
+        text = ''.join( call.args[ 0 ] for call in log.call_args_list )
+        for name in 'alone', 'h1':
+            assert name + ': cannot set the default route: ' in text
+        assert net.ping( [ h1, net[ 'h2' ] ] ) == 0
+        h1.setDefaultRoute( 'via ' + net[ 'h2' ].IP() )
+        before = h1.cmd( 'ip route show default' )
+        assert before
+        with patch( 'mininet.node.error' ) as log:
+            h1.setDefaultRoute( 'missing' )
+        assert 'missing' in log.call_args.args[ 0 ]
+        assert h1.cmd( 'ip route show default' ) == before
+    finally:
+        net.stop()
+
+
+@pytest.mark.parametrize( 'params', [
+    {}, dict( inNamespace=False ),
+    dict( cls=Docker, dimage='containernet_example:debian13' )
+] )
+def testRouteOfDeadHost( params ):
+    "A host that is not alive raises: its kernel refused nothing"
+    net = Containernet( controller=None )
+    try:
+        host = net.addHost( 'h1', **params )
+        with patch( 'mininet.node.error' ) as log:
+            host.setDefaultRoute( 'missing' )
+        assert 'missing' in log.call_args.args[ 0 ]
+        if isinstance( host, Docker ):
+            host.dcli.stop( host.did, timeout=0 )
+        else:
+            host.shell.kill()
+            host.shell.wait()
+        with pytest.raises( RuntimeError, match='h1: cannot set the default route' ):
+            host.setDefaultRoute( 'missing' )
+    finally:
+        net.stop()
+
+
 def testDockerUpdateFailure():
     host = object.__new__( Docker )
     host.name, host.dc = 'd1', {}

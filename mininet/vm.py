@@ -245,10 +245,7 @@ if [ -n "$mtu" ]; then
 fi
 if [ -n "$new" ]; then ip link set dev "$dev" up; fi
 if [ -n "$old" ]; then ip address del "$old" dev "$dev"; fi
-if [ -n "$new" ] && ! ip address add "$new" dev "$dev"; then
-    if [ -n "$old" ]; then ip address add "$old" dev "$dev"; fi
-    exit 1
-fi
+if [ -n "$new" ]; then ip address add "$new" dev "$dev"; fi
 """
 
 

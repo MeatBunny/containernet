@@ -135,7 +135,7 @@ def testFailedReplacement( guest ):
                                  capture_output=True, text=True, check=False )
         assert result.returncode and result.stdout.splitlines() == [
             'link set dev lo up', 'address del 192.0.2.1/24 dev lo',
-            'address add 192.0.2.2/24 dev lo', 'address add 192.0.2.1/24 dev lo' ]
+            'address add 192.0.2.2/24 dev lo' ]
         raise RuntimeError( 'refused' )
 
     vm._checkedGuest.side_effect = refuse
