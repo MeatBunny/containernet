@@ -579,6 +579,44 @@ class testNodes( unittest.TestCase ):
         self.assertGreaterEqual( float( rate.group( 1 ) ), 75, result )
         self.assertLessEqual( float( rate.group( 1 ) ), 125, result )
 
+    def testTCLinkBwRange( self ):
+        """bw has no upper limit, unless a script sets bwParamMax. tc would
+           take a negative rate as a huge one, so it is refused"""
+        net = Mininet( controller=None )
+        port = net.addLink( net.addHost( 'h1' ), net.addHost( 'h2' ), cls=TCLink ).intf1
+        try:
+            for bw in 10000, 100000:
+                rate = 'rate %dGbit ' % ( bw // 1000 )
+                with self.assertNoLogs( 'mininet', level='ERROR' ):
+                    port.config( bw=bw )
+                    self.assertIn( rate, port.tc( '%s class show dev %s' ) )
+                    port.config( bw=bw, use_tbf=True )
+                    # The queue holds 120 us, as with bw=1000
+                    self.assertRegex( port.tc( '%s qdisc show dev %s' ),
+                                      rate + r'.* lat 1[12]\d' )
+            port.bwParamMax = 1000
+            for bw in -10, 1001:
+                with self.assertLogs( 'mininet', level='INFO' ) as logs:
+                    port.config( bw=bw )
+                self.assertIn( 'outside supported range', logs.output[ 0 ] )
+                self.assertNotIn( 'Mbit', ''.join( logs.output ) )
+                self.assertNotIn( 'rate', port.tc( '%s qdisc show dev %s' ) )
+        finally:
+            net.stop()
+
+    def testTCLinkBadLoss( self ):
+        "The user sees the error of tc for a loss outside 0 to 100 percent"
+        net = Mininet( controller=None )
+        port = net.addLink( net.addHost( 'h1' ), net.addHost( 'h2' ), cls=TCLink ).intf1
+        try:
+            for loss in 150, -5:
+                with self.assertLogs( 'mininet', level='ERROR' ) as logs:
+                    port.config( loss=loss )
+                self.assertRegex( logs.output[ 0 ], r'\*\*\* Error: .*loss' )
+                self.assertNotIn( 'netem', port.tc( '%s qdisc show dev %s' ) )
+        finally:
+            net.stop()
+
     def testLinkCustomNamesInNamespace( self ):
         """addLink() with custom container interface names such as eth0 creates
            each endpoint directly in its target namespace without colliding

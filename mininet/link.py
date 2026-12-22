@@ -279,9 +279,7 @@ class TCIntf( Intf ):
        Allows specification of bandwidth limits (various methods)
        as well as delay, loss and max queue length"""
 
-    # The parameters we use seem to work reasonably up to 1 Gb/sec
-    # For higher data rates, we will probably need to change them.
-    bwParamMax = 1000
+    bwParamMax = None  # a limit for bw that a script can set
 
     def bwCmds( self, bw=None, speedup=0, use_hfsc=False, use_tbf=False,
                 latency_ms=None, enable_ecn=False, enable_red=False ):
@@ -289,9 +287,10 @@ class TCIntf( Intf ):
 
         cmds, parent = [], ' root '
 
-        if bw and ( bw < 0 or bw > self.bwParamMax ):
-            error( 'Bandwidth limit', bw, 'is outside supported range 0..%d'
-                   % self.bwParamMax, '- ignoring\n' )
+        # tc takes a negative rate as a huge one
+        if bw and ( bw < 0 or self.bwParamMax and bw > self.bwParamMax ):
+            error( 'Bandwidth limit', bw, 'is outside supported range '
+                   '- ignoring\n' )
         elif bw is not None:
             # BL: this seems a bit brittle...
             if ( speedup > 0 and
@@ -301,23 +300,27 @@ class TCIntf( Intf ):
             # at the semantics of burst (and cburst) to make sure we
             # are specifying the correct sizes. For now I have used
             # the same settings we had in the mininet-hifi code.
+            # Above 1 Gbit/s, burst grows with bw: it covers 120 us at each
+            # rate, else a late timer of the kernel costs a part of the rate.
+            burst = int( 15 * max( bw, 1000 ) )
             if use_hfsc:
                 cmds += [ '%s qdisc add dev %s root handle 5:0 hfsc default 1',
                           '%s class add dev %s parent 5:0 classid 5:1 hfsc sc '
                           + 'rate %fMbit ul rate %fMbit' % ( bw, bw ) ]
             elif use_tbf:
                 if latency_ms is None:
-                    latency_ms = 15.0 * 8 / bw
+                    latency_ms = burst * 8 / bw / 1000
                 cmds += [ '%s qdisc add dev %s root handle 5: tbf ' +
-                          'rate %fMbit burst 15000 latency %fms' %
-                          ( bw, latency_ms ) ]
+                          'rate %fMbit burst %d latency %fms' %
+                          ( bw, burst, latency_ms ) ]
             else:
                 # The quantum that the kernel takes for r2q 10: given
                 # here, so that the kernel does not warn about it
                 quantum = min( max( int( bw * 125000 / 10 ), 1000 ), 200000 )
+                bursts = 'burst 15k' if bw <= 1000 else 'burst %d cburst %d' % ( burst, burst )
                 cmds += [ '%s qdisc add dev %s root handle 5:0 htb default 1',
                           '%s class add dev %s parent 5:0 classid 5:1 htb ' +
-                          'rate %fMbit burst 15k quantum %d' % ( bw, quantum ) ]
+                          'rate %fMbit %s quantum %d' % ( bw, bursts, quantum ) ]
             parent = ' parent 5:1 '
 
             # ECN or RED
@@ -342,21 +345,18 @@ class TCIntf( Intf ):
                    loss=None, max_queue_size=None ):
         "Internal method: return tc commands for delay and loss"
         cmds = []
-        if loss and ( loss < 0 or loss > 100 ):
-            error( 'Bad loss percentage', loss, '%%\n' )
-        else:
-            # Delay/jitter/loss/max queue size
-            netemargs = '%s%s%s%s' % (
-                'delay %s ' % delay if delay is not None else '',
-                '%s ' % jitter if jitter is not None else '',
-                'loss %.5f ' % loss if (loss is not None and loss > 0) else '',
-                'limit %d' % max_queue_size if max_queue_size is not None
-                else '' )
-            if netemargs:
-                cmds = [ '%s qdisc add dev %s ' + parent +
-                         ' handle 10: netem ' +
-                         netemargs ]
-                parent = ' parent 10:1 '
+        # Delay/jitter/loss/max queue size
+        netemargs = '%s%s%s%s' % (
+            'delay %s ' % delay if delay is not None else '',
+            '%s ' % jitter if jitter is not None else '',
+            'loss %.5f ' % loss if loss else '',
+            'limit %d' % max_queue_size if max_queue_size is not None
+            else '' )
+        if netemargs:
+            cmds = [ '%s qdisc add dev %s ' + parent +
+                     ' handle 10: netem ' +
+                     netemargs ]
+            parent = ' parent 10:1 '
         return cmds, parent
 
     def tc( self, cmd, tc='tc' ):
@@ -372,7 +372,7 @@ class TCIntf( Intf ):
                 latency_ms=None, enable_ecn=False, enable_red=False,
                 max_queue_size=None, **params ):
         """Configure the port and set its properties.
-           bw: bandwidth in b/s (e.g. '10m')
+           bw: bandwidth in Mbit/s, a number (e.g. 10)
            delay: transmit delay (e.g. '1ms' )
            jitter: jitter (e.g. '1ms')
            loss: loss (e.g. '1%' )
@@ -380,7 +380,8 @@ class TCIntf( Intf ):
            txo: enable transmit checksum offload (True)
            rxo: enable receive checksum offload (True)
            speedup: experimental switch-side bw option
-           use_hfsc: use HFSC scheduling
+           use_hfsc: use HFSC scheduling. HFSC, ECN and RED take up to
+             34359 Mbit/s, a limit of tc
            use_tbf: use TBF scheduling
            latency_ms: TBF latency parameter
            enable_ecn: enable ECN (False)
@@ -402,9 +403,7 @@ class TCIntf( Intf ):
                   'tx', on( txo ),
                   'rx', on( rxo ) )
 
-        # Optimization: return if nothing else to configure
-        # Question: what happens if we want to reset things?
-        if ( bw is None and not delay and not loss
+        if ( bw is None and not delay and loss is None
              and max_queue_size is None ):
             return None
 
@@ -431,7 +430,7 @@ class TCIntf( Intf ):
         cmds += delaycmds
 
         # Ugly but functional: display configuration info
-        stuff = ( ( [ '%.2fMbit' % bw ] if bw is not None else [] ) +
+        stuff = ( ( [ '%.2fMbit' % bw ] if bwcmds else [] ) +
                   ( [ '%s delay' % delay ] if delay is not None else [] ) +
                   ( [ '%s jitter' % jitter ] if jitter is not None else [] ) +
                   ( ['%.5f%% loss' % loss ] if loss is not None else [] ) +

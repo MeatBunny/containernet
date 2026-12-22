@@ -860,6 +860,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - `pip install .` installs only `docker` as a run-time dependency.
 - `examples/containernet_topology_example.py` builds a tree of 4 Docker hosts. Version 3 built a tree of 10,000 Docker hosts.
 - A node with a long name gets a short default interface name, see [Interface names](#interface-names). Version 3 failed with an error of `ip link`.
+- The bandwidth `bw` of a `TCLink` has no upper limit. Version 3 ignored a value above 1000 Mbit/s and left the link without a limit. The machine must be fast enough for the rate.
 - `addSwitch()` refuses a switch name of more than 15 characters. Version 3 created a switch without its network device.
 - Two switches of a network never get the same datapath id, see [Datapath ids](#datapath-ids). Version 3 gave `sw-lan10` and `sw-dmz10` the same id and raised an exception for a name without a number.
 - `OVSSwitch.detach( intf )` removes `intf` from the switch's interface maps (`delIntf()`) when the switch owns it, matching `net.removeExternal()` and `intf.delete()`. Pass `switch.addIntf( intf )` before `switch.attach( intf )` if re-attaching a detached port.

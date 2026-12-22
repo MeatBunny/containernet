@@ -5,6 +5,7 @@ import re
 from shutil import which
 import pytest
 
+from mininet.link import TCLink
 from mininet.net import Mininet
 from mininet.node import Docker, OVSBridge
 
@@ -71,3 +72,16 @@ def testAddressReady( net ):
     port.setIP( '2001:db8::3/64', overwrite=False )
     state = re.search( 'inet6 2001:db8::3/64.*', port.ipAddr() ).group()
     assert 'tentative' not in state
+
+
+def testClearLoss( net ):
+    port = net.addLink( net.addHost( 'h1' ), net.addHost( 'h2' ), cls=TCLink ).intf1
+    net.start()
+    # Keep ARP retries from outlasting the simulated outage.
+    net.staticArp()
+    assert net.ping( timeout=1 ) == 0
+    port.config( loss=100 )
+    assert net.ping( timeout=1 ) == 100
+    port.config( loss=0 )
+    assert 'netem' not in port.tc( '%s qdisc show dev %s' )
+    assert net.ping( timeout=1 ) == 0
