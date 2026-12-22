@@ -6,8 +6,9 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from mininet.clean import bridges
 from mininet.net import Containernet
-from mininet.node import Docker, Host
+from mininet.node import Docker, Host, OVSSwitch
 from mininet.util import LabInUse, errRun, getincrementaldecoder, lockLab, waitListening
 from mininet.vm import QEMU
 
@@ -48,6 +49,13 @@ def testLabLockOfContainer():
               sys.executable, 'from mininet.util import lockLab; lockLab( "ab" )' ],
             stderr=subprocess.PIPE, text=True )
     assert nested.returncode == 1 and 'LabInUse' in nested.stderr
+
+
+def testBridgeQueryFailure():
+    # A failed lookup of the lab id used to look like an unnamed bridge.
+    with patch( 'mininet.clean.sh', side_effect=[ 'ab.s1', 's1', '' ] ), \
+         patch.object( OVSSwitch, 'bridgeOwners', side_effect=TimeoutError ):
+        assert bridges() == []
 
 
 def testPrivateDirs( tmp_path, monkeypatch ):

@@ -20,7 +20,7 @@ from optparse import ( OptionParser,  # pylint: disable=deprecated-module
                        SUPPRESS_HELP )
 from sys import exit  # pylint: disable=redefined-builtin
 
-from mininet.clean import cleanup
+from mininet.clean import CleanupError, cleanup
 import mininet.cli
 from mininet.control import send, detach, validTimeout
 import mininet.mcpserver
@@ -343,7 +343,11 @@ class MininetRunner:
         opts = self.options
 
         if opts.clean:
-            cleanup( None if opts.all else opts.lab )
+            try:
+                cleanup( None if opts.all else opts.lab )
+            except CleanupError as exc:
+                error( '%s\n' % exc )
+                exit( 1 )
             exit()
 
         if opts.mcp:
