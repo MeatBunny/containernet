@@ -1,7 +1,9 @@
 """VM interface discovery and configuration."""
 
 from contextlib import nullcontext
+import base64
 import json
+import socket
 import subprocess
 from time import monotonic
 from unittest.mock import Mock
@@ -106,6 +108,89 @@ def testUnsupportedNAT( guest ):
     finally:
         net.hosts.remove( vm )
         net.stop()
+
+
+@pytest.mark.parametrize( 'windows', [ False, True ] )
+def testDetachedGuest( guest, windows ):
+    from mininet.cli import CLI
+    from mininet.control import run
+    vm, _, rpc = guest
+    vm.windows, vm.waiting, vm.shell, vm.stdin = windows, False, True, None
+    vm.commandTimeout = 30
+    rpc.side_effect = [ dict( pid=7 ), { 'exited': True, 'exitcode': 7, 'out-data': 'BDAK' } ]
+    reader, writer = socket.socketpair()
+    with reader, writer, reader.makefile() as stdin:
+        cli = CLI( { 'test-vm': vm }, stdin=stdin, script='/dev/null' )
+        cli.serving = True
+        assert run( cli, 'test-vm exit 7', 2 ) == ( '\x040\n', 7, False, False )
+    request = rpc.call_args_list[ 0 ].args[ -1 ]
+    if windows:
+        assert base64.b64decode( request[ 'input-data' ] ).splitlines()[ 0 ] == b'exit 7'
+        assert 0 < int( request[ 'arg' ][ 0 ] ) <= 2000
+    else:
+        assert request[ 'arg' ][ -1 ] == 'exit 7'
+        assert 0 < float( request[ 'arg' ][ 2 ] ) <= 2
+
+
+def testGuestCLIError( guest, monkeypatch ):
+    "A guest worker timeout leaves the prompt ready for the next line."
+    from mininet.cli import CLI
+    vm, _, rpc = guest
+    vm.waiting, vm.shell, vm.stdin = False, True, None
+    rpc.side_effect = [ TimeoutError( 'agent timeout' ), dict( pid=7 ), dict( exited=True, exitcode=0 ) ]
+    errors = Mock()
+    monkeypatch.setattr( 'mininet.cli.error', errors )
+    with open( '/dev/null' ) as stdin:
+        cli = CLI( { 'vm1': vm }, stdin=stdin, script='/dev/null' )
+        cli.onecmd( 'vm1 sleep 5' )
+        errors.assert_called_once_with( 'TimeoutError: agent timeout\n' )
+        assert cli.exitCode == 1 and not vm.waiting
+        cli.onecmd( 'vm1 true' )
+        assert cli.exitCode == 0
+
+
+def testSourceGuestStatus( guest, tmp_path ):
+    "A host's status marker must not overwrite the next guest's output or exit code."
+    from mininet.cli import CLI
+    from mininet.control import run
+    from mininet.node import Host
+    vm, _, rpc = guest
+    vm.waiting, vm.shell, vm.stdin = False, True, None
+    rpc.side_effect = [ dict( pid=7 ), { 'exited': True, 'exitcode': 7, 'out-data': 'BDAK' } ]
+    script = tmp_path / 'commands'
+    script.write_text( 'h1 echo first\nvm1 exit 7\n' )
+    host = Host( 'h1' )
+    try:
+        reader, writer = socket.socketpair()
+        with reader, writer, reader.makefile() as stdin:
+            cli = CLI( { 'h1': host, 'vm1': vm }, stdin=stdin, script='/dev/null' )
+            cli.serving = True
+            assert run( cli, 'source ' + str( script ), 5 ) == ( 'first\n\x040\n', 7, False, False )
+    finally:
+        host.terminate()
+
+
+@pytest.mark.parametrize( 'windows', [ False, True ] )
+def testInterruptGuest( guest, windows ):
+    vm, _, rpc = guest
+    vm.windows, vm.waiting, vm.stdin = windows, False, None
+
+    def reply( _sock, _end, op, args ):
+        if op == 'guest-exec':
+            if 'capture-output' in args:
+                vm.sendInt()
+                assert vm.waiting
+                return dict( pid=7 )
+            assert '7' in args[ 'arg' ]
+            return dict( pid=8 )
+        if args[ 'pid' ] == 8:
+            return dict( exited=True )
+        return dict( exited=rpc.call_count == 5, signal=15 )
+
+    rpc.side_effect = reply
+    vm.sendCmd( 'sleep 30' )
+    assert vm.waitOutput() == '' and vm.lastExitCode == 143
+    assert not vm.waiting
 
 
 @pytest.mark.parametrize( 'overwrite', [ True, False ] )

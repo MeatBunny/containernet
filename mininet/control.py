@@ -86,6 +86,18 @@ class Tail( logging.Handler ):
             self.dropped += len( self.text ) - TAIL
             self.text = self.text[ -TAIL: ]
 
+    def tell( self ):
+        return self.dropped + len( self.text )
+
+    def nodeStatus( self, start ):
+        "Consume only this shell command's marker, even inside a source file."
+        pos = self.text.rfind( '\x04', max( 0, start - self.dropped ) )
+        mark = re.match( r'\x04(\d+)\r?\n', self.text[ pos: ] )
+        if not mark:
+            return 2  # A syntax error prevents the shell from printing the mark.
+        self.text = self.text[ :pos ] + self.text[ pos + mark.end(): ]
+        return int( mark.group( 1 ) )
+
 
 def quiet( net, seconds=2 ):
     "Interrupt each node that runs a command, and read its output"
@@ -118,6 +130,7 @@ def run( cli, line, timeout ):
     old = signal.signal( signal.SIGALRM, alarm )
     try:
         try:
+            cli.deadline = time.monotonic() + timeout
             signal.setitimer( signal.ITIMER_REAL, timeout )
         except ( ValueError, OverflowError, OSError ):
             return 'bad request: invalid timeout\n', 125, False, False
@@ -134,16 +147,12 @@ def run( cli, line, timeout ):
         tail.write( '%s: %s\n' % ( type( e ).__name__, e ) )
         tail.failed = True
     finally:
+        cli.deadline = None
         signal.signal( signal.SIGALRM, old )
         lg.removeHandler( tail )
         lg.setLevel( level )
     text = tail.text.replace( '\r\n', '\n' )
     code = int( tail.failed ) if cli.exitCode is None else cli.exitCode
-    # The exit code of a node command: CLI.default()
-    marks = re.findall( r'\x04(\d+)\n', text )
-    if marks and cli.exitCode is not None:
-        code = int( marks[ -1 ] )
-        text = re.sub( r'\x04\d+\n', '', text )
     data = text.encode( 'utf-8', errors='replace' )
     if len( data ) > TAIL:
         last = data[ -TAIL: ].decode( 'utf-8', errors='ignore' )

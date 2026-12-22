@@ -30,9 +30,7 @@ from subprocess import call, Popen, DEVNULL, PIPE, STDOUT
 from cmd import Cmd
 from os import isatty
 from select import poll, POLLIN
-import select
 import signal
-import errno
 import sys
 import time
 import os
@@ -60,6 +58,7 @@ class CLI( Cmd ):
     serving = False  # a line from the socket of the lab, not the prompt
     sourcing = False
     exitCode = None  # of the last line, if not 1 for an error, else 0
+    deadline = None
 
     def __init__( self, mininet, stdin=sys.stdin, script=None,
                   **kwargs ):
@@ -79,8 +78,7 @@ class CLI( Cmd ):
         self.inPoller = poll()
         self.inPoller.register( stdin )
         Cmd.__init__( self, stdin=stdin, **kwargs )
-        # Containernet allows '.' in host identifiers to build human readable hierarchical name spaces:
-        self.identchars = string.ascii_letters + string.digits + '_' + '.'
+        self.identchars = string.ascii_letters + string.digits + '_.-'
         info( '*** Starting CLI:\n' )
 
         if script:
@@ -564,21 +562,36 @@ class CLI( Cmd ):
                      if arg in self.mn else arg
                      for arg in rest ]
             rest = ' '.join( rest )
-            code = None
+            if isinstance( node, VM ):
+                # The agent returns one complete result and takes no terminal input.
+                try:
+                    node.sendCmd( rest, _deadline=self.deadline )
+                    while node.waiting:
+                        try:
+                            output( node.monitor() )
+                        except KeyboardInterrupt:
+                            node.sendInt()
+                    self.exitCode = node.lastExitCode
+                except Exception as exc:  # pylint: disable=broad-except
+                    error( '%s: %s\n' % ( type( exc ).__name__, exc ) )
+                    self.exitCode = 1
+                return
+            start = None
             if self.serving:
                 rest = rest.rstrip( '; ' )
                 # The mark of the exit code goes on the line of the command:
                 # Docker.sendCmd() sends a line of its own before it. A line
                 # without the mark did not run to its end.
-                code = 0 if rest.endswith( '&' ) else 2
-                if code:
+                if not rest.endswith( '&' ):
+                    start = self.stdout.tell()
                     rest += ' ; printf "\\004%d\\012" $?'
             # Run cmd on node. A Docker host whose container does not run
             # sends nothing and prints an error line: nothing to wait for.
             node.sendCmd( rest )
             if node.waiting:
-                self.exitCode = code
                 self.waitForNode( node )
+                if self.serving:
+                    self.exitCode = self.stdout.nodeStatus( start ) if start is not None else 0
         else:
             error( '*** Unknown command: %s\n' % line )
 
@@ -611,12 +624,9 @@ class CLI( Cmd ):
                 # it's possible to interrupt ourselves after we've
                 # read data but before it has been printed.
                 node.sendInt()
-            except select.error as e:
-                # pylint: disable=unpacking-non-sequence
-                # pylint: disable=unbalanced-tuple-unpacking
-                errno_, errmsg = e.args
-                if errno_ != errno.EINTR:
-                    error( "select.error: %s, %s" % (errno_, errmsg) )
+            except OSError as exc:
+                if not isinstance( exc, InterruptedError ):
+                    error( 'select.error: %s\n' % exc )
                     node.sendInt()
 
     def precmd( self, line ):

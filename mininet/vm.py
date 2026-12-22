@@ -962,24 +962,45 @@ class VM( Node ):
         finally:
             Path( stream.name ).unlink( missing_ok=True )
 
-    def pexec( self, *args, timeout=None, **_kwargs ):
+    def _waitExec( self, sock, deadline, pid, cancel=None ):
+        "Stop the guest timeout wrapper on its own agent connection and reap both jobs."
+        while True:
+            status = _rpc( sock, deadline, 'guest-exec-status', { 'pid': pid } )
+            if status[ 'exited' ]:
+                return status
+            if cancel and cancel.is_set():
+                cancel = None
+                if self.windows:
+                    stop = dict( path=r'C:\Windows\System32\taskkill.exe',
+                                 arg=[ '/F', '/PID', str( pid ), '/FI', 'IMAGENAME eq cnet-timeout.exe' ] )
+                else:
+                    # GNU timeout forwards TERM to the child process group.
+                    stop = dict( path=self.guestShell, arg=[ '-c', 'kill -TERM "$1"', 'kill', str( pid ) ] )
+                with suppress( RuntimeError ):  # If unavailable, the wrapper still enforces the deadline.
+                    helper = _rpc( sock, deadline, 'guest-exec', stop )
+                    self._waitExec( sock, deadline, helper[ 'pid' ] )
+            sleep( min( .05, _remaining( deadline ) ) )
+
+    def pexec( self, *args, timeout=None, _cancel=None, _deadline=None, **_kwargs ):
         "Run a bounded guest command and return stdout, stderr and status."
         self._requireAgent()
         seconds = self.commandTimeout if timeout is None else _timeout( timeout )
         deadline = monotonic() + seconds
+        if _deadline is not None:
+            deadline = min( deadline, _deadline )
         request = { 'capture-output': True }
-        if not self.windows:
-            request.update( path=self.guestTimeout,
-                            arg=[ '-k', '1', str( seconds ), self.guestShell, '-c', _shell( args ) ] )
-        elif len( args ) == 1 and isinstance( args[ 0 ], ( list, tuple ) ):
+        if self.windows and len( args ) == 1 and isinstance( args[ 0 ], ( list, tuple ) ):
             path, *argv = map( str, args[ 0 ] )
             request.update( path=path, arg=argv )
-        else:
+        elif self.windows:
             # GLib escapes embedded quotes in argv with backslashes that cmd.exe keeps.
             script = _shell( args ) + '\r\nexit %errorlevel%\r\n'
             request.update( path=r'C:\Windows\System32\cmd.exe', arg=[ '/d', '/q', '/k', 'echo off' ] )
             request[ 'input-data' ] = base64.b64encode( script.encode() ).decode()
         with self._agent( deadline ) as sock:
+            if _cancel and _cancel.is_set():
+                self.lastExitCode = 130
+                return '', '', 130
             if self.windows:
                 # Waiting for COM1 and synchronizing the agent use the same deadline.
                 millis = math.ceil( _remaining( deadline ) * 1000 )
@@ -988,12 +1009,15 @@ class VM( Node ):
                 line = subprocess.list2cmdline( [ request[ 'path' ], *request[ 'arg' ] ] )
                 request.update( path=r'C:\Program Files\QGA\cnet-timeout.exe',
                                 arg=[ str( millis ), line ] )
+            else:
+                duration = '%.6f' % max( .000001, _remaining( deadline ) )
+                request.update( path=self.guestTimeout,
+                                arg=[ '-k', '1', duration, self.guestShell, '-c', _shell( args ) ] )
+            # Async commands stay busy through the one-second kill grace and the final status.
+            if _cancel:
+                deadline += 2
             result = _rpc( sock, deadline, 'guest-exec', request )
-            while True:
-                status = _rpc( sock, deadline, 'guest-exec-status', { 'pid': result[ 'pid' ] } )
-                if status[ 'exited' ]:
-                    break
-                sleep( min( .05, _remaining( deadline ) ) )
+            status = self._waitExec( sock, deadline, result[ 'pid' ], _cancel )
         if status.get( 'out-truncated' ) or status.get( 'err-truncated' ):
             raise RuntimeError( 'Guest agent truncated command output' )
 
@@ -1014,6 +1038,7 @@ class VM( Node ):
         if self.waiting:
             raise RuntimeError( 'A guest command is already pending' )
         self.lastCmd = _shell( args )
+        cancel = self._cancel = threading.Event()
         self.waiting = True
         self.stdout, wake = socket.socketpair()
         self.outToNode[ self.stdout.fileno() ] = self
@@ -1022,7 +1047,7 @@ class VM( Node ):
         def execute():
             with wake:
                 try:
-                    result.set_result( self.cmd( *args, **kwargs ) )
+                    result.set_result( self.cmd( *args, _cancel=cancel, **kwargs ) )
                 except BaseException as exc:
                     result.set_exception( exc )
                 # Closing the socket wakes poll() even for empty output.
@@ -1047,8 +1072,8 @@ class VM( Node ):
 
     def write( self, data ):
         "Never send CLI input to the namespace holder."
-        if data == chr( 3 ):
-            self._finishCommand()
+        if data == chr( 3 ) and self.waiting:
+            self._cancel.set()
 
     def shutdown( self, graceful=True ):
         "Release disks only after the namespace-aware launcher exits."
