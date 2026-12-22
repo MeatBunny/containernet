@@ -1401,10 +1401,21 @@ class Containernet( Mininet ):
                 if 'File exists' not in err:
                     raise Exception( 'addExternal: ' + err )
                 n += 1
-            errFail( 'ip link set %s master %s up' % ( end, bridge ) )
-        intf = Intf( dev, node=switch )
+        try:
+            if bridge:
+                errFail( 'ip link set %s master %s up' % ( end, bridge ) )
+            intf = Intf( dev, node=switch )
+        except BaseException:
+            if bridge:
+                quietRun( 'ip link del ' + dev )
+            raise
         # The switch must not delete it, see Node.deleteIntfs()
         intf.external = True
+        intf.externalPair = bool( bridge )
+        if not bridge:
+            def renamed( before, after ):
+                self.externals[ after ] = self.externals.pop( before )
+            intf.onRename = renamed
         key = bridge or dev
         self.externals[ key ] = ( index, intf )
         if name != key:
@@ -1412,8 +1423,20 @@ class Containernet( Mininet ):
         switch._onDetach = (
             lambda intf, sw=switch: self._detachExternal( sw, intf ) )
         if switch.started:
-            switch.attach( intf )
+            try:
+                switch.attach( intf )
+            except BaseException:
+                intf.delete()
+                raise
         return intf
+
+    def delNode( self, node, nodes=None ):
+        "Release a switch's external ports before removing its shell."
+        if ( nodes is None or nodes is self.switches ) and node in self.switches:
+            for _, intf in list( self.externals.values() ):
+                if intf.node is node:
+                    intf.delete()
+        super().delNode( node, nodes )
 
     def _detachExternal( self, switch, intf ):
         """Evict a detached external port from self.externals and remove
@@ -1425,10 +1448,11 @@ class Containernet( Mininet ):
                 continue
             if ext is intf or ( name and ext.name == name ):
                 del self.externals[ dev ]
+                ext.onRename = None
                 for alias, key in list( self._externalNames.items() ):
                     if key == dev:
                         del self._externalNames[ alias ]
-                if ext.name != dev:
+                if ext.externalPair:
                     quietRun( 'ip link del ' + ext.name )
 
     def removeExternal( self, name ):
@@ -1464,8 +1488,8 @@ class Containernet( Mininet ):
 
     def stop(self):
         # Release the pairs before the base class releases the lab id.
-        for dev, ( _index, intf ) in list( self.externals.items() ):
-            if intf.name != dev:
+        for _index, intf in self.externals.values():
+            if intf.externalPair:
                 quietRun( 'ip link del ' + intf.name )
         self.externals.clear()
         self._externalNames.clear()

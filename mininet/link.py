@@ -59,6 +59,7 @@ class Intf:
 
     # A device of addExternal(): Node.deleteIntfs() never deletes it
     external = False
+    onRename = None
 
     def __init__( self, name, node=None, port=None, link=None,
                   mac=None, **params ):
@@ -186,19 +187,30 @@ class Intf:
                 return False
             else:
                 return True
-        else:
-            return "UP" in self.ipAddr()
+        flags = re.search( r'<([^>]*)>', self.ipAddr() )
+        return bool( flags ) and 'UP' in flags.group( 1 ).split( ',' )
 
     def rename( self, newname ):
         "Rename interface"
-        if self.node and self.name in self.node.nameToIntf:
-            # rename intf in node's nameToIntf
-            self.node.nameToIntf[newname] = self.node.nameToIntf.pop(self.name)
-        self.ipLink( 'down' )
-        result = self.cmd( 'ip link set', self.name, 'name', newname )
-        self.name = newname
-        self.ipLink( 'up' )
-        return result
+        if self.external and self.node.started:
+            raise ValueError( 'Detach the external port before renaming it' )
+        names = self.node.nameToIntf
+        if newname in names and names[ newname ] is not self:
+            raise ValueError( 'Interface %s already exists' % newname )
+        up = self.isUp()
+        if up:
+            self.ipLink( 'down', check=True )
+        try:
+            result = self.ipLink( 'name', newname, check=True )
+            if names.get( self.name ) is self:
+                names[ newname ] = names.pop( self.name )
+            before, self.name = self.name, newname
+            if self.onRename:
+                self.onRename( before, newname )
+            return result
+        finally:
+            if up:
+                self.ipLink( 'up', check=True )
 
     # The reason why we configure things in this way is so
     # That the parameters can be listed and documented in
