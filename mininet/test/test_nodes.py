@@ -16,7 +16,6 @@ import tempfile
 import threading
 import time
 import unittest
-from types import SimpleNamespace
 from unittest import mock
 
 import docker
@@ -69,12 +68,14 @@ class testNodes( unittest.TestCase ):
 
     def testBatchStartup( self ):
         "batchStartup() runs each queued command once and nothing else"
-        sw = SimpleNamespace( commands=[ 'add-br x' ], batch=True, intfs={} )
+        sw = object.__new__( OVSSwitch )
+        sw.commands, sw.batch, sw.intfs = [ 'add-br x' ], True, {}
         calls = []
         run = lambda cmd, **_kwargs: calls.append( cmd )
         OVSSwitch.batchStartup( [ sw ], run=run )
         self.assertEqual( calls, [ 'ovs-vsctl add-br x' ] )
         self.assertEqual( ( sw.commands, sw.batch ), ( [], False ) )
+        self.assertTrue( sw.started )
         del calls[ : ]
         OVSSwitch.batchStartup( [ sw ], run=run )
         self.assertEqual( calls, [] )

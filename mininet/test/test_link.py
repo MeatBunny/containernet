@@ -7,6 +7,7 @@ import pytest
 from mininet.link import TCLink
 from mininet.net import Mininet
 from mininet.node import Docker, OVSBridge
+from mininet.util import errFail
 
 
 @pytest.fixture
@@ -58,3 +59,21 @@ def testClearLoss( net ):
     port.config( loss=0 )
     assert 'netem' not in port.tc( '%s qdisc show dev %s' )
     assert net.ping( timeout=1 ) == 0
+
+
+@pytest.mark.parametrize( 'batch', [ False, True ] )
+def testSwitchFailure( net, batch ):
+    switch = net.addSwitch( 's1', batch=batch )
+    switch.bridgeOpts = lambda: ' -- invalid-ovs-command'
+    with pytest.raises( Exception, match='ovs-vsctl' ):
+        net.start()
+    assert not switch.started
+
+
+def testBatchAddress( net ):
+    switch = net.addSwitch( 's1', batch=True, ip='192.0.2.1/24' )
+    switch.start( [] )
+    assert not switch.started
+    switch.batchStartup( [ switch ] )
+    assert switch.started
+    assert '192.0.2.1/24' in errFail( 'ip -4 address show dev s1' )[ 0 ]

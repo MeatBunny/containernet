@@ -1968,7 +1968,8 @@ class OVSSwitch( Switch ):
             def startFlag( self, *args, **params ):
                 "Run start(), then set the started flag"
                 result = start( self, *args, **params )
-                self.started = True
+                if not self.batch:
+                    self.started = True
                 return result
             cls.start = startFlag
 
@@ -1995,14 +1996,15 @@ class OVSSwitch( Switch ):
         "Run ovs-ofctl command"
         return self.cmd( 'ovs-ofctl', args[ 0 ], self.deployed_name, *args[ 1: ] )
 
-    def vsctl( self, *args, **kwargs ):
+    def vsctl( self, *args, check=False, **kwargs ):
         "Run ovs-vsctl command (or queue for later execution)"
-        if self.batch:
+        if self.batch or check:
             cmd = ' '.join( str( arg ).strip() for arg in args )
+            if not self.batch:
+                return errFail( 'ovs-vsctl ' + cmd, shell=True )[ 0 ]
             self.commands.append( cmd )
             return None
-        else:
-            return self.cmd( 'ovs-vsctl', *args, **kwargs )
+        return self.cmd( 'ovs-vsctl', *args, **kwargs )
 
     @staticmethod
     def TCReapply( intf ):
@@ -2151,11 +2153,14 @@ class OVSSwitch( Switch ):
                     ' -- add-br %s' % self.deployed_name +
                     ' -- set bridge %s controller=[%s]' % ( self.deployed_name, cids  ) +
                     self.bridgeOpts() +
-                    intfs )
-        # If necessary, restore TC config overwritten by OVS
+                    intfs, check=True )
         if not self.batch:
-            for intf in self.intfList():
-                self.TCReapply( intf )
+            self._finishStart()
+
+    def _finishStart( self ):
+        "Restore traffic control after Open vSwitch creates the ports."
+        for intf in self.intfList():
+            self.TCReapply( intf )
         self.started = True
 
     # This should be ~ int( quietRun( 'getconf ARG_MAX' ) ),
@@ -2163,10 +2168,10 @@ class OVSSwitch( Switch ):
     argmax = 128000
 
     @classmethod
-    def batchStartup( cls, switches, run=errRun ):
+    def batchStartup( cls, switches, run=errFail ):
         """Batch startup for OVS
            switches: switches to start up
-           run: function to run commands (errRun)"""
+           run: function to run commands (errFail)"""
         info( '...' )
         cmds = 'ovs-vsctl'
         queued = [ switch for switch in switches if switch.commands ]
@@ -2178,13 +2183,12 @@ class OVSSwitch( Switch ):
                     run( cmds, shell=True )
                     cmds = 'ovs-vsctl'
                 cmds += ' ' + cmd
-            switch.commands = []
-            switch.batch = False
         if cmds != 'ovs-vsctl':
             run( cmds, shell=True )
         for switch in queued:
-            for intf in switch.intfs.values():
-                switch.TCReapply( intf )
+            switch.commands = []
+            switch.batch = False
+            switch._finishStart()
         return switches
 
     def stop( self, deleteIntfs=True ):
@@ -2232,10 +2236,12 @@ class OVSBridge( OVSSwitch ):
         "Start bridge, ignoring controllers argument"
         OVSSwitch.start( self, controllers=[] )
 
-        # assign an ip address to this switch, so it can connect to the host
+    def _finishStart( self ):
+        "Wait for bridge creation before assigning its host address."
         if self.ip:
-            self.cmd('ip address add', self.ip, 'dev', self.deployed_name)
-            self.cmd('ip link set', self.deployed_name, 'up')
+            errFail( [ 'ip', 'address', 'add', self.ip, 'dev', self.deployed_name ] )
+            errFail( [ 'ip', 'link', 'set', self.deployed_name, 'up' ] )
+        super()._finishStart()
 
     def connected( self ):
         "Are we forwarding yet?"
