@@ -601,7 +601,7 @@ r1 = net.addDocker( 'r1', dimage='openwrt/rootfs:x86-64-25.12.6', shell='sh' )
 The shell runs the commands of `cmd()`, `cmdDetached()` and `popen( ..., shell=True )`. The `xterm` of the CLI and `util/m` start it too. Without `dcmd`, it is also the main process of the container. Some limits stay:
 
 - A command runs in the shell of the node. A command in bash syntax, for example with `[[` or `source`, fails in a POSIX shell.
-- `waitListening()` with such a host as the client runs `bash` of the machine in the network namespace of the container. A server name then resolves on the machine, not in the container.
+- `waitListening()` uses the machine's Bash in the container's network namespace when the container uses another shell or the call sets a timeout. In these cases the machine resolves the server name.
 - BusyBox ash prints an empty line and a new prompt when a command in the background ends while the shell waits for input. Containernet leaves this out of the output of the next command. A `monitor()` of the host between two commands can still return the empty line. When such a command ends while ash prints its prompt, the prompt can get lost, see [Known limits](#known-limits).
 
 ### The shell of a Docker host

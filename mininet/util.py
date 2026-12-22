@@ -12,7 +12,7 @@ from resource import getrlimit, setrlimit, RLIMIT_NPROC, RLIMIT_NOFILE
 from select import poll, POLLIN, POLLHUP
 from subprocess import Popen, PIPE, STDOUT
 from sys import exit  # pylint: disable=redefined-builtin
-from time import sleep
+from time import monotonic, sleep
 from zlib import crc32
 
 from mininet.log import output, info, error, warn, debug
@@ -758,10 +758,8 @@ def waitListening( client=None, server='127.0.0.1', port=80, timeout=None ):
        returns True if server is listening"""
     runCmd = ( client.cmd if client else
                partial( quietRun, shell=True ) )
-    # A Docker host with another shell may have no bash: the bash of this
-    # machine connects, in the network namespace of the container. A
-    # server name then resolves on this machine.
-    if getattr( client, 'dshell', 'bash' ) != 'bash':
+    # The container image may lack bash or a timeout with fractional seconds.
+    if hasattr( client, 'dshell' ) and ( timeout or client.dshell != 'bash' ):
         runCmd = client.netCmd
     # pylint: disable=maybe-no-member
     serverIP = server if isinstance( server, str ) else server.IP()
@@ -770,19 +768,24 @@ def waitListening( client=None, server='127.0.0.1', port=80, timeout=None ):
             ( serverIP, port ) )
     # Polls every 0.1 s, with one dot for each 0.5 s of the wait
     polls = 0
-    result = runCmd( cmd )
-    while 'Connected' not in result:
+    deadline = monotonic() + timeout if timeout else None
+    while True:
+        probe = cmd
+        if deadline is not None:
+            left = deadline - monotonic()
+            if left <= 0:
+                error( 'could not connect to %s on port %d\n' % ( server, port ) )
+                return False
+            probe = 'timeout %.9f ' % left + cmd
+        result = runCmd( probe )
+        if 'Connected' in result:
+            return True
         if 'No route' in result:
             rtable = runCmd( 'ip route' )
             error( 'no route to %s:\n%s' % ( server, rtable ) )
             return False
-        if timeout and polls * .1 >= timeout:
-            error( 'could not connect to %s on port %d\n' % ( server, port ) )
-            return False
         if polls % 5 == 0:
             debug( 'waiting for', server, 'to listen on port', port, '\n' )
             info( '.' )
-        sleep( .1 )
+        sleep( .1 if deadline is None else min( .1, max( 0, deadline - monotonic() ) ) )
         polls += 1
-        result = runCmd( cmd )
-    return True

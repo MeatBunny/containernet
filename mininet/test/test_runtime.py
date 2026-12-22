@@ -6,7 +6,7 @@ import pytest
 
 from mininet.net import Containernet
 from mininet.node import Host
-from mininet.util import LabInUse, errRun, lockLab
+from mininet.util import LabInUse, errRun, lockLab, waitListening
 
 
 def testLabLockSurvivesFailedStart():
@@ -64,3 +64,13 @@ def testErrRunDrainsBothPipes():
              'os.write(2, b"y" * 1048576)' )
     out, err, status = errRun( [ sys.executable, '-c', code ] )
     assert ( out, len( err ), status ) == ( 'x', 1048576, 0 )
+
+
+def testProbeDeadline():
+    client = Mock( dshell='bash' )
+    client.netCmd.return_value = ''
+    with patch( 'mininet.util.monotonic', create=True, side_effect=[ 0, .25, 2, 2 ] ), \
+         patch( 'mininet.util.sleep' ):
+        assert not waitListening( client, timeout=1 )
+    client.netCmd.assert_called_once()
+    assert float( client.netCmd.call_args.args[ 0 ].split()[ 1 ] ) == .75
