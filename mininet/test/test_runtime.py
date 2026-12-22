@@ -58,6 +58,22 @@ def testNodeRegistration():
         net.stop()
 
 
+def testFailedRouteChange():
+    net = Containernet( controller=None )
+    try:
+        h1 = net.addHost( 'h1' )
+        net.addLink( h1, net.addHost( 'h2' ) )
+        net.start()
+        h1.setDefaultRoute( 'via ' + net[ 'h2' ].IP() )
+        before = h1.cmd( 'ip route show default' )
+        assert before
+        with pytest.raises( RuntimeError ):
+            h1.setDefaultRoute( 'missing' )
+        assert h1.cmd( 'ip route show default' ) == before
+    finally:
+        net.stop()
+
+
 def testDockerUpdateFailure():
     host = object.__new__( Docker )
     host.name, host.dc = 'd1', {}

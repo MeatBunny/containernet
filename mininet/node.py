@@ -811,8 +811,10 @@ class Node:
             params = intf
         else:
             params = 'dev %s' % intf
-        # Do this in one line in case we're messing with the root namespace
-        self.netCmd( 'ip route del default; ip route add default', params )
+        cmd = [ 'ip', 'route', 'replace', 'default' ] + shlex.split( params )
+        _, err, code = self.netPexec( cmd )
+        if code:
+            raise RuntimeError( 'Cannot set default route: ' + err.strip() )
 
     # Convenience and configuration methods
 

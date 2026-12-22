@@ -24,6 +24,7 @@ TCIntf: interface with bandwidth limiting and delay via tc
 Link: basic link class for creating veth pairs
 """
 
+from ipaddress import ip_interface
 import os
 import re
 
@@ -32,6 +33,24 @@ from mininet.util import canonicalIntfName, makeIntfPair, removedAttr
 
 # Make pylint happy:
 # pylint: disable=too-many-arguments
+
+
+_REPLACE_IP = """
+family=$1 dev=$2 address=$3
+current=$(ip "$family" -o address show dev "$dev")
+if [ -z "$current" ]; then
+    exec ip address add "$address" dev "$dev"
+fi
+old=$(mktemp -d)
+trap 'rm -rf "$old"' EXIT
+ip "$family" address save dev "$dev" > "$old/addresses"
+ip "$family" route save table all dev "$dev" > "$old/routes"
+if ! ip "$family" address flush dev "$dev" || ! ip address add "$address" dev "$dev"; then
+    ip address restore < "$old/addresses"
+    ip route restore < "$old/routes"
+    exit 1
+fi
+"""
 
 
 class Intf:
@@ -95,23 +114,22 @@ class Intf:
         return output
 
     def setIP( self, ipstr, prefixLen=None, overwrite=True ):
-        """Set our IP address"""
-        # This is a sign that we should perhaps rethink our prefix
-        # mechanism and/or the way we specify IP addresses
-
-        # remove all old adresses (to remove side effects)
-        if overwrite:
-            self.cmd("ip", "address", "flush", "dev", self.name)
-        # add the new address
-        if '/' in ipstr:
-            self.ip, self.prefixLen = ipstr.split( '/' )
-            return self.cmd('ip', 'address', 'add', ipstr, 'dev', self.name)
-        else:
+        "Replace addresses of the same family, or add an address."
+        if '/' not in ipstr:
             if prefixLen is None:
-                raise Exception( 'No prefix length set for IP address %s'
-                                 % ( ipstr, ) )
-            self.ip, self.prefixLen = ipstr, prefixLen
-            return self.cmd('ip', 'address', 'add', '%s/%s' % (ipstr, prefixLen), 'dev', self.name)
+                raise ValueError( 'No prefix length set for IP address %s' % ipstr )
+            ipstr = '%s/%s' % ( ipstr, prefixLen )
+        addr = ip_interface( ipstr )
+        if overwrite:
+            cmd = [ 'sh', '-ec', _REPLACE_IP, 'setIP', '-%d' % addr.version,
+                    self.name, str( addr ) ]
+        else:
+            cmd = [ 'ip', 'address', 'add', str( addr ), 'dev', self.name ]
+        out, err, code = self.node.netPexec( cmd )
+        if code:
+            raise RuntimeError( '%s: %s' % ( self.name, err.strip() ) )
+        self.ip, self.prefixLen = str( addr.ip ), addr.network.prefixlen
+        return out
 
     def setMAC( self, macstr ):
         """Set the MAC address for an interface.
