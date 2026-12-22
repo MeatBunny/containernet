@@ -7,6 +7,22 @@ from mininet.net import Containernet
 from mininet.node import Host
 
 
+def testPrivateDirs( tmp_path, monkeypatch ):
+    net = Containernet( controller=None )
+    try:
+        with pytest.raises( ValueError, match='privateDirs' ):
+            net.addHost( 'h1', inNamespace=False, privateDirs=[ str( tmp_path ) ] )
+        with pytest.raises( RuntimeError, match='privateDirs' ):
+            net.addHost( 'h2', privateDirs=[ '/proc/invalid-directory' ] )
+        work = tmp_path / 'work'
+        work.mkdir()
+        monkeypatch.chdir( work )
+        host = net.addHost( 'h3', privateDirs=[ str( tmp_path ), str( tmp_path / 'second' ) ] )
+        assert host.netPexec( [ 'mountpoint', '-q', str( tmp_path / 'second' ) ] )[ 2 ] == 0
+    finally:
+        net.stop()
+
+
 def testNodeRegistration():
     net = Containernet( controller=None, ipBase='192.0.2.0/30' )
     try:

@@ -283,6 +283,8 @@ class Node:
         opts = '-cd' if mnopts is None else mnopts
         if self.inNamespace:
             opts += 'n'
+        elif self.privateDirs:
+            raise ValueError( '%s: privateDirs needs inNamespace' % self.name )
         cmd = self.mnexec() + [ opts ]
         if self.privatePids:
             if not self.inNamespace:
@@ -351,25 +353,28 @@ class Node:
     def mountPrivateDirs( self ):
         "mount private directories"
         # Avoid expanding a string into a list of chars
-        assert not isinstance( self.privateDirs, str )
+        if isinstance( self.privateDirs, str ):
+            raise ValueError( 'privateDirs must be a list' )
         for directory in self.privateDirs:
             if isinstance( directory, tuple ):
-                # mount given private directory
                 privateDir = directory[ 1 ] % self.__dict__
                 mountPoint = directory[ 0 ]
-                self.cmd( 'mkdir -p %s' % privateDir )
-                self.cmd( 'mkdir -p %s' % mountPoint )
-                self.cmd( 'mount --bind %s %s' %
-                               ( privateDir, mountPoint ) )
+                mkdir = [ 'mkdir', '-p', privateDir, mountPoint ]
+                mount = [ 'mount', '--bind', privateDir, mountPoint ]
             else:
-                # mount temporary filesystem on directory
-                self.cmd( 'mkdir -p %s' % directory )
-                self.cmd( 'mount -n -t tmpfs tmpfs %s' % directory )
+                mkdir = [ 'mkdir', '-p', directory ]
+                mount = [ 'mount', '-n', '-t', 'tmpfs', 'tmpfs', directory ]
+            # An earlier mount may have hidden the working directory.
+            cwd = '/' if all( map( os.path.isabs, mkdir[ 2: ] ) ) else None
+            for cmd in ( mkdir, mount ):
+                _, err, code = self.pexec( cmd, cwd=cwd )
+                if code:
+                    raise RuntimeError( 'privateDirs: %s: %s' % ( cmd, err ) )
 
     def unmountPrivateDirs( self ):
         "Unmount private directories even with a command on the shell."
         run = self.pexec if self.waiting else self.cmd
-        for directory in self.privateDirs:
+        for directory in reversed( self.privateDirs ):
             run( 'umount', directory[ 0 ] if isinstance( directory, tuple ) else directory )
 
     def _popen( self, cmd, process=Popen, **params ):
@@ -677,6 +682,8 @@ class Node:
 
     def netPexec( self, *args, **kwargs ):
         "pexec() for a command of the network setup: ip, tc or ethtool"
+        if self.privateDirs:
+            kwargs.setdefault( 'cwd', '/' )
         return self.pexec( *args, **kwargs )
 
     # Interface management, configuration, and routing
