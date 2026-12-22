@@ -2,12 +2,13 @@
 
 import os
 from shutil import which
+import socket
 import pytest
 
-from mininet.link import TCLink
+from mininet.link import OVSLink, TCLink
 from mininet.net import Mininet
 from mininet.node import Docker, OVSBridge
-from mininet.util import errFail
+from mininet.util import errFail, quietRun
 
 
 @pytest.fixture
@@ -59,6 +60,33 @@ def testClearLoss( net ):
     port.config( loss=0 )
     assert 'netem' not in port.tc( '%s qdisc show dev %s' )
     assert net.ping( timeout=1 ) == 0
+
+
+def testPatchDeletionKeepsDevice( net ):
+    errFail( 'ip link add cnpatch type dummy' )
+    try:
+        index = socket.if_nametoindex( 'cnpatch' )
+        link = net.addLink( net.addSwitch( 's1' ), net.addSwitch( 's2' ),
+                            cls=OVSLink, intfName1='cnpatch' )
+        net.delLink( link )
+        assert socket.if_nametoindex( 'cnpatch' ) == index
+        assert net[ 's1' ].intfNames() == [ 'lo' ]
+    finally:
+        quietRun( 'ip link del cnpatch' )
+
+
+def testLivePatch( net ):
+    left, right = net.addSwitch( 's1' ), net.addSwitch( 's2' )
+    net.addLink( net.addHost( 'h1' ), left )
+    net.addLink( net.addHost( 'h2' ), right )
+    net.start()
+    link = net.addLink( left, right, cls=OVSLink, port1=7, port2=8 )
+    assert errFail( 'ovs-vsctl get Interface s1-eth7 ofport' )[ 0 ].strip() == '7'
+    port = net.state()[ 'nodes' ][ 's1' ][ 'intfs' ][ -1 ]
+    assert port[ 'name' ] == 's1-eth7' and port[ 'up' ]
+    assert net.ping( timeout=2 ) == 0
+    net.delLink( link )
+    assert 's1-eth7' not in quietRun( 'ovs-vsctl list-ports s1' )
 
 
 @pytest.mark.parametrize( 'batch', [ False, True ] )

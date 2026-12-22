@@ -2016,8 +2016,10 @@ class OVSSwitch( Switch ):
 
     def attach( self, intf ):
         "Connect a data port"
-        self.vsctl( 'add-port', self.deployed_name, intf )
-        self.cmd( 'ip link set', intf, 'up' )
+        self.vsctl( 'add-port', self.deployed_name, intf, self.intfOpts( intf ),
+                    check=True )
+        if not isinstance( intf, OVSIntf ):
+            errFail( [ 'ip', 'link', 'set', str( intf ), 'up' ] )
         self.TCReapply( intf )
 
     def detach( self, intf ):

@@ -91,7 +91,7 @@ from mininet.node import ( Node, Docker, Host, OVSKernelSwitch,
                            DefaultController, Controller, OVSSwitch, createNode )
 from mininet.nodelib import NAT
 from mininet.vm import CloudHypervisor, MicroVM, QEMU, VM, VMIntf
-from mininet.link import Link, Intf
+from mininet.link import Link, Intf, OVSIntf
 from mininet.util import ( quietRun, errRun, errFail, fixLimits, numCores,
                            ensureRoot, macColonHex, netParse,
                            ipAdd, waitListening, checkLab, lockLab,
@@ -1210,8 +1210,8 @@ class Mininet:
             return { 'name': intf.name, 'mac': mac and mac.group( 1 ),
                      'ip': ip and ip.group( 1 ),
                      'prefixLen': ip and int( ip.group( 2 ) ),
-                     'up': bool( flags ) and
-                     'UP' in flags.group( 1 ).split( ',' ),
+                     'up': ( intf.isUp() if isinstance( intf, OVSIntf ) else
+                             bool( flags ) and 'UP' in flags.group( 1 ).split( ',' ) ),
                      'peer': peer and peer.name }
         nodes = {}
         for node in self.values():
