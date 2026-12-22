@@ -156,7 +156,12 @@ def exercise(backend, second):
         link = net.addLink(vm, switch, cls=TCLink, params1={'mtu': 1400})
         for node in (other, peer, host):
             net.addLink(switch, node)
+        nat = net.addNAT(inNamespace=True, ip='10.0.0.5/24')
         net.start()
+        assert f'default via {nat.IP()} ' in vm.cmd('ip route show default')
+        vm.setDefaultRoute('via 10.0.0.4')
+        assert 'default via 10.0.0.4 ' in vm.cmd('ip route show default')
+        assert not vm.netCmd('ip route show default')
         folders = [vm.directory, other.directory]
         groups = {Path(node.cgroupPath) for node in (vm, other, host)}
         assert len(groups) == 3 and peer.cgroupPath is switch.cgroupPath is None

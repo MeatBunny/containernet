@@ -389,6 +389,10 @@ class Mininet:
            inNamespace: create in a network namespace
            params: other NAT node params, notably:
                ip: used as default gateway address"""
+        if connect:
+            for host in self.hosts:
+                if isinstance( host, VM ):
+                    host.checkDefaultRoute()
         nat = self.addHost( name, cls=NAT, inNamespace=inNamespace,
                             subnet=self.ipBase, **params )
         # find first switch and create link
@@ -401,7 +405,7 @@ class Mininet:
             # Set the default route on hosts
             natIP = nat.params[ 'ip' ].split('/')[ 0 ]
             for host in self.hosts:
-                if not host.inNamespace:
+                if host is nat or not host.inNamespace:
                     continue
                 if self.built:
                     host.setDefaultRoute( 'via %s' % natIP )

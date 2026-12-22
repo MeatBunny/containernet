@@ -73,6 +73,41 @@ def testGuestInterfaces( guest ):
     vm._checkedGuest.assert_not_called()
 
 
+def testDefaultRoute( guest ):
+    vm, _, _ = guest
+    vm.agent = True
+    vm.setDefaultRoute( 'via 192.0.2.254' )
+    assert vm._checkedGuest.call_args.args[ 0 ] == [
+        'ip', 'route', 'replace', 'default', 'via', '192.0.2.254' ]
+    vm.process, vm.agent, vm.seed = None, False, True
+    vm.setDefaultRoute( 'via 192.0.2.1' )
+    nics = [ dict( id='nic0', mac='02:00:00:00:00:01', mtu=1500, ip='192.0.2.2/24' ) ]
+    files = seedFiles( vm.name, nics, gateway=vm.gateway )
+    nic = json.loads( files[ 'network-config' ] )[ 'ethernets' ][ 'nic0' ]
+    assert nic[ 'routes' ] == [ dict( to='0.0.0.0/0', via='192.0.2.1' ) ]
+    nics[ 0 ][ 'managed' ] = False
+    with pytest.raises( ValueError, match='No managed' ):
+        seedFiles( vm.name, nics, gateway=vm.gateway )
+    vm.seed = False
+    with pytest.raises( NotImplementedError ):
+        vm.setDefaultRoute( 'via 192.0.2.1' )
+
+
+def testUnsupportedNAT( guest ):
+    from mininet.net import Containernet
+    vm, _, _ = guest
+    vm.agent, vm.seed = False, True
+    net = Containernet( controller=None )
+    net.hosts.append( vm )
+    try:
+        with pytest.raises( NotImplementedError ):
+            net.addNAT()
+        assert 'nat0' not in net
+    finally:
+        net.hosts.remove( vm )
+        net.stop()
+
+
 @pytest.mark.parametrize( 'overwrite', [ True, False ] )
 def testReaddress( guest, overwrite ):
     vm, intf, rpc = guest

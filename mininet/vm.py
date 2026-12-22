@@ -299,7 +299,7 @@ def _rpc( sock, deadline, operation, arguments=None ):
 
 
 def seedFiles( hostname, interfaces, username=None, sshKeys=(), agent=True,
-               backend='cloud-hypervisor' ):
+               backend='cloud-hypervisor', gateway=None ):
     "Build JSON (a YAML subset) for NoCloud, with addresses matched by MAC."
     meta = { 'instance-id': str( uuid.uuid4() ), 'local-hostname': hostname }
     user = { 'hostname': hostname }
@@ -321,11 +321,17 @@ def seedFiles( hostname, interfaces, username=None, sshKeys=(), agent=True,
             continue
         config = { 'match': { 'macaddress': nic[ 'mac' ] }, 'mtu': nic[ 'mtu' ] }
         if nic.get( 'ip' ):
-            config[ 'addresses' ] = [ str( ipaddress.ip_interface( nic[ 'ip' ] ) ) ]
+            address = ipaddress.ip_interface( nic[ 'ip' ] )
+            config[ 'addresses' ] = [ str( address ) ]
+            if gateway and gateway in address.network:
+                config[ 'routes' ] = [ { 'to': '0.0.0.0/0', 'via': str( gateway ) } ]
+                gateway = None
         else:
             config[ 'dhcp4' ] = True
             config[ 'optional' ] = True
         ethernets[ nic[ 'id' ] ] = config
+    if gateway:
+        raise ValueError( 'No managed VM address on the subnet of %s' % gateway )
     return { 'meta-data': json.dumps( meta ).encode(),
              'user-data': b'#cloud-config\n' + json.dumps( user ).encode(),
              'network-config': json.dumps( dict( version=2, ethernets=ethernets ) ).encode() }
@@ -401,6 +407,7 @@ class VM( Node ):
        guest and the host side of the link use separate command paths."""
 
     autoIP = False
+    gateway = None
     kernel = initramfs = None
     guestTimeout, guestShell = '/usr/bin/timeout', '/bin/sh'
 
@@ -482,10 +489,28 @@ class VM( Node ):
             sleep( min( .1, max( 0, deadline - monotonic() ) ) )
         raise TimeoutError( '%s timed out waiting for %s. %s' % ( self.name, description, reason ) )
 
-    def config( self, **params ):
-        "Guest addresses are set at boot. Only bring up loopback here."
+    def config( self, defaultRoute=None, **params ):
+        "Guest addresses and the default route are applied at boot."
         self._net( 'ip', 'link', 'set', 'lo', 'up' )
+        if defaultRoute is not None:
+            self.setDefaultRoute( defaultRoute )
         return {}
+
+    def checkDefaultRoute( self ):
+        "Check guest support before adding a NAT or changing other hosts."
+        if self.windows or not ( self.agent or ( not self.process and self.seed is True ) ):
+            raise NotImplementedError( 'VM default routes require Linux with a generated seed or guest agent' )
+
+    def setDefaultRoute( self, intf=None ):
+        "Route via an IPv4 gateway in the guest, never in its namespace holder."
+        self.checkDefaultRoute()
+        if not isinstance( intf, str ) or not intf.startswith( 'via ' ):
+            raise ValueError( 'Expected a VM default route of the form via <IPv4 address>' )
+        gateway = ipaddress.IPv4Address( intf[ 4: ] )
+        if self.process:
+            self._checkedGuest( [ 'ip', 'route', 'replace', 'default', 'via', str( gateway ) ],
+                                monotonic() + self.commandTimeout )
+        self.gateway = gateway
 
     def _net( self, *cmd ):
         timeout = 10
@@ -716,7 +741,8 @@ class VM( Node ):
         seed = self.seed
         if seed is True:
             seed = directory / 'seed.img'
-            files = seedFiles( self.name, nics, self.username, self.sshKeys, self.agent, self.backend )
+            files = seedFiles( self.name, nics, self.username, self.sshKeys, self.agent, self.backend,
+                               self.gateway )
             writeFatDisk( seed, files )
         return self._launch( nics, seed )
 
@@ -759,6 +785,9 @@ class VM( Node ):
             if self.agent and ( self.windows or self.seed is not True ):
                 for intf in self.intfList():
                     self._configureNIC( intf, deadline )
+                if self.gateway:
+                    self._checkedGuest( [ 'ip', 'route', 'replace', 'default', 'via', str( self.gateway ) ],
+                                        deadline )
         except BaseException:
             self.shutdown( graceful=False )
             raise

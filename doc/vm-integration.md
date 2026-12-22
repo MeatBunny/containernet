@@ -320,6 +320,11 @@ on the VM side of `addLink(vm, switch, ...)`, or `params2` when the VM
 is second. Set `mtu` in the same dictionary. Use `addr1` or `addr2`
 to specify a fixed MAC. Cloud-init matches NICs by MAC.
 
+For a Linux guest, `net.addNAT()` and `defaultRoute='via 10.0.0.254'`
+set an IPv4 default route. A generated seed needs a managed static address
+on the gateway's subnet. Other seeds and live changes require the guest
+agent. Configure Windows routes inside the guest.
+
 Each veth redirects ingress to its tap and vice versa. The namespace
 veth never needs the guest IP. Root queue disciplines remain available
 for `TCLink`, including later changes. `configLinkStatus()` interrupts
