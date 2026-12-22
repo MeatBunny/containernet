@@ -1733,12 +1733,12 @@ class Docker ( Host ):
 
         # docker-py does not send a value that is None or 0, so do not
         # record or send such a value
-        self.resources.update({res: val for res, val in kwargs.items() if val})
-        resources_filtered = {res: self.resources[res] for res in self.resources if self.resources[res]}
+        resources_filtered = {res: val for res, val in kwargs.items() if val}
         # No limit: no update call
         if resources_filtered:
             debug("{1}: update resources {0}\n".format(resources_filtered, self.name))
             self.dcli.update_container(self.dc, **resources_filtered)
+            self.resources.update(resources_filtered)
 
     def updateCpuLimit(self, cpu_quota=None, cpu_period=-1, cpu_shares=-1, cores=None):
         """

@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from mininet.net import Containernet
-from mininet.node import Host
+from mininet.node import Docker, Host
 from mininet.util import LabInUse, errRun, lockLab, waitListening
 
 
@@ -56,6 +56,20 @@ def testNodeRegistration():
         net.delHost( host )
     finally:
         net.stop()
+
+
+def testDockerUpdateFailure():
+    host = object.__new__( Docker )
+    host.name, host.dc = 'd1', {}
+    host.resources = dict( cpu_shares=512 )
+    host.dcli = Mock()
+    update = host.dcli.update_container
+    update.side_effect = [ ValueError, None ]
+    with pytest.raises( ValueError ):
+        host.update_resources( cpu_shares=-2 )
+    host.update_resources( mem_limit='100m' )
+    assert host.resources == dict( cpu_shares=512, mem_limit='100m' )
+    assert update.call_args.kwargs.get( 'cpu_shares', 512 ) == 512
 
 
 def testErrRunDrainsBothPipes():
