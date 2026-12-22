@@ -89,12 +89,16 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from fcntl import LOCK_EX, LOCK_NB, flock
+from functools import partial
 from ipaddress import ip_address, ip_interface, ip_network
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -107,7 +111,8 @@ from mininet.log import info, setLogLevel
 from mininet.net import Containernet
 from mininet.node import Node, OVSBridge
 from mininet.nodelib import NAT, LinuxRouter
-from mininet.util import ensureRoot, errFail, errRun, quietRun
+from mininet.teardown import attempt, checked, raiseFailures
+from mininet.util import deleteLink, ensureRoot, errFail, errRun, quietRun
 from mininet.vm import writeFatDisk
 
 HERE = os.path.dirname( os.path.abspath( __file__ ) )
@@ -724,15 +729,22 @@ def podman():
 
 
 def compose( *args, src=HERE, **kwargs ):
-    """Run docker compose on the Compose example with the override of the
-       lab. With Podman, up makes the network of the override first, and
-       down removes it and its bridge after."""
-    if podman() and args[ 0 ] == 'up':
+    "Run Docker Compose with the override of the lab."
+    subprocess.check_call( [ 'docker', 'compose', '-p', PROJECT, '-f',
+                             'compose.yaml', '-f', 'internetinabox.yaml' ]
+                           + list( args ),
+                           cwd=os.path.join( src, 'compose_network' ),
+                           **kwargs )
+
+
+def startCompose( cleanup, sealed=False, src=HERE ):
+    "Arrange cleanup also for a partially completed compose up."
+    if podman():
         # Podman puts the gateway on the bridge, its Docker API drops
         # inhibit_ipv4: a network on a bridge of ours that Podman leaves
         # alone, with the labels of Compose and the IPAM of the override
         app = ip_interface( segments( 'appgw' )[ APPSWITCH ][ 0 ] )
-        plain( APPBRIDGE )
+        plain( APPBRIDGE, cleanup )
         errFail( [ 'docker', 'network', 'create', '--interface-name',
                    APPBRIDGE, '--opt', 'mode=unmanaged', '--disable-dns',
                    '--subnet', str( app.network ), '--ip-range',
@@ -740,17 +752,14 @@ def compose( *args, src=HERE, **kwargs ):
                    str( app.ip ), '--label', 'com.docker.compose.project=' +
                    PROJECT, '--label', 'com.docker.compose.network=default',
                    APP ] )
-    try:
-        subprocess.check_call( [ 'docker', 'compose', '-p', PROJECT, '-f',
-                                 'compose.yaml', '-f', 'internetinabox.yaml' ]
-                               + list( args ),
-                               cwd=os.path.join( src, 'compose_network' ),
-                               **kwargs )
-    finally:
-        if podman() and args[ 0 ] == 'down':
-            # docker compose removes the network, podman-compose does not
-            quietRun( 'docker network rm ' + APP )
-            quietRun( 'ip link del ' + APPBRIDGE )
+
+        @cleanup.callback
+        def removePodmanNetwork():
+            networks = checked( [ 'docker', 'network', 'ls', '--format', '{{.Name}}' ] )
+            if APP in networks.splitlines():
+                checked( [ 'docker', 'network', 'rm', APP ] )
+    cleanup.callback( compose, 'down', '-t', '1', src=src, start_new_session=True )
+    compose( 'up', '--no-start' if sealed else '-d', src=src, start_new_session=True )
 
 
 def guard( app, devs ):
@@ -771,7 +780,7 @@ def guard( app, devs ):
                              % ( dev, values[ 1 ] ) )
 
 
-def build( bridges, app, src=HERE, sealed=False ):
+def build( bridges, app, src=HERE, sealed=False, lock=None ):
     """Build and start the lab.
        bridges: the bridges of the libvirt networks, in the order of
        LIBVIRT
@@ -782,12 +791,15 @@ def build( bridges, app, src=HERE, sealed=False ):
        returns: the running Containernet"""
     if not os.access( '/dev/kvm', os.R_OK | os.W_OK ):
         raise RuntimeError( 'OpenWrt needs /dev/kvm. Enable nested KVM in a VM.' )
-    root = image( src )
-    gateway = openwrt( src )
     # The lab links are the only network of a container, unless
     # addDocker() sets network_mode itself
     net = Containernet( controller=None, dockerNetMode='none' )
+    net.boxCleanup = ExitStack()
     try:
+        if lock is None:
+            net.boxCleanup.enter_context( labLock() )
+        root = image( src )
+        gateway = openwrt( src )
         with TemporaryDirectory( dir=ROOTS ) as tmp:
             gateway[ 'seed' ] = Path( tmp, 'seed.img' )
             writeFatDisk( gateway[ 'seed' ], openwrtSeed() )
@@ -802,6 +814,7 @@ def build( bridges, app, src=HERE, sealed=False ):
         # An attachment after the start
         net.addExternal( app, APPSWITCH )
         guard( app, list( net.externals ) + [ 'uplinknat-eth0' ] )
+        net.boxCleanup.callback( unaccept )
         accept( net.externals )
         configure( net )
     except BaseException:
@@ -855,6 +868,7 @@ def addNodes( net, bridges, root, sealed, gateway ):
         bridge = bridges[ [ s for _, _, s in LIBVIRT ].index( switch ) ]
         errFail( 'ip link add {0}-eth0 address {1} type veth peer name '
                  '{0}-br'.format( name, mac ) )
+        trackDevice( net.boxCleanup, name + '-br' )
         Intf( name + '-eth0', node=pc )
         errFail( 'ip link set %s-br master %s up' % ( name, bridge ) )
     exitNet = [ v4 for a, _, v4, _ in LINKS if a == 'uplinknat' ][ 0 ]
@@ -928,7 +942,7 @@ def accept( bridges ):
     for ipt in 'iptables', 'ip6tables':
         conf = '/proc/sys/net/bridge/bridge-nf-call-' + ipt
         calls = os.path.exists( conf ) and open( conf ).read().strip() == '1'
-        saved = quietRun( ipt + '-save', shell=True )
+        saved = checked( [ ipt + '-save' ] )
         rules = [ ( 'filter', 'FORWARD -i %s -o %s' % ( b, b ) )
                   for b in bridges ]
         if ipt == 'iptables':
@@ -937,7 +951,7 @@ def accept( bridges ):
         for table, rule in rules:
             rule += ' -m comment --comment internetinabox -j ACCEPT'
             if calls and '-A ' + rule not in saved and '*' + table in saved:
-                quietRun( '%s -t %s -I %s' % ( ipt, table, rule ) )
+                checked( [ ipt, '-t', table, '-I', *shlex.split( rule ) ] )
 
 
 def seal( bridges ):
@@ -961,34 +975,35 @@ def seal( bridges ):
 def unaccept():
     """Remove each rule of accept(), also of a bridge that the lab no
        longer holds: net.stop() forgets the attached bridges"""
+    errors = []
     for ipt in 'iptables', 'ip6tables':
         table = None
-        for line in quietRun( ipt + '-save', shell=True ).splitlines():
+        saved = attempt( errors, checked, [ ipt + '-save' ] )
+        for line in ( saved or '' ).splitlines():
             if line.startswith( '*' ):
                 table = line[ 1: ]
-            elif ( line.startswith( '-A ' ) and
-                   '--comment internetinabox ' in line ):
-                quietRun( '%s -t %s -D %s' % ( ipt, table, line[ 3: ] ) )
+            elif line.startswith( '-A ' ) and 'internetinabox' in line:
+                rule = shlex.split( line )[ 1: ]
+                if '--comment' in rule and rule[ rule.index( '--comment' ) + 1 ] == 'internetinabox':
+                    attempt( errors, checked, [ ipt, '-t', table, '-D', *rule ] )
+    raiseFailures( errors )
 
 
 def stop( net ):
     """Stop the lab, also after a signal: end the command that the signal
        left in a shell, net.stop(), remove the rules of accept(). No signal
        stops the stop or one of its commands."""
-    with shielded():
-        for node in net.values():
-            if node.shell and node.waiting:
-                node.sendInt()
-                end = time.time() + 10
-                while node.waiting and time.time() < end:
-                    node.monitor( timeoutms=1000 )
-                node.waiting = False
-        net.stop()
-        # The end of the link of a home PC on this machine. It would go
-        # with the container, but the kernel removes it later.
-        for name in PCS:
-            quietRun( 'ip link del %s-br' % name )
-        unaccept()
+    with shielded(), net.boxCleanup:
+        try:
+            for node in net.values():
+                if node.shell and node.waiting:
+                    node.sendInt()
+                    end = time.time() + 10
+                    while node.waiting and time.time() < end:
+                        node.monitor( timeoutms=1000 )
+                    node.waiting = False
+        finally:
+            net.stop()
 
 
 def configure( net ):
@@ -1356,16 +1371,43 @@ def virsh( *args, **kwargs ):
                             **kwargs )
 
 
+def removeNetwork( action, name ):
+    "A network that already disappeared has nothing left to stop."
+    cmd = [ 'virsh', '-c', 'qemu:///system' ]
+    args = [ '--all' ] if action == 'net-undefine' else []
+    if name in checked( cmd + [ 'net-list', '--name', *args ] ).splitlines():
+        subprocess.check_call( cmd + [ action, name ], start_new_session=True )
+
+
 def leave( signum, _frame ):
     "SIGTERM and SIGHUP: stop all, as Ctrl-C does"
     sys.exit( 'internetinabox: stopped by signal %d' % signum )
 
 
-def plain( bridge ):
+@contextmanager
+def labLock():
+    """The example shares device names and a Compose project across labs.
+       The lock is a file that only root can open, as in lockLab()."""
+    with open( '/proc/1/root/run/containernet-internetinabox.lock', 'w',
+               opener=partial( os.open, mode=0o600 ) ) as lock:
+        try:
+            flock( lock, LOCK_EX | LOCK_NB )
+        except BlockingIOError:
+            sys.exit( 'internetinabox: another instance is running' )
+        yield lock
+
+
+def trackDevice( cleanup, name ):
+    "The kernel may have removed the device and another may reuse its name."
+    cleanup.callback( deleteLink, name, index=str( socket.if_nametoindex( name ) ) )
+
+
+def plain( bridge, cleanup ):
     """A plain Linux bridge in place of a libvirt network, as libvirt makes
        it for a network without an address: no address and no IPv6 of the
        host on it. accept() adds its forwarding rules."""
     errFail( 'ip link add %s type bridge' % bridge )
+    trackDevice( cleanup, bridge )
     errFail( 'sysctl -qw net.ipv6.conf.{0}.disable_ipv6=1 '
              'net.ipv6.conf.{0}.accept_ra=0 net.ipv6.conf.{0}.autoconf=0'
              .format( bridge ) )
@@ -1386,9 +1428,14 @@ def main():
                          'reaches the real internet or this machine. See '
                          'doc/internetinabox.md.' )
     args = parser.parse_args()
-    libvirt, sealed = args.libvirt, args.sealed
     setLogLevel( 'info' )
     ensureRoot()
+    with labLock() as lock:
+        run( args.libvirt, args.sealed, lock )
+
+
+def run( libvirt, sealed, lock ):
+    "Hold the example lock from the first check to the end of cleanup."
     mirrors()
     if libvirt and not shutil.which( 'virsh' ):
         sys.exit( 'internetinabox: --libvirt needs libvirt, virsh is '
@@ -1434,15 +1481,15 @@ def main():
             sys.exit( 'internetinabox: the libvirt network %s exists. '
                       'Remove it with: virsh net-destroy %s; virsh '
                       'net-undefine %s' % ( name, name, name ) )
-    # With Podman, compose() makes the network of the Compose project, and
-    # a SIGKILL leaves it
-    if podman() and not subprocess.call( [ 'docker', 'network', 'inspect',
-                                           APP ], stdout=subprocess.DEVNULL,
-                                         stderr=subprocess.DEVNULL ):
+    if not subprocess.call( [ 'docker', 'network', 'inspect', APP ],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL ):
         sys.exit( 'internetinabox: the Docker network %s exists. Remove it '
                   'with: docker network rm %s%s' % (
                       APP, APP, '; ip link del ' + APPBRIDGE if os.path.exists(
                           '/sys/class/net/' + APPBRIDGE ) else '' ) )
+    if errFail( [ 'docker', 'ps', '-aq', '--filter',
+                  'label=com.docker.compose.project=' + PROJECT ] )[ 0 ].strip():
+        sys.exit( 'internetinabox: the Compose project %s already exists' % PROJECT )
     # A SIGKILL of --sealed leaves the table: it would seal the bridges of
     # the next lab, also without --sealed
     if shutil.which( 'nft' ) and not subprocess.call(
@@ -1452,61 +1499,53 @@ def main():
                   'Remove it with: nft delete table bridge %s'
                   % ( SEAL, SEAL ) )
     # Also with --libvirt: net-start fails on a bridge that exists. With
-    # Podman, compose() makes the bridge of the Compose network.
-    for bridge in [ b for _, b, _ in LIBVIRT ] + (
-            [ APPBRIDGE ] if podman() else [] ):
+    # Podman, startCompose() makes the bridge of the Compose network.
+    for bridge in [ b for _, b, _ in LIBVIRT ] + [ APPBRIDGE ]:
         if os.path.exists( '/sys/class/net/' + bridge ):
             sys.exit( 'internetinabox: the device %s exists. Remove it '
                       'with: ip link del %s' % ( bridge, bridge ) )
-    made = []
+    cleanup = ExitStack()
+    table = False
     try:
         if sealed:
             info( '*** --sealed: the lab has no path to the real internet\n' )
         for name, bridge, _ in LIBVIRT:
-            if not libvirt:
-                made.append( bridge )
-                plain( bridge )
-                continue
-            xml = ( "<network ipv6='yes'><name>%s</name><bridge name='%s' "
-                    "stp='on' delay='0'/></network>" % ( name, bridge ) )
-            subprocess.run( [ 'virsh', '-c', 'qemu:///system', 'net-define',
-                              '/dev/stdin' ], input=xml, check=True,
-                            universal_newlines=True )
-            made.append( name )
-            if virsh( 'net-start', name ):
-                raise Exception( 'internetinabox: virsh net-start %s failed'
-                                 % name )
+            with deferred():
+                if not libvirt:
+                    plain( bridge, cleanup )
+                    continue
+                xml = ( "<network ipv6='yes'><name>%s</name><bridge name='%s' "
+                        "stp='on' delay='0'/></network>" % ( name, bridge ) )
+                subprocess.run( [ 'virsh', '-c', 'qemu:///system', 'net-define',
+                                  '/dev/stdin' ], input=xml, check=True,
+                                universal_newlines=True, start_new_session=True )
+                cleanup.callback( removeNetwork, 'net-undefine', name )
+                if virsh( 'net-start', name, start_new_session=True ):
+                    raise Exception( 'internetinabox: virsh net-start %s failed'
+                                     % name )
+                cleanup.callback( removeNetwork, 'net-destroy', name )
         # A stopped compose up can leave a container that compose down
         # does not see: compose up ends before a signal acts. Sealed, the
         # services start after the seal of their bridge.
         with deferred():
-            compose( 'up', '--no-start' if sealed else '-d',
-                     start_new_session=True )
+            startCompose( cleanup, sealed )
             if sealed:
                 seal( [ b for _, b, _ in LIBVIRT ] + [ APPBRIDGE ] )
+                table = True
                 compose( 'start', start_new_session=True )
         net = build( [ bridge for _, bridge, _ in LIBVIRT ], APP,
-                     sealed=sealed )
-        try:
-            CLI( net )
-        finally:
-            stop( net )
+                     sealed=sealed, lock=lock )
+        cleanup.callback( stop, net )
+        CLI( net )
     finally:
-        # docker compose handles Ctrl-C itself, so it and virsh get a
-        # session without the terminal
+        # Keep the seal until the containers and bridges have stopped.
         with shielded():
             try:
-                compose( 'down', '-t', '1', start_new_session=True )
+                cleanup.close()
             finally:
-                for name in made:
-                    if not libvirt:
-                        quietRun( 'ip link del ' + name )
-                        continue
-                    virsh( 'net-destroy', name, stderr=subprocess.DEVNULL,
-                           start_new_session=True )
-                    virsh( 'net-undefine', name, start_new_session=True )
-                if sealed:
-                    quietRun( 'nft delete table bridge ' + SEAL )
+                if table:
+                    if 'table bridge ' + SEAL in checked( [ 'nft', 'list', 'tables' ] ).splitlines():
+                        checked( [ 'nft', 'delete', 'table', 'bridge', SEAL ] )
 
 
 if __name__ == '__main__':

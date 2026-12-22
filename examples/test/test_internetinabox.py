@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from ipaddress import ip_address, ip_interface, ip_network
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -496,6 +496,67 @@ def hostState():
     return state
 
 
+def testStopBeforePCs():
+    "A failed build before the PC links exist owns no such devices."
+    net = Mock( boxCleanup=ExitStack() )
+    net.values.return_value = []
+    link = next( iter( PCS ) ) + '-br'
+    sh( 'ip link add %s type dummy' % link )
+    try:
+        index = socket.if_nametoindex( link )
+        stop( net )
+        assert socket.if_nametoindex( link ) == index
+    finally:
+        subprocess.call( [ 'ip', 'link', 'del', link ], stderr=subprocess.DEVNULL )
+    net.stop.assert_called_once()
+
+
+def testBridgeCleanup():
+    "A failed bridge setup releases its own device and leaves a replacement alone."
+    bridge = BRIDGES[ 0 ]
+    try:
+        with pytest.raises( RuntimeError ), ExitStack() as cleanup:
+            box.plain( bridge, cleanup )
+            raise RuntimeError( 'interrupted' )
+        assert not os.path.exists( '/sys/class/net/' + bridge )
+        with ExitStack() as cleanup:
+            box.plain( bridge, cleanup )
+            sh( 'ip link del ' + bridge )
+            sh( 'ip link add %s type dummy' % bridge )
+            index = socket.if_nametoindex( bridge )
+        assert socket.if_nametoindex( bridge ) == index
+    finally:
+        subprocess.call( [ 'ip', 'link', 'del', bridge ], stderr=subprocess.DEVNULL )
+
+
+@pytest.mark.parametrize( 'program', [ 'ip', 'iptables' ] )
+def testTeardownErrors( tmp_path, monkeypatch, program ):
+    "Each cleanup step reports its failure, and unaccept() goes on after one"
+    bridge = BRIDGES[ 0 ]
+    rule = [ 'FORWARD', '-i', bridge, '-m', 'comment', '--comment',
+             'internetinabox', '-j', 'ACCEPT' ]
+    try:
+        remove = ExitStack()
+        if program == 'ip':
+            box.plain( bridge, remove )
+        else:
+            for ipt in 'iptables', 'ip6tables':
+                subprocess.check_call( [ ipt, '-I', *rule ] )
+            remove.callback( box.unaccept )
+        tool = tmp_path / program
+        tool.write_text( '#!/bin/sh\necho refused >&2\nexit 17\n' )
+        tool.chmod( 0o755 )
+        with monkeypatch.context() as env:
+            env.setenv( 'PATH', str( tmp_path ) + ':' + os.environ[ 'PATH' ] )
+            with pytest.raises( RuntimeError, match='refused' ):
+                remove.close()
+        assert 'internetinabox' not in subprocess.check_output( [ 'ip6tables-save' ], text=True )
+    finally:
+        for cmd in ( [ 'ip', 'link', 'del', bridge ], [ 'iptables', '-D', *rule ],
+                     [ 'ip6tables', '-D', *rule ] ):
+            subprocess.call( cmd, stderr=subprocess.DEVNULL )
+
+
 def testLeaseProbeFailure():
     pc = Mock()
     pc.pexec.return_value = ( '', 'container stopped', 1 )
@@ -558,6 +619,7 @@ class testInternetinabox( unittest.TestCase ):
 
     net = None
     cli = None
+    project = None
     maxDiff = None
 
     def setUp( self ):
@@ -585,7 +647,8 @@ class testInternetinabox( unittest.TestCase ):
         for name, br in zip( VMS, BRIDGES ):
             vm( name )
             sh( 'ip link set %s master %s' % ( name, br ) )
-        compose( 'up', '-d', src=SRC )
+        self.project = ExitStack()
+        box.startCompose( self.project, src=SRC )
 
     def tearDown( self ):
         if self.net:
@@ -598,8 +661,12 @@ class testInternetinabox( unittest.TestCase ):
                 self.cli.expect( pexpect.EOF, timeout=300 )
             self.cli.close()
             self.cli = None
-        compose( 'down', '-t', '1', src=SRC, stdout=subprocess.DEVNULL,
-                 stderr=subprocess.DEVNULL )
+        if self.project:
+            self.project.close()
+            self.project = None
+        else:
+            compose( 'down', '-t', '1', src=SRC, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL )
         for name in VMS:
             subprocess.call( 'ip netns del %s; ip link del %s' % ( name, name ),
                              shell=True, stderr=subprocess.DEVNULL )
@@ -2036,11 +2103,9 @@ class testInternetinabox( unittest.TestCase ):
                                    % var, out )
 
     def testLeftoverNetwork( self ):
-        """With Podman, the network of the Compose project that a SIGKILL
+        """The network of the Compose project that a SIGKILL
            left ends the example with exit code 1 and the command that
            removes it, before it makes anything"""
-        if not podman():
-            self.skipTest( 'docker compose of Docker removes the network' )
         sh( 'docker network create ' + APP )
         self.addCleanup( subprocess.call, [ 'docker', 'network', 'rm', APP ],
                          stdout=subprocess.DEVNULL )
@@ -2048,6 +2113,33 @@ class testInternetinabox( unittest.TestCase ):
         self.assertEqual( rc, 1, out )
         self.assertIn( 'the Docker network %s exists. Remove it with: docker '
                        'network rm %s' % ( APP, APP ), out )
+        for _, bridge, _ in LIBVIRT:
+            self.assertFalse( os.path.exists( '/sys/class/net/' + bridge ) )
+
+    def testForeignLock( self ):
+        "A user without privileges can neither hold nor imitate the lock."
+        user = dict( user='nobody', group='nogroup', extra_groups=[], cwd='/',
+                     text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                     stderr=subprocess.PIPE )
+        code = ( 'import socket; s = socket.socket( socket.AF_UNIX, socket.SOCK_DGRAM ); '
+                 's.bind( "\\0containernet-internetinabox" ); '
+                 'print( "ready", flush=True ); input()' )
+        with subprocess.Popen( [ '/usr/bin/python3', '-Ic', code ], **user ) as other:
+            self.assertEqual( other.stdout.readline(), 'ready\n' )
+            try:
+                with box.labLock(), subprocess.Popen(
+                        [ 'flock', '-n', '/run/containernet-internetinabox.lock',
+                          'true' ], **user ) as flock:
+                    self.assertIn( 'Permission denied', flock.communicate()[ 1 ] )
+            finally:
+                other.communicate( '\n' )
+
+    def testConcurrentStart( self ):
+        "A second start is refused even before the first creates a bridge."
+        with box.labLock():
+            rc, out = self.example( {} )
+        self.assertEqual( rc, 1, out )
+        self.assertIn( 'another instance is running', out )
         for _, bridge, _ in LIBVIRT:
             self.assertFalse( os.path.exists( '/sys/class/net/' + bridge ) )
 

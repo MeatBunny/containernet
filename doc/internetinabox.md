@@ -53,7 +53,7 @@ These features of Containernet are part of the lab:
 - Docker Compose, the command `docker compose`. Without it, the example ends with a message. With Podman, `docker compose` runs `podman-compose`, which the playbook installs from PyPI in a venv of its own and sets as the Compose of Podman, see [podman.md](podman.md#install).
 - The command `pivot_root` for the routers. The playbook installs it with the package `util-linux-extra`. Without it, the example ends with a message.
 - Docker 28.0 or later, or Podman. The tests use the current release of Docker CE. An older Docker lacks the security option `writable-cgroups=true` of the rented server, and the start of the lab fails with `invalid --security-opt 2: "writable-cgroups=true"`. `docker.io` of Debian 13, which the playbook installs with `-e docker_source=distribution`, is Docker 26.1.5: the example does not run with it. With Podman, the tests passed with `podman-compose` 1.6.0 and Podman 5.7.0 on Ubuntu 26.04, Podman 5.8.10 on Kali and on Debian Testing, an unofficial system, and Podman 6.1.4 on Rocky Linux 10, an unofficial system, with SELinux in the mode enforcing and firewalld running. Podman needs Podman 5.7.0 or later, see [podman.md](podman.md#requirements).
-- No devices with the names `cnet-home0`, `cnet-cgn0` and `cnet-cloud0`, with Podman also `cnet-inetbox0`. With `--libvirt`, also no libvirt networks with the names `cnet-home`, `cnet-cgn` and `cnet-cloud`.
+- Keep the names `cnet-home0`, `cnet-cgn0`, `cnet-cloud0` and `cnet-inetbox0` free for the bridges. The example also needs the Compose project name `internetinabox` and network name `internetinabox_default`. With `--libvirt`, keep the libvirt network names `cnet-home`, `cnet-cgn` and `cnet-cloud` free.
 
 The lab needs a machine of at least this size:
 
@@ -825,8 +825,9 @@ That happens for example after SIGKILL or a power loss.
 
 - The plain bridges, or the libvirt networks of `--libvirt`. The next start refuses to run and names them.
 - The table `bridge internetinabox` of nftables of `--sealed`. The next start refuses to run and names it.
-- The NAT rules of `uplinknat` in iptables. `mn -c` does not remove them. A later normal stop of the example removes them.
-- The value 1 of `net.ipv4.ip_forward`. `uplinknat` sets it. A machine with Docker has the value 1 anyway.
+- The NAT rules of `uplinknat` in iptables. `mn -c` removes them.
+- The value 1 of `net.ipv4.ip_forward`. `mn -c` puts back the value from before `uplinknat`. That is 1 too, because Docker sets it when it makes the Compose network.
+- With `br_netfilter`, the rules with the comment `internetinabox` in iptables and ip6tables (see [The Compose network](#the-compose-network)). `mn -c` does not remove them.
 - The Compose project. With Podman, also the network `internetinabox_default` and its bridge `cnet-inetbox0`.
 - The lab containers and switches.
 
@@ -845,8 +846,10 @@ sudo virsh net-destroy cnet-cgn; sudo virsh net-undefine cnet-cgn
 sudo virsh net-destroy cnet-cloud; sudo virsh net-undefine cnet-cloud
 (cd examples/compose_network && sudo docker compose -p internetinabox -f compose.yaml -f internetinabox.yaml down)
 sudo venv/bin/mn -c
+sudo venv/bin/python3 -c 'from mininet.examples.internetinabox import unaccept; unaccept()'
 ```
 
+The last command removes the rules with the comment `internetinabox`.
 `podman-compose` needs the two files for `down`, Docker Compose finds the project by its name.
 With Podman, these commands remove the network and its bridge:
 
