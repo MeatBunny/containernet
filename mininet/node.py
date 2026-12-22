@@ -421,8 +421,8 @@ class Node:
         """Buffered read from node, potentially blocking.
            size: maximum number of characters to return"""
         count = len( self.readbuf )
-        if count < size:
-            data = os.read( self.stdout.fileno(), size - count )  # This line blocks if you try to reuse the shell
+        if not count:
+            data = os.read( self.stdout.fileno(), size )
             if not data:
                 # A pty does not end. The socket of a Docker shell ends
                 # with its exec, and so does the command that waits.
@@ -439,8 +439,9 @@ class Node:
     def readline( self ):
         """Buffered readline from node, potentially blocking.
            returns: line (minus newline) or None"""
-        # read() returns the buffer with the new data and empties it
-        self.readbuf = self.read( 1024 + len( self.readbuf ) )
+        if '\n' not in self.readbuf:
+            partial, self.readbuf = self.readbuf, ''
+            self.readbuf = partial + self.read()
         if '\n' not in self.readbuf:
             return None
         pos = self.readbuf.find( '\n' )
@@ -483,9 +484,9 @@ class Node:
         """Wait until node's output is readable.
            timeoutms: timeout in ms or None to wait indefinitely.
            returns: result of poll()"""
-        if len( self.readbuf ) == 0:
-            return self.pollOut.poll( timeoutms )
-        return None
+        if self.readbuf:
+            return [ ( self.stdout.fileno(), select.POLLIN ) ]
+        return self.pollOut.poll( timeoutms )
 
     def sendCmd( self, *args, **kwargs ):
         """Send a command, followed by a command to echo a sentinel,

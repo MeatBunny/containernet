@@ -86,6 +86,19 @@ class testMonitor( unittest.TestCase ):
         self.assertLess( cpu, 1 )
         self.assertEqual( echo, 'hi\r\n' )
 
+    def testBufferedLines( self ):
+        "Two complete lines from one write need no further input."
+        net = self.lab()
+        try:
+            h1 = net.hosts[ 0 ]
+            h1.cmd( "( sleep .2; printf 'one\\ntwo\\n' ) &" )
+            lines = net.monitor( [ h1 ], timeoutms=2000 )
+            self.assertEqual( next( lines ), ( h1, 'one\r' ) )
+            self.assertEqual( next( lines ), ( h1, 'two\r' ) )
+            self.assertEqual( h1.cmd( 'echo ok' ), 'ok\r\n' )
+        finally:
+            net.stop()
+
     def testSplitLine( self ):
         "Mininet.monitor() yields a line that comes in two reads once"
         net = self.lab()
