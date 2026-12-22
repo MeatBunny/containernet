@@ -2,7 +2,9 @@
 
 import pytest
 
+from mininet.node import Docker
 from mininet.topo import Topo
+from mininet.topolib import ContainerTreeTopo, TreeTopo
 
 
 def testSparsePorts():
@@ -17,3 +19,12 @@ def testSparsePorts():
     assert len( topo.ports[ host ] ) == len( topo.ports[ switch ] ) == 2
     topo.addLink( switch, switch )
     assert topo.port( switch, switch ) == [ ( 4, 5 ), ( 5, 4 ) ]
+
+
+def testTreeOptions():
+    tree = TreeTopo( 2, 2, hopts=dict( cpu=.1 ) )
+    containers = ContainerTreeTopo( 2, 2, 'image' )
+    assert tree.links( withInfo=True ) == containers.links( withInfo=True )
+    for host in tree.hosts():
+        assert tree.nodeInfo( host ) == dict( cpu=.1 )
+        assert containers.nodeInfo( host ) == dict( cls=Docker, dimage='image' )
