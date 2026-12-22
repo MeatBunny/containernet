@@ -64,6 +64,21 @@ def testBusyHost():
         net.stop()
 
 
+def testBusyPrivateDir():
+    "A process that keeps a file of a private directory open ends with its host."
+    net = Mininet( lab='ab', controller=None )
+    host = net.addHost( 'h1', privateDirs=[ '/mnt' ] )
+    child = host.popen( [ 'sh', '-c', 'exec > /mnt/log; echo ready >&2; exec sleep 99' ] )
+    try:
+        assert child.stderr.readline() == b'ready\n'
+        net.stop()
+        assert child.wait( timeout=3 ) != 0
+        assert net.stopped and not Path( host.cgroupPath ).exists()
+    finally:
+        child.kill()
+        net.stop()
+
+
 def testDockerFactory():
     "A factory can fail after starting a container but before registration."
     net = Containernet( lab='ab', controller=None )
