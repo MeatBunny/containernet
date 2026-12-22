@@ -75,10 +75,12 @@ class Intf:
         "Run a command of the network setup in our owning node"
         return self.node.netCmd( *args, **kwargs )
 
-    def ipLink( self, *args ):
+    def ipLink( self, *args, check=False ):
         "Set our link state or MAC address with ip link set"
         output, err, exit_code = self.node.netPexec(
             [ 'ip', 'link', 'set', self.name ] + list( args ) )
+        if check and exit_code:
+            raise RuntimeError( '%s: %s' % ( self.name, err.strip() ) )
         return output.strip() if exit_code == 0 else err.strip()
 
     def ifconfig( self, *args ):
@@ -232,7 +234,8 @@ class Intf:
         node = self.node
         # After mn -c the namespace is gone. Never restart it to delete a link.
         group = getattr( node, 'cgroupPath', None )
-        if not self.external and ( not group or os.path.isdir( group ) ):
+        if ( not self.external and not isinstance( self, OVSIntf )
+             and ( not group or os.path.isdir( group ) ) ):
             if node.waiting:
                 # A failed callback may have left a command on the shell.
                 _, err, code = node.netPexec( [ 'ip', 'link', 'del', self.name ] )
@@ -583,7 +586,23 @@ class Link:
 class OVSIntf( Intf ):
     "Patch interface on an OVSSwitch"
 
-    def ipLink( self, *args ):
+    def ipAddr( self ):
+        "A patch port has no Linux device."
+        return ''
+
+    def setIP( self, ipstr, prefixLen=None, overwrite=True ):
+        raise ValueError( 'OVS patch ports have no IP address' )
+
+    def status( self ):
+        if not self.node.started:
+            return 'MISSING'
+        bridge = self.node.vsctl( 'port-to-br', self )
+        return 'OK' if bridge.strip() == self.node.deployed_name else 'MISSING'
+
+    def isUp( self, setUp=False ):
+        return setUp or self.status() == 'OK'
+
+    def ipLink( self, *args, check=False ):
         cmd = ' '.join( args )
         if cmd == 'up':
             # OVSIntf is always up
@@ -603,11 +622,8 @@ class OVSLink( Link ):
 
     def __init__( self, node1, node2, **kwargs ):
         "See Link.__init__() for options"
-        try:
-            OVSSwitch
-        except NameError:
-            # pylint: disable=import-outside-toplevel,cyclic-import
-            from mininet.node import OVSSwitch
+        # pylint: disable=import-outside-toplevel,cyclic-import
+        from mininet.node import OVSSwitch
         self.isPatchLink = False
         if ( isinstance( node1, OVSSwitch ) and
              isinstance( node2, OVSSwitch ) ):
