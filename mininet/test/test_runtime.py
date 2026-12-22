@@ -66,6 +66,18 @@ def testNodeRegistration():
         net.stop()
 
 
+def testPingFraction():
+    host = Mock( name='host' )
+    host.cmd.return_value = '101 packets transmitted, 100 received'
+    net = Containernet( controller=None )
+    try:
+        with patch( 'mininet.net.output' ) as log:
+            assert net.ping( [ host ], manualdestip='192.0.2.1' ) == 100 / 101
+        log.assert_called_with( '*** Results: 0.990099% dropped (100/101 received)\n' )
+    finally:
+        net.stop()
+
+
 def testFailedRouteChange():
     net = Containernet( controller=None )
     try:
