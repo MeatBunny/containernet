@@ -27,6 +27,11 @@ grep -qx "mnexec -v: $v" "$CHECK_DIR/img.log" || fail "mnexec -v in the image is
 ! grep -qE '^[a-z-]+: $' "$CHECK_DIR/img.log" || fail "a tool is missing in the image"
 grep -qx "import pexpect: ok" "$CHECK_DIR/img.log" || fail "the image lacks the Python packages of the extra test"
 
+echo "== entrypoint arguments"
+sudo docker run --rm --privileged -v /var/run/docker.sock:/var/run/docker.sock "$img" \
+    printf '<%s>' 'two words' '' '*' > "$CHECK_DIR/args.log" || fail "entrypoint command failed"
+grep -Fxq '<two words><><*>' "$CHECK_DIR/args.log" || fail "entrypoint changed the arguments"
+
 echo "== \$ ${r/ -it / -i } (input pingall, exit; -i: the check has no terminal)"
 printf 'py "controller-group " + c0.cgroupPath + " " + open("/proc/"+str(c0.pid)+"/cgroup").read().strip()\npingall\nexit\n' | eval "${r/ -it / -i }" > "$CHECK_DIR/run.log" 2>&1; rc=$?
 grep -E 'Results|rror' "$CHECK_DIR/run.log"; echo "exit code $rc"
