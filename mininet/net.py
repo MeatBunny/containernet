@@ -237,10 +237,12 @@ class Mininet:
             raise ValueError( 'Node lab %r differs from network lab %r' %
                               ( lab, self.lab ) )
 
-    def _nodeParams( self, params ):
+    def _nodeParams( self, name, params ):
         "Check ownership before invoking a factory or allocating addresses."
         self._checkActive()
         self._checkLab( params.get( 'lab', self.lab ) )
+        if name in self.nameToNode:
+            raise ValueError( 'Duplicate node ' + name )
         if self.lab:
             params[ 'lab' ] = self.lab
 
@@ -250,7 +252,7 @@ class Mininet:
            cls: custom host class/constructor (optional)
            params: parameters for host
            returns: added host"""
-        self._nodeParams( params )
+        self._nodeParams( name, params )
         # Default IP and MAC addresses
         defaults = { 'ip': ipAdd( self.nextIP,
                                   ipBaseNum=self.ipBaseNum,
@@ -258,12 +260,19 @@ class Mininet:
                                   '/%s' % self.prefixLen }
         if self.autoSetMacs:
             defaults[ 'mac' ] = macColonHex( self.nextIP )
+        # A factory may register another host before it returns.
+        address = self.nextIP
         self.nextIP += 1
         defaults.update( params )
         if not cls:
             cls = self.host
         pin = self.autoPinCpus and 'cores' not in params
-        h = createNode( self, cls, name, _autoPin=pin, **defaults )
+        try:
+            h = createNode( self, cls, name, _autoPin=pin, **defaults )
+        except BaseException:
+            if self.nextIP == address + 1:
+                self.nextIP = address
+            raise
         if isinstance( h, VM ):
             h.autoIP = 'ip' not in params
         self.hosts.append( h )
@@ -315,7 +324,7 @@ class Mininet:
            side effect: increments listenPort ivar .
            A derived dpid that another switch has becomes a hash of the
            name, an explicit one raises an exception."""
-        self._nodeParams( params )
+        self._nodeParams( name, params )
         defaults = { 'listenPort': self.listenPort, 'inNamespace': False }
         defaults.update( params )
         if not cls:
@@ -346,7 +355,7 @@ class Mininet:
     def addController( self, name='c0', controller=None, **params ):
         """Add controller.
            controller: Controller class"""
-        self._nodeParams( params )
+        self._nodeParams( name.name if isinstance( name, Controller ) else name, params )
         # Get controller class
         if not controller:
             controller = self.controller
@@ -1262,18 +1271,12 @@ class Containernet( Mininet ):
         providers = { 'qemu': QEMU, 'cloud-hypervisor': CloudHypervisor }
         if backend not in providers:
             raise ValueError( 'Expected backend=qemu or cloud-hypervisor' )
-        return self._addVM( name, providers[ backend ], image=image, **params )
+        return self.addHost( name, cls=providers[ backend ], image=image, **params )
 
     def addMicroVM( self, name, image=None, **params ):
         """Boot Linux directly on Cloud Hypervisor. With image=, seed may be
            False (default), True for NoCloud, or a read-only raw disk path."""
-        return self._addVM( name, MicroVM, image=image, **params )
-
-    def _addVM( self, name, provider, **params ):
-        self._checkActive()
-        if name in self.nameToNode:
-            raise ValueError( 'Duplicate node ' + name )
-        return self.addHost( name, cls=provider, **params )
+        return self.addHost( name, cls=MicroVM, image=image, **params )
 
     def removeVM( self, name ):
         "Remove a guest and its links, accepting the object or its name."
