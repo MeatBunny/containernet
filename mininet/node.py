@@ -1908,13 +1908,6 @@ class Switch( Node ):
         if deleteIntfs:
             self.deleteIntfs()
 
-    def __repr__( self ):
-        "More informative string representation"
-        intfs = ( ','.join( [ '%s:%s' % ( i.name, i.IP() )
-                              for i in self.intfList() ] ) )
-        return '<%s %s: %s pid=%s> ' % (
-            self.__class__.__name__, self.name, intfs, self.pid )
-
 
 # The directory of the logs of the switches and controllers. mn -c removes it.
 LOGDIR = '/var/log/mininet'
