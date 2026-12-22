@@ -21,10 +21,10 @@ import re
 import signal
 from glob import glob
 
-from mininet.log import info
+from mininet.log import info, warn
 from mininet.cgroup import cgroupLabs, cleanupLab, ungrouped
 from mininet.term import cleanUpScreens
-from mininet.node import LOGDIR
+from mininet.node import LOGDIR, OVSSwitch
 from mininet.vm import cleanVMs, vmLabs
 from mininet.util import checkLab, labGroup
 
@@ -110,15 +110,12 @@ def containers():
 
 def bridges():
     "Return ( name, lab id ) of each Open vSwitch bridge of Containernet"
-    found = []
-    for br in sh( 'ovs-vsctl --timeout=1 list-br' ).split():
-        # Only the bridges with the mark of OVSSwitch.bridgeOpts()
-        if sh( 'ovs-vsctl --timeout=1 br-get-external-id %s '
-               'containernet' % br ).strip():
-            found.append( ( br, sh( 'ovs-vsctl --timeout=1 '
-                                    'br-get-external-id %s containernet-lab'
-                                    % br ).strip() ) )
-    return found
+    try:
+        owners = OVSSwitch.bridgeOwners()
+    except Exception as exc:  # Other cleanup can proceed without OVS.
+        warn( 'Skipping OVS bridges: %s\n' % exc )
+        return []
+    return [ ( name, lab ) for name, ( node, lab ) in owners.items() if node ]
 
 def fwRules():
     """Return ( command, table, rule, node ) of each firewall rule of a NAT

@@ -4,8 +4,9 @@ import sys
 from unittest.mock import Mock, patch
 import pytest
 
+from mininet.clean import bridges
 from mininet.net import Containernet
-from mininet.node import Docker, Host
+from mininet.node import Docker, Host, OVSSwitch
 from mininet.util import LabInUse, errRun, lockLab, waitListening
 
 
@@ -18,6 +19,13 @@ def testLabLockSurvivesFailedStart():
         with pytest.raises( LabInUse ):
             lockLab( 'ab' ).close()
     lockLab( 'ab' ).close()
+
+
+def testBridgeQueryFailure():
+    # A failed lookup of the lab id used to look like an unnamed bridge.
+    with patch( 'mininet.clean.sh', side_effect=[ 'ab.s1', 's1', '' ] ), \
+         patch.object( OVSSwitch, 'bridgeOwners', side_effect=TimeoutError ):
+        assert bridges() == []
 
 
 def testPrivateDirs( tmp_path, monkeypatch ):
