@@ -370,7 +370,7 @@ class MininetRunner:
                           opts.timeout or 600 ) )
 
         # The lock before anything that can fail. One lab without an id at
-        # a time; Mininet takes over the lock of an id.
+        # a time; Mininet shares the lock of an id.
         MininetRunner.lock = lockLab( opts.lab, hold=True )
 
         start = time.time()

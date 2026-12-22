@@ -5,7 +5,7 @@ import os
 import re
 import socket
 
-from fcntl import fcntl, F_GETFL, F_SETFL
+from fcntl import fcntl, flock, F_GETFL, F_SETFL, LOCK_EX, LOCK_NB
 from functools import partial
 from os import O_NONBLOCK
 from resource import getrlimit, setrlimit, RLIMIT_NPROC, RLIMIT_NOFILE
@@ -208,22 +208,26 @@ _heldLabs = {}  # lab -> the lock that the next lockLab( lab ) takes over
 
 
 def lockLab( lab, hold=False ):
-    """Return the lock of a lab: a socket with an abstract name, which
-       the kernel frees when the process ends
-       hold: the next call for lab in this process takes the lock over, as
-       mn locks its lab before Mininet builds it"""
+    """Return the lock of a lab: a file that only root can open. The
+       kernel frees the lock when the process ends, the file stays.
+       hold: share a named lab lock with the next call in this process"""
     lock = _heldLabs.pop( lab, None )
     if lock:
         return lock
-    lock = socket.socket( socket.AF_UNIX, socket.SOCK_DGRAM )
+    ensureRoot()
+    # /proc/1/root: the nested deployment shares the devices of the machine,
+    # but not its /run.
+    lock = open( '/proc/1/root/run/containernet-lab-%s.lock' % checkLab( lab ),
+                 'w', opener=partial( os.open, mode=0o600 ) )
     try:
-        lock.bind( '\0containernet-lab-' + checkLab( lab ) )
-    except OSError:
+        flock( lock, LOCK_EX | LOCK_NB )
+    except BlockingIOError:
         lock.close()
         raise LabInUse( 'a lab %s runs already' % (
             'with the id ' + lab if lab else 'without an id' ) ) from None
-    if hold:
-        _heldLabs[ lab ] = lock
+    if hold and lab:
+        # The CLI must still own its id during cleanup after a failed start.
+        _heldLabs[ lab ] = open( os.dup( lock.fileno() ), 'w' )
     return lock
 
 

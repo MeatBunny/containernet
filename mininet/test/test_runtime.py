@@ -1,10 +1,51 @@
 """Regression tests for runtime setup, monitoring and cleanup."""
 
-from unittest.mock import Mock
+import subprocess
+import sys
+from unittest.mock import Mock, patch
 import pytest
 
 from mininet.net import Containernet
 from mininet.node import Host
+from mininet.util import LabInUse, lockLab
+
+
+def testLabLockSurvivesFailedStart():
+    with lockLab( 'ab', hold=True ):
+        net = Containernet( lab='ab', controller=None )
+        with patch.object( net, '_start', side_effect=ValueError ), pytest.raises( ValueError ):
+            net.start()
+        assert net.stopped
+        with pytest.raises( LabInUse ):
+            lockLab( 'ab' ).close()
+    lockLab( 'ab' ).close()
+
+
+def testForeignLabLock():
+    "A user without privileges can neither hold nor imitate the lock of a lab."
+    user = dict( user='nobody', group='nogroup', extra_groups=[], cwd='/', text=True,
+                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE )
+    code = ( 'import socket; lock = socket.socket( socket.AF_UNIX, socket.SOCK_DGRAM ); '
+             'lock.bind( "\\0containernet-lab-ab" ); print( "ready", flush=True ); input()' )
+    with subprocess.Popen( [ '/usr/bin/python3', '-Ic', code ], **user ) as other:
+        assert other.stdout.readline() == 'ready\n'
+        with lockLab( 'ab' ):
+            with pytest.raises( LabInUse ):
+                lockLab( 'ab' ).close()
+        with subprocess.Popen( [ 'flock', '-n', '/run/containernet-lab-ab.lock', 'true' ],
+                               **user ) as flock:
+            assert 'Permission denied' in flock.communicate()[ 1 ]
+        other.communicate( '\n' )
+
+
+def testLabLockOfContainer():
+    "The nested deployment has a /run of its own and the devices of the machine."
+    with lockLab( 'ab' ):
+        nested = subprocess.run(
+            [ 'unshare', '-m', 'sh', '-c', 'mount -t tmpfs tmpfs /run && exec "$0" -c "$1"',
+              sys.executable, 'from mininet.util import lockLab; lockLab( "ab" )' ],
+            stderr=subprocess.PIPE, text=True )
+    assert nested.returncode == 1 and 'LabInUse' in nested.stderr
 
 
 def testPrivateDirs( tmp_path, monkeypatch ):
