@@ -500,10 +500,11 @@ class Link:
             params1[ 'port' ] = port1
         if port2 is not None:
             params2[ 'port' ] = port2
-        if 'port' not in params1:
-            params1[ 'port' ] = node1.newPort()
-        if 'port' not in params2:
-            params2[ 'port' ] = node2.newPort()
+        for end, node, other in ( params1, node1, params2 ), ( params2, node2, params1 ):
+            if 'port' not in end:
+                end[ 'port' ] = node.newPort()
+                if node1 is node2 and other.get( 'port' ) == end[ 'port' ]:
+                    end[ 'port' ] += 1
         if not intfName1:
             intfName1 = self.intfName( node1, params1[ 'port' ] )
         if not intfName2:

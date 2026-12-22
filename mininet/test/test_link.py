@@ -10,7 +10,7 @@ import pytest
 from mininet.examples.mobility import MobilitySwitch
 from mininet.link import OVSLink, TCLink
 from mininet.net import Mininet
-from mininet.node import Docker, OVSBridge
+from mininet.node import Docker, OVSBridge, OVSSwitch
 from mininet.util import errFail, quietRun
 
 
@@ -118,6 +118,25 @@ def testPatchDeletionKeepsDevice( net ):
         assert net[ 's1' ].intfNames() == [ 'lo' ]
     finally:
         quietRun( 'ip link del cnpatch' )
+
+
+@pytest.mark.parametrize( 'ports, names', [
+    ( {}, [ 's1-eth1', 's1-eth2' ] ),
+    ( dict( port1=5 ), [ 's1-eth5', 's1-eth1' ] ),
+    ( dict( port2=1 ), [ 's1-eth2', 's1-eth1' ] )
+] )
+def testLinkToItself( net, ports, names ):
+    "Both ends of a link from a switch to itself get a port, also at runtime"
+    # Without a controller, this switch forwards nothing around the loop
+    switch = net.addSwitch( 's1', cls=OVSSwitch )
+    link = net.addLink( switch, switch, **ports )
+    assert [ link.intf1.name, link.intf2.name ] == names
+    net.start()
+    net.addLink( switch, switch )
+    found = quietRun( 'ovs-vsctl list-ports s1' ).split()
+    assert set( names ) < set( found ) and len( found ) == 4
+    net.delLink( link )
+    assert len( quietRun( 'ovs-vsctl list-ports s1' ).split() ) == 2
 
 
 def testLivePatch( net ):
