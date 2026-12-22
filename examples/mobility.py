@@ -41,11 +41,8 @@ class MobilitySwitch( OVSSwitch ):
 
     def attach( self, intf ):
         "Attach an interface and set its port"
-        port = self.ports[ intf ]
-        if port:
-            self.cmd( 'ovs-vsctl add-port', self, intf,
-                      '-- set Interface', intf,
-                      'ofport_request=%s' % port )
+        if self.ports[ intf ]:
+            super().attach( intf )
             self.validatePort( intf )
 
     def validatePort( self, intf ):
@@ -58,14 +55,9 @@ class MobilitySwitch( OVSSwitch ):
 
     def renameIntf( self, intf, newname='' ):
         "Rename an interface (to its canonical name)"
-        intf.ipLink( 'down' )
         if not newname:
-            newname = canonicalIntfName( self.name, self.ports[ intf ] )
-        intf.cmd( 'ip link set', intf, 'name', newname )
-        del self.nameToIntf[ intf.name ]
-        intf.name = newname
-        self.nameToIntf[ intf.name ] = intf
-        intf.ipLink( 'up' )
+            newname = canonicalIntfName( self.intfBase(), self.ports[ intf ] )
+        intf.rename( newname )
 
     def moveIntf( self, intf, switch, port=None, rename=True ):
         "Move one of our interfaces to another switch"

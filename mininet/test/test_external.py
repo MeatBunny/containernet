@@ -111,6 +111,36 @@ class testAddExternal( unittest.TestCase ):
         farEnd( 'cnxt1', '198.18.8.100/24' )
         sh( 'ip link set cnxt1 master ' + BRIDGE )
 
+    def testRenamedExternal( self ):
+        "A caller-owned port stays caller-owned after a rename."
+        farEnd( 'cnxt0', '198.18.8.100/24' )
+        port = self.net.addExternal( 'cnxt0', self.s1 )
+        port.rename( 'cnxt2' )
+        self.assertTrue( exists( 'cnxt2' ) )
+        self.assertEqual( self.net.state()[ 'externals' ][ 0 ][ 'device' ], 'cnxt2' )
+        with self.assertRaisesRegex( Exception, 'already attached' ):
+            self.net.addExternal( 'cnxt2', self.s1 )
+        self.net.start()
+        with self.assertRaisesRegex( ValueError, 'Detach' ):
+            port.rename( 'cnxt3' )
+        self.stop()
+        self.assertTrue( exists( 'cnxt2' ) )
+
+    def testFailedAttachment( self ):
+        self.bridge()
+        with mock.patch( 'mininet.net.errFail', side_effect=RuntimeError ):
+            with self.assertRaises( RuntimeError ):
+                self.net.addExternal( BRIDGE, self.s1 )
+        self.assertEqual( veths(), [] )
+
+    def testRemoveExternalSwitch( self ):
+        self.bridge()
+        self.net.addExternal( BRIDGE, self.s1 )
+        self.net.delSwitch( self.s1 )
+        self.assertEqual( veths(), [] )
+        self.assertFalse( self.net.externals )
+        self.net.addExternal( BRIDGE, self.net.addSwitch( 's2', cls=OVSBridge ) )
+
     def testPlainDevice( self ):
         "A plain interface becomes a switch port and stays after the stop"
         self.addD1()

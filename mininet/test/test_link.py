@@ -4,8 +4,10 @@ import os
 import re
 from shutil import which
 import socket
+
 import pytest
 
+from mininet.examples.mobility import MobilitySwitch
 from mininet.link import OVSLink, TCLink
 from mininet.net import Mininet
 from mininet.node import Docker, OVSBridge
@@ -19,6 +21,22 @@ def net():
         yield network
     finally:
         network.stop()
+
+
+def testRenameCollision( net ):
+    host = net.addHost( 'h1' )
+    port = net.addLink( host, net.addHost( 'h2' ) ).intf1
+    host.cmd( 'ip link add taken type dummy' )
+    for state in 'up', 'down':
+        port.ipLink( state )
+        with pytest.raises( RuntimeError ):
+            port.rename( 'taken' )
+        assert port.name == 'h1-eth0' and host.nameToIntf == { port.name: port }
+        assert port.isUp() == ( state == 'up' )
+    port.rename( 'renamed' )
+    assert host.nameToIntf == { 'renamed': port }
+    net.delLink( port.link )
+    assert 'taken' in host.cmd( 'ip -o link show' )
 
 
 @pytest.mark.parametrize( 'params', [
@@ -114,6 +132,23 @@ def testLivePatch( net ):
     assert net.ping( timeout=2 ) == 0
     net.delLink( link )
     assert 's1-eth7' not in quietRun( 'ovs-vsctl list-ports s1' )
+
+
+def testMoveLivePort():
+    net = Mininet( controller=None, switch=MobilitySwitch, lab='ab' )
+    try:
+        left, right = ( net.addSwitch( name, failMode='standalone' )
+                        for name in ( 's1', 's2' ) )
+        port = net.addLink( net.addHost( 'h1' ), left ).intf2
+        net.addLink( net.addHost( 'h2' ), right )
+        net.start()
+        left.moveIntf( port, right, port=9 )
+        assert 'ab.s1-eth1' not in left.nameToIntf
+        assert right.nameToIntf[ 'ab.s2-eth9' ] is port
+        assert errFail( 'ovs-vsctl get Interface ab.s2-eth9 ofport' )[ 0 ].strip() == '9'
+        assert net.ping( timeout=2 ) == 0
+    finally:
+        net.stop()
 
 
 @pytest.mark.parametrize( 'batch', [ False, True ] )
