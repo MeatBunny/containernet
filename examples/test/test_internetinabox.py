@@ -524,6 +524,30 @@ def testBridgeCleanup():
         subprocess.call( [ 'ip', 'link', 'del', bridge ], stderr=subprocess.DEVNULL )
 
 
+@pytest.mark.parametrize( 'program', [ 'ip', 'iptables' ] )
+def testTeardownErrors( tmp_path, monkeypatch, program ):
+    bridge = BRIDGES[ 0 ]
+    rule = [ 'FORWARD', '-i', bridge, '-m', 'comment', '--comment',
+             'internetinabox', '-j', 'ACCEPT' ]
+    try:
+        remove = ExitStack()
+        if program == 'ip':
+            box.plain( bridge, remove )
+        else:
+            subprocess.check_call( [ 'iptables', '-I', *rule ] )
+            remove.callback( box.unaccept )
+        tool = tmp_path / program
+        tool.write_text( '#!/bin/sh\necho refused >&2\nexit 17\n' )
+        tool.chmod( 0o755 )
+        with monkeypatch.context() as env:
+            env.setenv( 'PATH', str( tmp_path ) + ':' + os.environ[ 'PATH' ] )
+            with pytest.raises( RuntimeError, match='refused' ):
+                remove.close()
+    finally:
+        cmd = [ 'ip', 'link', 'del', bridge ] if program == 'ip' else [ 'iptables', '-D', *rule ]
+        subprocess.call( cmd, stderr=subprocess.DEVNULL )
+
+
 def testLeaseProbeFailure():
     pc = Mock()
     pc.pexec.return_value = ( '', 'container stopped', 1 )

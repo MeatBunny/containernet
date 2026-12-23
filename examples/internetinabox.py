@@ -90,6 +90,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -109,7 +110,8 @@ from mininet.log import info, setLogLevel
 from mininet.net import Containernet
 from mininet.node import Node, OVSBridge
 from mininet.nodelib import NAT, LinuxRouter
-from mininet.util import ensureRoot, errFail, errRun, quietRun
+from mininet.teardown import attempt, checked, raiseFailures
+from mininet.util import deleteLink, ensureRoot, errFail, errRun, quietRun
 from mininet.vm import writeFatDisk
 
 HERE = os.path.dirname( os.path.abspath( __file__ ) )
@@ -749,7 +751,12 @@ def startCompose( cleanup, sealed=False, src=HERE ):
                    str( app.ip ), '--label', 'com.docker.compose.project=' +
                    PROJECT, '--label', 'com.docker.compose.network=default',
                    APP ] )
-        cleanup.callback( quietRun, 'docker network rm ' + APP )
+
+        @cleanup.callback
+        def removePodmanNetwork():
+            networks = checked( [ 'docker', 'network', 'ls', '--format', '{{.Name}}' ] )
+            if APP in networks.splitlines():
+                checked( [ 'docker', 'network', 'rm', APP ] )
     cleanup.callback( compose, 'down', '-t', '1', src=src, start_new_session=True )
     compose( 'up', '--no-start' if sealed else '-d', src=src, start_new_session=True )
 
@@ -934,7 +941,7 @@ def accept( bridges ):
     for ipt in 'iptables', 'ip6tables':
         conf = '/proc/sys/net/bridge/bridge-nf-call-' + ipt
         calls = os.path.exists( conf ) and open( conf ).read().strip() == '1'
-        saved = quietRun( ipt + '-save', shell=True )
+        saved = checked( [ ipt + '-save' ] )
         rules = [ ( 'filter', 'FORWARD -i %s -o %s' % ( b, b ) )
                   for b in bridges ]
         if ipt == 'iptables':
@@ -943,7 +950,7 @@ def accept( bridges ):
         for table, rule in rules:
             rule += ' -m comment --comment internetinabox -j ACCEPT'
             if calls and '-A ' + rule not in saved and '*' + table in saved:
-                quietRun( '%s -t %s -I %s' % ( ipt, table, rule ) )
+                checked( [ ipt, '-t', table, '-I', *shlex.split( rule ) ] )
 
 
 def seal( bridges ):
@@ -967,14 +974,18 @@ def seal( bridges ):
 def unaccept():
     """Remove each rule of accept(), also of a bridge that the lab no
        longer holds: net.stop() forgets the attached bridges"""
+    errors = []
     for ipt in 'iptables', 'ip6tables':
         table = None
-        for line in quietRun( ipt + '-save', shell=True ).splitlines():
+        saved = attempt( errors, checked, [ ipt + '-save' ] )
+        for line in ( saved or '' ).splitlines():
             if line.startswith( '*' ):
                 table = line[ 1: ]
-            elif ( line.startswith( '-A ' ) and
-                   '--comment internetinabox ' in line ):
-                quietRun( '%s -t %s -D %s' % ( ipt, table, line[ 3: ] ) )
+            elif line.startswith( '-A ' ) and 'internetinabox' in line:
+                rule = shlex.split( line )[ 1: ]
+                if '--comment' in rule and rule[ rule.index( '--comment' ) + 1 ] == 'internetinabox':
+                    attempt( errors, checked, [ ipt, '-t', table, '-D', *rule ] )
+    raiseFailures( errors )
 
 
 def stop( net ):
@@ -1359,6 +1370,14 @@ def virsh( *args, **kwargs ):
                             **kwargs )
 
 
+def removeNetwork( action, name ):
+    "A network that already disappeared has nothing left to stop."
+    cmd = [ 'virsh', '-c', 'qemu:///system' ]
+    args = [ '--all' ] if action == 'net-undefine' else []
+    if name in checked( cmd + [ 'net-list', '--name', *args ] ).splitlines():
+        subprocess.check_call( cmd + [ action, name ], start_new_session=True )
+
+
 def leave( signum, _frame ):
     "SIGTERM and SIGHUP: stop all, as Ctrl-C does"
     sys.exit( 'internetinabox: stopped by signal %d' % signum )
@@ -1379,16 +1398,7 @@ def labLock():
 
 def trackDevice( cleanup, name ):
     "The kernel may have removed the device and another may reuse its name."
-    index = socket.if_nametoindex( name )
-
-    @cleanup.callback
-    def remove():
-        try:
-            current = socket.if_nametoindex( name )
-        except OSError:
-            return  # already gone
-        if current == index:
-            quietRun( 'ip link del ' + name )
+    cleanup.callback( deleteLink, name, index=str( socket.if_nametoindex( name ) ) )
 
 
 def plain( bridge, cleanup ):
@@ -1508,12 +1518,11 @@ def run( libvirt, sealed, lock ):
                 subprocess.run( [ 'virsh', '-c', 'qemu:///system', 'net-define',
                                   '/dev/stdin' ], input=xml, check=True,
                                 universal_newlines=True, start_new_session=True )
-                cleanup.callback( virsh, 'net-undefine', name, start_new_session=True )
+                cleanup.callback( removeNetwork, 'net-undefine', name )
                 if virsh( 'net-start', name, start_new_session=True ):
                     raise Exception( 'internetinabox: virsh net-start %s failed'
                                      % name )
-                cleanup.callback( virsh, 'net-destroy', name, stderr=subprocess.DEVNULL,
-                                  start_new_session=True )
+                cleanup.callback( removeNetwork, 'net-destroy', name )
         # A stopped compose up can leave a container that compose down
         # does not see: compose up ends before a signal acts. Sealed, the
         # services start after the seal of their bridge.
@@ -1534,7 +1543,8 @@ def run( libvirt, sealed, lock ):
                 cleanup.close()
             finally:
                 if table:
-                    quietRun( 'nft delete table bridge ' + SEAL )
+                    if 'table bridge ' + SEAL in checked( [ 'nft', 'list', 'tables' ] ).splitlines():
+                        checked( [ 'nft', 'delete', 'table', 'bridge', SEAL ] )
 
 
 if __name__ == '__main__':
