@@ -190,8 +190,11 @@ def lab( monkeypatch ):
         yield net
     finally:
         monkeypatch.undo()
-        net.stop()
-        clean.cleanup( 'ab' )
+        try:
+            net.stop()
+        except Exception:
+            clean.cleanup( 'ab' )
+            raise
 
 
 @pytest.mark.parametrize( 'program,pattern', [
@@ -499,3 +502,17 @@ def testPortFalseSuccess( lab, tmp_path, monkeypatch ):
             lab.delLink( link )
     assert lab.linksBetween( host, switch ) == [ link ]
     lab.delLink( link )
+
+
+def testDisappearingPeer( monkeypatch ):
+    "A veth can unregister between open and read of its sysfs ifindex."
+    import errno
+    from unittest.mock import mock_open
+    from mininet import util
+
+    probe = mock_open()
+    probe.return_value.read.side_effect = OSError( errno.EINVAL, 'device unregistering' )
+    monkeypatch.setattr( util, 'open', probe, raising=False )
+    assert util.ifindex( 'gone-eth0' ) is None
+    with pytest.raises( OSError, match='device unregistering' ):
+        util.ifindex( 'lo' )

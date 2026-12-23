@@ -236,6 +236,11 @@ def ifindex( name ):
             return file.read().strip()
     except FileNotFoundError:
         return None
+    except OSError:
+        # A veth can unregister between open and read. Confirm it vanished.
+        if any( dev == name for _, dev in socket.if_nameindex() ):
+            raise
+        return None
 
 
 def deleteLink( name, node=None, runCmd=None, index=None ):
