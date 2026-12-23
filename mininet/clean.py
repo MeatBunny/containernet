@@ -23,6 +23,7 @@ from glob import glob
 
 from mininet.log import info, warn
 from mininet.cgroup import cgroupLabs, cleanupLab, ungrouped
+from mininet.teardown import attempt
 from mininet.term import cleanUpScreens
 from mininet.node import LOGDIR, OVSSwitch
 from mininet.vm import cleanVMs, vmLabs
@@ -33,21 +34,7 @@ class CleanupError( RuntimeError ):
 
     def __init__( self, errors, left ):
         self.left = left
-        super().__init__( 'Cleanup incomplete: ' + '; '.join( dict.fromkeys( errors ) ) )
-
-
-def attempt( errors, action, *args, **kwargs ):
-    "Keep working on independent resources after a discovery or removal failure."
-    try:
-        return action( *args, **kwargs )
-    except Exception as exc:  # A partial inventory must never count as success.
-        if errors is None:
-            raise
-        detail = str( exc )
-        if isinstance( exc, CalledProcessError ) and exc.stderr:
-            detail += ': ' + exc.stderr.strip()
-        errors.append( detail )
-        return []
+        super().__init__( 'Cleanup incomplete: ' + '; '.join( dict.fromkeys( map( str, errors ) ) ) )
 
 
 def sh( cmd ):

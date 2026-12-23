@@ -60,6 +60,7 @@ from mininet.util import ( quietRun, errRun, errFail, moveIntf, isShellBuiltin,
                            numCores,
                            getincrementaldecoder, which, removedAttr,
                            canonicalIntfName, IFNAMELEN, checkLab )
+from mininet.teardown import attempt, checked, raiseFailures
 from mininet.moduledeps import pathCheck
 from mininet.link import Link, Intf, TCIntf, OVSIntf
 
@@ -157,6 +158,7 @@ class Node:
 
         self.name = params.get( 'name', name )
         self.privateDirs = params.get( 'privateDirs', [] )
+        self._mounted = []
         self.inNamespace = params.get( 'inNamespace', inNamespace )
         self.privatePids = params.get( 'privatePids', False )
         # The name of the node outside the lab: lab.name, or the name
@@ -370,12 +372,18 @@ class Node:
                 _, err, code = self.pexec( cmd, cwd=cwd )
                 if code:
                     raise RuntimeError( 'privateDirs: %s: %s' % ( cmd, err ) )
+            self._mounted.append( ( mount[ -1 ], cwd ) )
 
     def unmountPrivateDirs( self ):
         "Unmount private directories even with a command on the shell."
-        run = self.pexec if self.waiting else self.cmd
-        for directory in reversed( self.privateDirs ):
-            run( 'umount', directory[ 0 ] if isinstance( directory, tuple ) else directory )
+        # Unmount children first. A retry must never unmount a parent exposed
+        # by an earlier successful umount of the same directory.
+        while self._mounted:
+            directory, cwd = self._mounted[ -1 ]
+            _, err, code = self.pexec( [ 'umount', directory ], cwd=cwd )
+            if code and self.pexec( [ 'mountpoint', '-q', directory ], cwd=cwd )[ 2 ] != 32:
+                raise RuntimeError( 'umount %s: %s' % ( directory, err.strip() ) )
+            self._mounted.pop()
 
     def _popen( self, cmd, process=Popen, **params ):
         """Internal method: spawn and return a process
@@ -400,8 +408,10 @@ class Node:
             self.inToNode.pop( self.stdin.fileno(), None )
             self.outToNode.pop( self.stdout.fileno(), None )
             self.stdin.close()
+            self.stdin, self.stdout = None, None
         if self.slave is not None:
             os.close( self.slave )
+            self.slave = None
         if self.shell and self.waitExited:
             debug( 'waiting for', self.pid, 'to terminate\n' )
             try:
@@ -412,8 +422,7 @@ class Node:
                 self.shell.kill()
                 self.shell.wait()
         self.shell = None
-        self.master, self.slave = None, None
-        self.stdin, self.stdout = None, None
+        self.master = None
 
     # Subshell I/O, commands and control
 
@@ -456,22 +465,18 @@ class Node:
 
     def _stopShell( self ):
         "Finish namespace work before signalling the remaining services."
-        try:
-            if self.shell and self.shell.poll() is None:
-                self.unmountPrivateDirs()
-                try:
-                    os.killpg( self.shell.pid, signal.SIGHUP )
-                except ProcessLookupError:
-                    pass
-        finally:
-            self.cleanup()
+        if self.shell and self.shell.poll() is None:
+            self.unmountPrivateDirs()
+            try:
+                os.killpg( self.shell.pid, signal.SIGHUP )
+            except ProcessLookupError:
+                pass
+        self.cleanup()
 
     def terminate( self ):
         "Stop a single node, including any services that left its shell."
-        try:
-            self._stopShell()
-        finally:
-            self._releaseGroup()
+        self._stopShell()
+        self._releaseGroup()
 
     def stop( self, deleteIntfs=False ):
         """Stop node.
@@ -687,6 +692,13 @@ class Node:
             kwargs.setdefault( 'cwd', '/' )
         return self.pexec( *args, **kwargs )
 
+    def netAlive( self ):
+        "The root namespace survives even if mn -c killed the node shell."
+        return not self.inNamespace or ( self.shell and self.shell.poll() is None )
+
+    def netRun( self, cmd ):
+        return self.netPexec( cmd ) if self.inNamespace else errRun( cmd )
+
     # Interface management, configuration, and routing
 
     # BL notes: This might be a bit redundant or over-complicated.
@@ -776,13 +788,15 @@ class Node:
         # explicitly so that we won't get errors if we run before they
         # have been removed by the kernel. Unfortunately this is very slow,
         # at least with Linux kernels before 2.6.33
+        errors = []
         for intf in list( self.intfs.values() ):
             # Protect against deleting hardware interfaces
             if intf.external:
                 continue
             if self.ownsIntfName( intf ) or not checkName:
-                intf.delete()
+                attempt( errors, intf.delete )
                 info( '.' )
+        raiseFailures( errors )
 
     # Routing support
 
@@ -1529,6 +1543,8 @@ class Docker ( Host ):
             # gives the main process that time after the stop signal.
             self.dcli.stop(self.dc, timeout=self.stop_timeout)
             self.dcli.remove_container(self.dc, force=True, v=True)
+            self.dcli.inspect_container( self.did )
+            raise RuntimeError( '%s: container still exists' % self.name )
         except docker.errors.NotFound:
             pass  # removed before
         except docker.errors.APIError as e:
@@ -1656,6 +1672,9 @@ class Docker ( Host ):
             error( message )
             return '', message, 1
         return errRun( [ 'nsenter', '-t', str( self.pid ), '-n' ] + cmd )
+
+    def netAlive( self ):
+        return self._is_container_running()
 
     def _get_pid(self):
         state = self.dcinfo.get("State", None)
@@ -2020,15 +2039,16 @@ class OVSSwitch( Switch ):
         "Disconnect a data port"
         intfObj = ( self.nameToIntf.get( intf )
                     if isinstance( intf, str ) else intf )
-        if intfObj is not None and intfObj.node is not self:
+        if intfObj is None or intfObj.node is not self:
             return
-        self.vsctl( '--if-exists del-port', self.deployed_name, intf,
-                    check=bool( intfObj and intfObj.external ) )
+        self.vsctl( '--if-exists del-port', self.deployed_name, intf, check=True )
+        if not self.batch and checked( [ 'ovs-vsctl', '--timeout=5', '--if-exists',
+                                         'get', 'Port', str( intf ), '_uuid' ] ).strip():
+            raise RuntimeError( 'OVS port remains: %s' % intf )
         onDetach = getattr( self, '_onDetach', None )
         if onDetach is not None:
-            onDetach( intfObj if intfObj is not None else intf )
-        if intfObj is not None:
-            self.delIntf( intfObj )
+            onDetach( intfObj )
+        self.delIntf( intfObj )
 
     def controllerUUIDs( self, update=False ):
         """Return ovsdb UUIDs for our controllers
@@ -2193,26 +2213,31 @@ class OVSSwitch( Switch ):
     def stop( self, deleteIntfs=True ):
         """Terminate OVS switch.
            deleteIntfs: delete interfaces? (True)"""
-        self.started = False
-        br = self.deployed_name
-        if self.bridgeOwners( br ).get( br ) == ( self.name, self.lab ):
-            self.cmd( 'ovs-vsctl del-br', br )
-            if self.datapath == 'user':
-                self.cmd( 'ip link del', br )
+        self._removeBridges( [ self ] )
         super( OVSSwitch, self ).stop( deleteIntfs )
+
+    @classmethod
+    def _removeBridges( cls, switches, run=errFail ):
+        owners = cls.bridgeOwners()
+        owned = [ s.deployed_name for s in switches
+                  if owners.get( s.deployed_name ) == ( s.name, s.lab ) ]
+        if owned:
+            run( [ 'ovs-vsctl', '--timeout=5' ] + [
+                arg for br in owned for arg in ( '--', '--if-exists', 'del-br', br ) ] )
+            left = set( owned ).intersection( cls.bridgeOwners() )
+            if left:
+                raise RuntimeError( 'OVS bridges remain: %s' % sorted( left ) )
+        for switch in switches:
+            switch.started = False
 
     @classmethod
     def batchShutdown( cls, switches, run=errFail ):
         "Shut down a list of OVS switches"
-        delcmd = '--if-exists del-br %s'
-        owners = cls.bridgeOwners()
-        commands = [ delcmd % s.deployed_name for s in switches
-                     if owners.get( s.deployed_name ) == ( s.name, s.lab ) ]
-        if commands:
-            run( 'ovs-vsctl ' + ' -- '.join( commands ), shell=True )
+        cls._removeBridges( switches, run )
+        errors = []
         for switch in switches:
-            switch.started = False
-            switch.terminate()
+            attempt( errors, switch.terminate )
+        raiseFailures( errors )
         return switches
 
 

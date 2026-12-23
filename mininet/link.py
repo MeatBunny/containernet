@@ -25,11 +25,10 @@ Link: basic link class for creating veth pairs
 """
 
 from ipaddress import ip_interface
-import os
 import re
 
 from mininet.log import info, error, debug, warn
-from mininet.util import canonicalIntfName, makeIntfPair, removedAttr
+from mininet.util import canonicalIntfName, deleteLink, makeIntfPair, removedAttr
 
 # Make pylint happy:
 # pylint: disable=too-many-arguments
@@ -59,6 +58,7 @@ class Intf:
 
     # A device of addExternal(): Node.deleteIntfs() never deletes it
     external = False
+    _deviceDeleted = False
     onRename = None
 
     def __init__( self, name, node=None, port=None, link=None,
@@ -256,14 +256,9 @@ class Intf:
     def delete( self ):
         "Delete interface"
         node = self.node
-        # After mn -c the namespace is gone. Never restart it to delete a link.
-        group = getattr( node, 'cgroupPath', None )
-        if ( not self.external and not isinstance( self, OVSIntf )
-             and ( not group or os.path.isdir( group ) ) ):
-            # Deleting the peer may already have removed this end.
-            _, err, code = node.netPexec( [ 'ip', 'link', 'del', self.name ] )
-            if code and not node.netPexec( [ 'ip', 'link', 'show', self.name ] )[ 2 ]:
-                raise RuntimeError( 'Cannot delete %s: %s' % ( self.name, err.strip() ) )
+        if node and not self.external and not self._deviceDeleted and not isinstance( self, OVSIntf ):
+            deleteLink( self.name, node )
+            self._deviceDeleted = True
         # Remove the port of a running OVS switch. A stopped switch
         # has no bridge.
         # pylint: disable=import-outside-toplevel,cyclic-import
@@ -578,12 +573,11 @@ class Link:
 
     def delete( self ):
         "Delete this link"
-        if self.intf1:
-            self.intf1.delete()
-            self.intf1 = None
-        if self.intf2:
-            self.intf2.delete()
-            self.intf2 = None
+        # Keep both endpoints addressable until a partial deletion can be retried.
+        for intf in ( self.intf1, self.intf2 ):
+            if intf and intf.link is self:
+                intf.delete()
+        self.intf1 = self.intf2 = None
 
     def stop( self ):
         "Override to stop and clean up link as needed"

@@ -17,6 +17,7 @@ from tempfile import mkstemp
 from time import sleep, time
 
 from mininet.log import error
+from mininet.teardown import attempt, checked, raiseFailures
 from mininet.util import quietRun, errRun
 
 # sudo sets HOME to the home of root, so X programs of root do not find
@@ -216,11 +217,18 @@ def cleanUpScreens( lab=None ):
         pres = [ lab + '.' if lab else '' ]
     # Anchored on the program: a shell with the text in its command line
     # does not match
-    errRun( [ 'pkill', '-9', '-f', "^socat %sTCP-LISTEN:[0-9]+,fork,"
-              "reuseaddr EXEC:'mnexec -a 1 socat " % mark ] )
+    errors = []
+    attempt( errors, checked, [ 'pkill', '-9', '-f', "^socat %sTCP-LISTEN:[0-9]+,fork,"
+                                "reuseaddr EXEC:'mnexec -a 1 socat " % mark ], ok=( 0, 1 ) )
     for pre in pres:
         for path in glob( '/tmp/%smn-xauth-*' % pre ):
-            remove( path )
+            try:
+                remove( path )
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                errors.append( exc )
+    raiseFailures( errors )
 
 def makeTerms( nodes, title='Node', term='xterm' ):
     """Create terminals.

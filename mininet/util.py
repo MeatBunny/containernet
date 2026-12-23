@@ -1,6 +1,7 @@
 "Utility functions for Mininet."
 
 import codecs
+import json
 import os
 import re
 import socket
@@ -228,6 +229,39 @@ def _tempVethName( side, lab='' ):
             return name
 
 
+def ifindex( name ):
+    "A missing device and an unreadable device are different outcomes."
+    try:
+        with open( '/sys/class/net/%s/ifindex' % name ) as file:
+            return file.read().strip()
+    except FileNotFoundError:
+        return None
+
+
+def deleteLink( name, node=None, runCmd=None, index=None ):
+    "Verify removal, including when deleting a veth peer already did the work."
+    if node is not None and node.inNamespace:
+        if not node.netAlive():
+            return
+        _, err, _ = node.netRun( [ 'ip', 'link', 'del', name ] )
+        out, detail, code = node.netRun( [ 'ip', '-j', 'link', 'show' ] )
+        if code:
+            raise RuntimeError( 'Cannot verify %s: %s' % ( name, detail.strip() ) )
+    elif runCmd:
+        err = runCmd( 'ip link del ' + name )
+        out = runCmd( 'ip -j link show' )
+    else:
+        current = ifindex( name )
+        if current is None or ( index is not None and index != current ):
+            return
+        _, err, _ = errRun( [ 'ip', 'link', 'del', name ] )
+        if ifindex( name ) != current:
+            return
+        raise RuntimeError( 'Cannot delete %s: %s' % ( name, err.strip() ) )
+    if any( dev[ 'ifname' ] == name for dev in json.loads( out ) ):
+        raise RuntimeError( 'Cannot delete %s: %s' % ( name, err.strip() ) )
+
+
 def makeIntfPair( intf1, intf2, addr1=None, addr2=None, node1=None, node2=None,
                   deleteIntfs=True, runCmd=None ):
     """Make a veth pair connnecting new interfaces intf1 and intf2
@@ -262,14 +296,8 @@ def makeIntfPair( intf1, intf2, addr1=None, addr2=None, node1=None, node2=None,
     if deleteIntfs:
         # Delete any old interfaces with the same names without touching
         # root-namespace devices for endpoints that belong to a node netns
-        if not ns1:
-            sh( 'ip link del ' + intf1 )
-        else:
-            node1.netCmd( 'ip link del ' + intf1 )
-        if not ns2:
-            sh( 'ip link del ' + intf2 )
-        else:
-            node2.netCmd( 'ip link del ' + intf2 )
+        deleteLink( intf1, node1, runCmd )
+        deleteLink( intf2, node2, runCmd )
 
     # Both ends carry the device group of the lab of node1
     lab = getattr( node1, 'lab', '' )
@@ -298,8 +326,10 @@ def makeIntfPair( intf1, intf2, addr1=None, addr2=None, node1=None, node2=None,
             moveIntf( tmp2, node2, runCmd=runCmd or quietRun,
                       newName=intf2 if ns2 else None )
     except Exception:
-        sh( 'ip link del ' + tmp1 )
-        sh( 'ip link del ' + tmp2 )
+        try:
+            deleteLink( tmp1, runCmd=runCmd )
+        finally:
+            deleteLink( tmp2, runCmd=runCmd )
         raise
 
 def retry( retries, delaySecs, fn, *args, **keywords ):
