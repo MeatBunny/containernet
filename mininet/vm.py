@@ -25,6 +25,7 @@ import threading
 from time import monotonic, monotonic_ns, sleep
 import uuid
 
+from mininet.teardown import attempt, raiseFailures
 from mininet.node import Node
 from mininet.link import TCIntf
 
@@ -63,23 +64,50 @@ def vmLabs():
 def cleanVMs( lab ):
     """Killing the node's PID 1 ends the guest. The launcher holds the
        marker locked until exit. Never look for processes by binary name."""
+    errors = []
     for path, owner in _ownedVMs():
-        if owner != lab:
-            continue
+        if owner == lab:
+            attempt( errors, _cleanVM, path )
+    raiseFailures( errors )
+
+
+def _cleanVM( path ):
+    with suppress( FileNotFoundError ), ( path / 'owner' ).open() as lock:
+        deadline = monotonic() + 3
+        while True:
+            try:
+                fcntl.flock( lock, fcntl.LOCK_EX | fcntl.LOCK_NB )
+                break
+            except BlockingIOError:
+                if monotonic() >= deadline:
+                    raise RuntimeError( 'VM still running: %s' % path ) from None
+                sleep( .05 )
+        _removeWorkspace( path )
+
+
+def _removeWorkspace( path ):
+    "Keep the ownership marker until everything else is gone."
+    marker = path / 'owner'
+    try:
+        for child in path.iterdir():
+            if child == marker:
+                continue
+            if not child.is_symlink() and child.is_dir():
+                shutil.rmtree( child )
+            else:
+                child.unlink( missing_ok=True )
+        mark = marker.read_text() if marker.exists() else None
+        marker.unlink( missing_ok=True )
         try:
-            with ( path / 'owner' ).open() as lock:
-                deadline = monotonic() + 3
-                while True:
-                    try:
-                        fcntl.flock( lock, fcntl.LOCK_EX | fcntl.LOCK_NB )
-                        shutil.rmtree( path )
-                        break
-                    except BlockingIOError:
-                        if monotonic() >= deadline:
-                            break
-                        sleep( .05 )
-        except FileNotFoundError:
-            continue
+            path.rmdir()
+        except OSError:
+            if mark and path.exists():
+                with marker.open( 'x' ) as file:
+                    file.write( mark )
+            raise
+    except FileNotFoundError:
+        if path.exists():
+            raise
 
 
 def _diskType( stream ):
@@ -1097,11 +1125,7 @@ class VM( Node ):
             self.disk.close()
             self.disk = None
         if self.directory:
-            try:
-                shutil.rmtree( self.directory )
-            except FileNotFoundError:
-                if self.directory.exists():
-                    raise  # Only a fully removed workspace counts as cleaned.
+            _removeWorkspace( self.directory )
             self.directory = None
         self.state = 'stopped'
 

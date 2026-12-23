@@ -256,6 +256,54 @@ def testSeveralFailures( lab, monkeypatch ):
         lab.stop()
 
 
+def testWorkspaceRetry( tmp_path, monkeypatch ):
+    from mininet import vm
+    monkeypatch.setattr( vm, '_VM_ROOT', tmp_path )
+    tmp_path.chmod( 0o700 )
+    for c in 'ab':
+        path = tmp_path / ( 'vm-' + c * 32 )
+        path.mkdir( mode=0o700 )
+        ( path / 'owner' ).write_text( 'containernet-vm %s ab' % path.name )
+        ( path / 'log' ).touch()
+    remove = os.rmdir
+    busy = []
+
+    def refuse( path, *args, **kwargs ):
+        if not busy:
+            busy.append( Path( path ) )
+            raise OSError( 'busy' )
+        remove( path, *args, **kwargs )
+
+    with monkeypatch.context() as env:
+        env.setattr( os, 'rmdir', refuse )
+        with pytest.raises( OSError, match='busy' ):
+            vm.cleanVMs( 'ab' )
+    assert list( tmp_path.iterdir() ) == busy
+    assert vm.vmLabs() == { 'ab' }
+    vm.cleanVMs( 'ab' )
+    assert not list( tmp_path.iterdir() )
+
+
+def testGroupRetry( lab, monkeypatch ):
+    from mininet import cgroup
+    paths = { Path( lab.addHost( name ).cgroupPath ) for name in ( 'h1', 'h2' ) }
+    remove = Path.rmdir
+    busy = []
+
+    def refuse( leaf ):
+        if leaf in paths and not busy:
+            busy.append( leaf )
+            raise OSError( 'busy' )
+        remove( leaf )
+
+    with monkeypatch.context() as env:
+        env.setattr( Path, 'rmdir', refuse )
+        with pytest.raises( OSError, match='busy' ):
+            cgroup.cleanupLab( 'ab' )
+    assert [ path for path in paths if path.exists() ] == busy
+    cgroup.cleanupLab( 'ab' )
+
+
 def testMissingContainerRemoval( lab, monkeypatch ):
     host = lab.addDocker( 'd1', dimage='containernet_example:debian13' )
     with monkeypatch.context() as env:
