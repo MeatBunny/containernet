@@ -377,6 +377,8 @@ sudo venv/bin/mn -c
 
 `mn -c` and `mn -c --lab` end with a line that names the ids of the labs that are left, for example `The labs with these ids are left: ab cd`. In a Python script, `cleanup()` of `mininet.clean` does the same work: `cleanup()` for the lab without an id, `cleanup( 'ab' )` for one lab and `cleanup( None )` for each lab.
 
+If cleanup cannot inspect or remove a resource, it continues with the other resources and reports the failure. `mn -c` exits with status 1 and a detached lab's cleanup step fails. Python callers can catch `mininet.clean.CleanupError`. Its `left` attribute lists the named labs that were still visible. The list can be incomplete if discovery failed. Other labs deliberately left running do not make a single-lab cleanup fail.
+
 For its lab, the cleanup removes these parts:
 
 - Each marked workload cgroup and its processes, including the node shell, `util/m` sessions and detached daemons. Cleanup leaves unmarked cgroups in place.

@@ -29,7 +29,7 @@ from threading import TIMEOUT_MAX
 import tempfile
 from contextlib import redirect_stdout, suppress
 
-from mininet.clean import cleanup, labs as leftLabs
+from mininet.clean import CleanupError, cleanup, labs as leftLabs
 from mininet.log import lg, info, output, OUTPUT
 from mininet.util import lockLab, LabInUse, systemdRunning
 
@@ -378,15 +378,20 @@ def stopPost( lab, path ):
     end = os.environ.get( 'EXIT_CODE' ), os.environ.get( 'EXIT_STATUS' )
     # A script can end with 0 without net.stop(). The marks show only a
     # lab with an id.
-    if end == ( 'exited', '0' ) and lab and lab not in leftLabs():
-        return
     try:
         lock = lockLab( lab )
     except LabInUse:
         return  # a start that found the id in use
     with lock:
-        output( '*** The lab process ended: %s %s. Cleaning up the lab %s\n'
-                % ( end + ( lab or 'without an id', ) ) )
-        cleanup( lab )
-        with suppress( FileNotFoundError ):
-            os.unlink( sockPath( lab ) )
+        try:
+            if end == ( 'exited', '0' ) and lab:
+                # An incomplete inventory cannot justify skipping cleanup.
+                with suppress( CleanupError ):
+                    if lab not in leftLabs():
+                        return
+            output( '*** The lab process ended: %s %s. Cleaning up the lab %s\n'
+                    % ( end + ( lab or 'without an id', ) ) )
+            cleanup( lab )
+        finally:
+            with suppress( FileNotFoundError ):
+                os.unlink( sockPath( lab ) )
