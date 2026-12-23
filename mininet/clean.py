@@ -11,9 +11,7 @@ nothing irreplaceable!
 """
 
 from contextlib import ExitStack, suppress
-from subprocess import ( PIPE, DEVNULL, check_output as co,
-                         CalledProcessError )
-from subprocess import call
+from subprocess import PIPE, check_output as co, CalledProcessError
 import json
 import time
 import os
@@ -21,13 +19,14 @@ import re
 import signal
 from glob import glob
 
+from mininet.firewall import ALL_TABLES, cleanFirewall, fwRules, natState
 from mininet.log import info, warn
 from mininet.cgroup import cgroupLabs, cleanupLab, ungrouped
 from mininet.teardown import attempt
 from mininet.term import cleanUpScreens
 from mininet.node import LOGDIR, OVSSwitch
 from mininet.vm import cleanVMs, vmLabs
-from mininet.util import checkLab, labGroup
+from mininet.util import checkLab, deleteLink, labGroup
 
 class CleanupError( RuntimeError ):
     "Cleanup could not remove or verify all targets. Other lab ids are informational."
@@ -130,18 +129,6 @@ def bridges( errors=None ):
         return []
     return [ ( name, lab ) for name, ( node, lab ) in owners.items() if node ]
 
-def fwRules( errors=None ):
-    "Return each marked firewall rule, even if another table is unavailable."
-    found = []
-    for ipt, table in ( ( 'iptables', 'nat' ), ( 'iptables', 'filter' ),
-                        ( 'ip6tables', 'filter' ) ):
-        rules = attempt( errors, sh, '%s -t %s -S' % ( ipt, table ) )
-        for rule, node in re.findall( r'^-A (.*mininet-(?:nat|lxbr):([^\s"]+).*)$',
-                                      rules or '', re.M ):
-            found.append( ( ipt, table, rule, node ) )
-    return found
-
-
 def deviceLabs():
     out = co( [ 'ip', '-o', 'link', 'show' ], text=True, stderr=PIPE )
     return { ( int( group ) & 0xffff ).to_bytes( 2, 'big' ).decode( 'ascii', 'replace' )
@@ -152,6 +139,9 @@ def _labs( errors, verify=False, lab=None ):
     "Scan marks, including unnamed resources when checking the cleanup result."
     found = set( attempt( errors, vmLabs ) )
     found.update( attempt( errors, deviceLabs ) )
+    state = attempt( errors, natState )
+    if state:
+        found.update( nameLab( node ) for node in state[ 'owners' ] )
     found.update( owner for _br, owner in bridges( errors ) )
     found.update( nameLab( node ) for _ipt, _table, _rule, node in fwRules( errors ) )
     found.update( owner for _id, owner in attempt( errors, containers ) )
@@ -246,23 +236,14 @@ class Cleanup:
                   % name )
             group = labGroup( lab )
             devices = attempt( errors, sh, 'ip -o link show group %d' % group )
-            links = re.findall( r'^\d+: ([^:@]+)', devices or '', re.M )
-            if links:
+            if devices:
                 attempt( errors, sh, 'ip link del group %d' % group )
         else:
-            links = attempt( errors, cls.cleanNames, errors )
-
-        # A NAT puts its lab side into the run-time zone trusted of
-        # firewalld, and only its stop takes it out: take out each removed
-        # link, but not an entry of the permanent configuration. Without
-        # firewalld, each firewall-cmd would wait 10 s.
-        if links:
-            attempt( errors, cls.cleanZone, links )
+            attempt( errors, cls.cleanNames, errors )
 
         info( "*** Removing the firewall rules of %s\n" % name )
-        for ipt, table, rule, node in fwRules( errors ):
-            if nameLab( node ) == lab:
-                attempt( errors, sh, '%s -t %s -D %s' % ( ipt, table, rule ) )
+        attempt( errors, cleanFirewall,
+                 lambda tag: nameLab( tag.split( ':', 1 )[ 1 ] ) == lab, ALL_TABLES )
 
         # Containernet should also cleanup pending Docker
         # Podman waits for the stop timeout before a forced removal kills
@@ -277,33 +258,17 @@ class Cleanup:
             attempt( errors, co, [ 'docker', 'rm', '-f', '-v' ] + ids, text=True, stderr=PIPE )
 
     @staticmethod
-    def cleanZone( links ):
-        if call( [ 'systemctl', 'is-active', '--quiet', 'firewalld' ], stderr=DEVNULL ):
-            return
-        zone = sh( 'firewall-cmd --zone=trusted --list-interfaces' )
-        keep = sh( 'firewall-cmd --permanent --zone=trusted --list-interfaces' )
-        for intf in ( set( links ) & set( zone.split() ) ) - set( keep.split() ):
-            sh( 'firewall-cmd -q --zone=trusted --remove-interface=%s' % intf )
-
-    @staticmethod
     def cleanNames( errors=None ):
         "Match complete names in the default group, never peer names or aliases."
-        links = []
         devices = json.loads( sh( 'ip -j -d link show group default' ) )
         for dev in devices:
             if not dev:  # iproute2 can emit {} for a filtered-out device.
                 continue
             name = dev[ 'ifname' ]
-            if re.fullmatch( r'[-.\w]+-eth\d+', name ):
-                links.append( name )
-            elif not ( re.fullmatch( r'cnxvl?\d+[ab]', name ) or
-                       ( dev.get( 'ifalias' ) == 'containernet' and
-                         dev.get( 'linkinfo', {} ).get( 'info_kind' ) == 'bridge' ) ):
-                continue
-            # Deleting one end of a veth pair removes its peer too.
-            if os.path.exists( '/sys/class/net/' + name ):
-                attempt( errors, sh, 'ip link del ' + name )
-        return links
+            if ( re.fullmatch( r'[-.\w]+-eth\d+|cnxvl?\d+[ab]', name ) or
+                 ( dev.get( 'ifalias' ) == 'containernet' and
+                   dev.get( 'linkinfo', {} ).get( 'info_kind' ) == 'bridge' ) ):
+                attempt( errors, deleteLink, name, index=str( dev[ 'ifindex' ] ) )
 
 
 cleanup = Cleanup.cleanup

@@ -847,7 +847,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - `mn -c` keeps the `.log` and `.out` files in `/tmp` and the `ping` and `controller` processes of other programs. Version 3 deleted these files and killed these processes.
 - Removing a host also removes its links and the corresponding switch ports. Scripts that remove the links first still work.
 - `Controller` and the default controller of `mn` run `ovs-testcontroller` of Open vSwitch. Version 3 ran `controller` of the OpenFlow reference code.
-- If a cleanup step fails, `net.stop()` still stops independent nodes and raises the error. After correcting the cause, call `net.stop()` again to finish the remaining work.
+- If a cleanup step fails, `net.stop()` still stops independent nodes, reports the failures together and keeps the lab id locked. After correcting the cause, call `net.stop()` again to finish the remaining work and release the lock.
 - `net.run()` and `net.interact()` call `net.stop()` even when a callback fails or the user interrupts it. A successful stop is final. You can call `stop()` again, but starting another lab or adding nodes or links requires a new network object.
 - The controllers write their logs to `/var/log/mininet`, for example `c0.log`. Version 3 wrote them to `/tmp`.
 - `mn` ends with exit code 1 after an error in the lab. Version 3 ended with exit code 0.
@@ -875,7 +875,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - `mountCgroups()` is deprecated. A local workload now verifies cgroup v2 delegation and placement when it starts.
 - A start of xterms keeps the X11 tunnels and the cookie files of other labs. Version 3 removed them all.
 - A `NAT` refuses to start when an interface of another lab already has a route for an address range that overlaps its own. The message names the interface. Give the lab another range with `--ipbase` or `ipBase=`.
-- The stop of a `NAT` leaves `net.ipv4.ip_forward` on while another `NAT` still has its rules. The last `NAT` to stop puts back the value of before the first one, in `/run/mininet-nat-forward`. Version 3 restored the setting at each stop, also under a `NAT` of another lab that still ran.
+- Host NATs share `/run/mininet-nat-forward`. It records the original `net.ipv4.ip_forward` value, the active NATs and the interfaces they added to the firewalld zone `trusted`. Both `net.stop()` and `mn -c` use this record. They leave pre-existing zone entries alone and restore forwarding when the last NAT is gone. If cleanup fails, retry it after fixing the reported problem. The record survives the lab process and is removed after the last successful cleanup.
 - `py` and `px` in the CLI report an exception at the log level `error`, so that `mn --cmd` ends with exit code 1. Version 3 reported it at the level `output`. With `mn -v warning` or `-v error`, the text now shows.
 - A script that gives `Mininet()` or `Containernet()` no `lab=` takes the lab id from the environment variable `CONTAINERNET_LAB`. Without the variable, the lab has no id, as before. `lab=''` gives a lab without an id also with the variable.
 - The CLI has the new command `state`. At the prompt, it hides a node with the name `state`, as the commands `net` and `time` hide a node with their names. `py state.cmd( '<command>' )` still reaches such a node.

@@ -6,14 +6,15 @@ This contains additional Node types which you may find to be useful.
 
 import json
 import re
-import socket
-from contextlib import contextmanager
+import shlex
 from ipaddress import ip_network
-from time import sleep
 
+from mininet.firewall import ( BRIDGE_TABLES, NAT_TABLES, IP_FORWARD, cleanFirewall,
+                               natLock, registerNat, removeRules, restore )
+from mininet.teardown import attempt, checked, raiseFailures
 from mininet.node import Node, Switch
 from mininet.moduledeps import pathCheck
-from mininet.util import errFail, quietRun, labGroup, netParse
+from mininet.util import quietRun, labGroup, netParse
 
 
 class LinuxBridge( Switch ):
@@ -42,16 +43,25 @@ class LinuxBridge( Switch ):
 
     def ownsBridge( self ):
         "Only delete a Linux bridge marked for this lab"
-        dev = '/sys/class/net/' + self.deployed_name
-        return self.cmd( 'test -d {0}/bridge && cat {0}/ifalias '
-                         '{0}/netdev_group'.format( dev ) ).split() == [
-                             'containernet', str( labGroup( self.lab ) ) ]
+        if not self.netAlive():
+            return False
+        links = checked( [ 'ip', '-j', '-d', '-N', 'link', 'show' ], self.netRun )
+        return any( d.get( 'ifname' ) == self.deployed_name and
+                    d.get( 'linkinfo', {} ).get( 'info_kind' ) == 'bridge' and
+                    d.get( 'ifalias' ) == 'containernet' and
+                    str( d.get( 'group', 0 ) ) == str( labGroup( self.lab ) )
+                    for d in json.loads( links ) )
+
+    def _removeBridge( self ):
+        if self.ownsBridge():
+            checked( [ 'ip', 'link', 'del', self.deployed_name ], self.netRun )
+            if self.ownsBridge():
+                raise RuntimeError( 'Bridge remains: ' + self.deployed_name )
 
     def start( self, _controllers ):
         "Start Linux bridge"
         br = self.deployed_name
-        if self.ownsBridge():
-            self.cmd( 'ip link del', br )
+        self._removeBridge()
         group = 'group %d' % labGroup( self.lab ) if self.lab else ''
         # Set the alias after creation. Some kernels ignore it on add.
         result = self.cmd( 'ip link add', br, group, 'type bridge &&',
@@ -71,11 +81,13 @@ class LinuxBridge( Switch ):
     def stop( self, deleteIntfs=True ):
         """Stop Linux bridge
            deleteIntfs: delete interfaces? (True)"""
-        if self.ownsBridge():
-            self.cmd( 'ip link del', self.deployed_name )
-        for ipt in 'iptables', 'ip6tables':
-            self.cmd( ipt, '-D', self.rule(), '2>/dev/null' )
-        super( LinuxBridge, self ).stop( deleteIntfs )
+        errors = []
+        attempt( errors, self._removeBridge )
+        if self.netAlive():
+            attempt( errors, removeRules, BRIDGE_TABLES,
+                     lambda tag: tag == 'mininet-lxbr:' + self.labName, self.netRun )
+        attempt( errors, super().stop, deleteIntfs )
+        raiseFailures( errors )
 
     def rule( self ):
         """The rule that accepts the frames inside the bridge, with a
@@ -118,7 +130,7 @@ class LinuxRouter( Node ):
     def __init__( self, name, **params ):
         super( LinuxRouter, self ).__init__( name, **params )
         # A kernel without IPv6 has no IPv6 key: it stays out
-        state = ( ( k, self.cmd( 'sysctl -n -e', k ).strip() )
+        state = ( ( k, checked( [ 'sysctl', '-n', '-e', k ], self.netRun ).strip() )
                   for k in self.keys )
         self.forwardState = { k: v for k, v in state if v }
         self._forwarding = False
@@ -130,34 +142,10 @@ class LinuxRouter( Node ):
         self.cmd( 'sysctl -qw', *( '%s=1' % k for k in self.forwardState ) )
 
     def terminate( self ):
-        try:
-            if self._forwarding:
-                cmd = [ 'sysctl', '-qw' ] + [ '%s=%s' % kv for kv in self.forwardState.items() ]
-                if not self.inNamespace:
-                    errFail( cmd )
-                elif self.shell and self.shell.poll() is None:
-                    self.netPexec( cmd )
-                self._forwarding = False
-        finally:
-            super( LinuxRouter, self ).terminate()
-
-
-# The forwarding state of the machine before its first NAT
-FORWARD = '/run/mininet-nat-forward'
-
-
-@contextmanager
-def natLock():
-    """Hold the lock of the NATs of the machine, a socket with an abstract
-       name that the kernel frees when the process ends. Wait for it."""
-    with socket.socket( socket.AF_UNIX, socket.SOCK_DGRAM ) as lock:
-        while True:
-            try:
-                lock.bind( '\0containernet-nat' )
-                break
-            except OSError:
-                sleep( .1 )
-        yield
+        if self._forwarding and self.netAlive():
+            restore( self.forwardState, self.netRun )
+            self._forwarding = False
+        super().terminate()
 
 
 class NAT( Node ):
@@ -173,7 +161,8 @@ class NAT( Node ):
 
         self.subnet = subnet
         self.localIntf = localIntf
-        self.forwardState = self.cmd( 'sysctl -n net.ipv4.ip_forward' ).strip()
+        self.forwardState = checked( [ 'sysctl', '-n', IP_FORWARD ], self.netRun ).strip()
+        self._configured = False
         self.trusted = False  # the lab side is in the firewalld zone trusted
 
     def rules( self ):
@@ -196,12 +185,6 @@ class NAT( Node ):
                  ( 'nat', '-A',
                    "POSTROUTING -s %s '!' -d %s %s -j MASQUERADE" %
                    ( subnet, subnet, tag ) ) ]
-
-    def firewalldRuns( self ):
-        """Is firewalld active? Ask systemd: without the daemon, each
-           firewall-cmd waits 10 s for D-Bus."""
-        return self.cmd( 'systemctl is-active firewalld 2>/dev/null'
-                         ).strip() == 'active'
 
     def checkRange( self ):
         """Refuse the subnet when a device of another lab has a route for
@@ -244,50 +227,28 @@ class NAT( Node ):
         with natLock():
             if not self.inNamespace:
                 self.checkRange()
-                # The first NAT of the machine keeps the forwarding state
-                # of before for the last one to stop
-                self.forwardState = self.cmd(
-                    'iptables -t nat -S POSTROUTING | grep -q mininet-nat: '
-                    '|| sysctl -n net.ipv4.ip_forward > {0}; cat {0} '
-                    '2>/dev/null || sysctl -n net.ipv4.ip_forward'
-                    .format( FORWARD ) ).strip()
-
-            super( NAT, self).config( **params )
-
-            # Install NAT rules. config() runs again when build() configures
-            # the hosts after configDefault(), so add only the missing rules.
+            super().config( **params )
+            self._configured = True
+            if not self.inNamespace:
+                self.forwardState, self.trusted = registerNat( self.labName, str( self.localIntf ) )
+            # build() can call config() again after configDefault().
             for table, add, rule in self.rules():
-                self.cmd( 'iptables -t', table, '-C', rule,
-                          '|| iptables -t', table, add, rule )
-
-        # firewalld filters in a table of its own: it forwards a packet
-        # from an interface outside of its zones only to the interfaces of
-        # its default zone. Put the lab side into the zone trusted for the
-        # time of the lab, as the rules above open the forwarding. Only an
-        # interface that the NAT put there leaves the zone at the stop.
-        # In a namespace of its own, the lab side is no interface of the
-        # machine, but firewall-cmd would reach the firewalld of the machine.
-        if not self.trusted and not self.inNamespace and self.firewalldRuns():
-            self.trusted = 'added' in self.cmd(
-                'firewall-cmd -q --zone=trusted --query-interface={0}'
-                ' 2>/dev/null || {{ firewall-cmd -q --zone=trusted'
-                ' --add-interface={0} 2>/dev/null && echo added; }}'
-                .format( self.localIntf ) )
-
-        # Instruct the kernel to perform forwarding
-        self.cmd( 'sysctl net.ipv4.ip_forward=1' )
+                cmd = [ 'iptables', '-t', table ]
+                args = shlex.split( rule )
+                if self.netRun( cmd + [ '-C', *args ] )[ 2 ]:
+                    checked( cmd + [ add, *args ], self.netRun )
+            checked( [ 'sysctl', '-qw', IP_FORWARD + '=1' ], self.netRun )
 
     def terminate( self ):
         "Stop NAT/forwarding between Mininet and external network"
-        if self.trusted and self.firewalldRuns():
-            self.cmd( 'firewall-cmd -q --zone=trusted --remove-interface=%s'
-                      ' 2>/dev/null' % self.localIntf )
-        self.trusted = False
-        with natLock():
-            # Remove NAT rules
-            for table, _add, rule in self.rules():
-                self.cmd( 'iptables -t', table, '-D', rule )
-            # Put the forwarding state back, unless another NAT needs it
-            self.cmd( 'iptables -t nat -S POSTROUTING | grep -q mininet-nat:'
-                      ' || sysctl net.ipv4.ip_forward=%s' % self.forwardState )
-        super( NAT, self ).terminate()
+        if self._configured:
+            def mine( tag ):
+                return tag == 'mininet-nat:' + self.labName
+
+            if not self.inNamespace:
+                cleanFirewall( mine )
+            elif self.netAlive():
+                removeRules( NAT_TABLES, mine, self.netRun )
+                restore( { IP_FORWARD: self.forwardState }, self.netRun )
+            self.trusted = self._configured = False
+        super().terminate()

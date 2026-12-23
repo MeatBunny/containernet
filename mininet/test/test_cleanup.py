@@ -194,6 +194,80 @@ def lab( monkeypatch ):
         clean.cleanup( 'ab' )
 
 
+@pytest.mark.parametrize( 'program,pattern', [
+    ( 'ip', '"link del ab.s1"' ), ( 'iptables', '*-D*' ), ( 'ip6tables', '*-D*' )
+] )
+def testBridgeRetry( lab, tmp_path, monkeypatch, program, pattern ):
+    from mininet.nodelib import LinuxBridge
+    switch = lab.addSwitch( 's1', cls=LinuxBridge )
+    monkeypatch.setattr( switch, 'calls', lambda: ( 'iptables', 'ip6tables' ) )
+    other = lab.addHost( 'h1' )
+    lab.start()
+    with monkeypatch.context() as env:
+        block( tmp_path, env, program, pattern )
+        with pytest.raises( RuntimeError, match='refused' ):
+            lab.stop()
+    assert other.shell is None and switch.shell is not None
+    assert ( Path( '/sys/class/net/ab.s1' ).exists() == ( program == 'ip' ) )
+    assert [ ipt for ipt, _, _, node in clean.fwRules() if node == 'ab.s1' ] == (
+        [] if program == 'ip' else [ program ] )
+    lab.stop()
+    assert 'ab' not in clean.labs()
+
+
+@pytest.mark.parametrize( 'pattern', [ '*-D*', '*"-t nat -S"*' ] )
+def testNatRetry( lab, tmp_path, monkeypatch, pattern ):
+    lab.addSwitch( 's1', cls=OVSBridge )
+    nat = lab.addNAT()
+    lab.start()
+    with monkeypatch.context() as env:
+        block( tmp_path, env, 'iptables', pattern )
+        with pytest.raises( RuntimeError, match='refused' ):
+            lab.stop()
+    assert nat.shell is not None and not lab.stopped
+    assert any( node == nat.labName for _, _, _, node in clean.fwRules() )
+    lab.stop()
+    assert 'ab' not in clean.labs()
+
+
+@pytest.mark.parametrize( 'recover', [ False, True ] )
+def testForwardRetry( lab, tmp_path, monkeypatch, recover ):
+    flag = Path( '/proc/sys/net/ipv4/ip_forward' )
+    before = flag.read_text()
+    try:
+        flag.write_text( '0' )
+        lab.addSwitch( 's1', cls=OVSBridge )
+        lab.addNAT()
+        lab.start()
+        assert flag.read_text().strip() == '1'
+        stop = ( lambda: clean.cleanup( 'ab' ) ) if recover else lab.stop
+        with monkeypatch.context() as env:
+            block( tmp_path, env, 'sysctl', '*ip_forward=0*' )
+            with pytest.raises( RuntimeError, match='refused' ):
+                stop()
+        assert flag.read_text().strip() == '1'
+        assert 'ab' in clean.labs()
+        stop()
+        assert flag.read_text().strip() == '0'
+        flag.write_text( '1' )
+        lab.stop()
+        assert flag.read_text().strip() == '1'
+    finally:
+        flag.write_text( before )
+
+
+def testRouterRetry( lab, tmp_path, monkeypatch ):
+    from mininet.nodelib import LinuxRouter
+    router = lab.addHost( 'r1', cls=LinuxRouter )
+    lab.start()
+    with monkeypatch.context() as env:
+        block( tmp_path, env, 'sysctl', '*-qw*' )
+        with pytest.raises( RuntimeError, match='refused' ):
+            lab.stop()
+    assert router.shell.poll() is None
+    lab.stop()
+
+
 def testUnmountRetry( lab, tmp_path, monkeypatch ):
     host = lab.addHost( 'h1', privateDirs=[ '/mnt' ] )
     with monkeypatch.context() as env:
@@ -256,6 +330,62 @@ def testSeveralFailures( lab, monkeypatch ):
         lab.stop()
 
 
+@pytest.mark.parametrize( 'operation', [ 'live', 'recovery', 'preexisting' ] )
+def testZoneOwnership( lab, tmp_path, monkeypatch, operation ):
+    "Model a runtime-only trusted zone, including a failed removal after link loss."
+    zone = tmp_path / 'zone'
+    intf = 'ab.nat0-eth0'
+    if operation == 'preexisting':
+        zone.write_text( intf )
+    systemctl = tmp_path / 'systemctl'
+    systemctl.write_text( '#!/bin/sh\ncase "$*" in *is-active*firewalld*) echo active;;\n'
+                          '*) exec %s "$@";; esac\n' % shutil.which( 'systemctl' ) )
+    firewall = tmp_path / 'firewall-cmd'
+    firewall.write_text( '''#!/bin/sh
+zone="%s"
+case "$*" in
+    *--permanent*) ;;
+    *--list-interfaces*) if test -f "$zone"; then cat "$zone"; fi;;
+    *--query-interface*) test -f "$zone";;
+    *--add-interface*) echo ab.nat0-eth0 > "$zone";;
+    *--remove-interface*) if test "$BUSY"; then echo refused >&2; exit 17; fi
+                          rm -f "$zone";;
+    *) exit 2;;
+esac
+''' % zone )
+    for tool in systemctl, firewall:
+        tool.chmod( 0o755 )
+    monkeypatch.setenv( 'PATH', str( tmp_path ) + ':' + os.environ[ 'PATH' ] )
+    lab.addSwitch( 's1', cls=OVSBridge )
+    lab.addNAT()
+    lab.start()
+    assert zone.read_text().strip() == intf
+    if operation == 'preexisting':
+        clean.cleanup( 'ab' )
+        assert zone.exists()
+        return
+    stop = lab.stop if operation == 'live' else lambda: clean.cleanup( 'ab' )
+    with monkeypatch.context() as env:
+        env.setenv( 'BUSY', '1' )
+        with pytest.raises( RuntimeError, match='refused' ):
+            stop()
+    assert zone.exists() and 'ab' in clean.labs()
+    stop()
+    assert not zone.exists()
+
+
+def testFalseSuccess( lab, tmp_path, monkeypatch ):
+    from mininet.nodelib import LinuxBridge
+    lab.addSwitch( 's1', cls=LinuxBridge )
+    lab.start()
+    with monkeypatch.context() as env:
+        block( tmp_path, env, 'ip', '"link del ab.s1"', status=0 )
+        with pytest.raises( RuntimeError, match='ab.s1' ):
+            lab.stop()
+    lab.stop()
+    assert not Path( '/sys/class/net/ab.s1' ).exists()
+
+
 def testWorkspaceRetry( tmp_path, monkeypatch ):
     from mininet import vm
     monkeypatch.setattr( vm, '_VM_ROOT', tmp_path )
@@ -313,6 +443,18 @@ def testMissingContainerRemoval( lab, monkeypatch ):
     assert not lab.stopped and host in lab.hosts
     lab.stop()
     assert not clean.containers()
+
+
+def testMissingDeviceRemoval( tmp_path, monkeypatch ):
+    name = 'test-eth0'
+    subprocess.check_call( [ 'ip', 'link', 'add', name, 'type', 'dummy' ] )
+    try:
+        with monkeypatch.context() as env:
+            block( tmp_path, env, 'ip', '"link del test-eth0"', status=0 )
+            with pytest.raises( RuntimeError, match=name ):
+                clean.cleanup()
+    finally:
+        clean.cleanup()
 
 
 def testFailedPairRollback( tmp_path, monkeypatch ):
