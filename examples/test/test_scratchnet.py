@@ -4,7 +4,13 @@
 Test for scratchnet.py
 """
 
+import os
+import shutil
+import subprocess
+import sys
 import unittest
+
+import pytest
 import pexpect
 
 from mininet.clean import cleanup
@@ -21,7 +27,7 @@ class testScratchNet( unittest.TestCase ):
         "Verify that no ping packets were dropped"
         p = pexpect.spawn( 'python -m %s' % name, encoding='utf-8' )
         index = p.expect( self.opts, timeout=120 )
-        self.assertEqual( index, 0 )
+        self.assertEqual( index, 0, p.before )
         p.wait()
 
     def testPingKernel( self ):
@@ -60,6 +66,37 @@ class testScratchNet( unittest.TestCase ):
         finally:
             quietRun( 'ovs-vsctl --if-exists del-br dp0' )
         self.assertNotIn( 'dp0', bridges )
+
+def testVerboseController( tmp_path ):
+    "A controller can fill an undrained terminal before accepting the connection."
+    controller = tmp_path / 'verbose'
+    controller.write_text( '#!/bin/sh\nsleep .2\nhead -c 131072 /dev/zero >&2\n'
+                           'exec ovs-testcontroller "$@"\n' )
+    controller.chmod( 0o755 )
+    code = ( 'from mininet.examples.scratchnet import scratchNet; '
+             'from mininet.log import setLogLevel; setLogLevel("info"); '
+             'scratchNet(cname=%r)' % str( controller ) )
+    try:
+        out = subprocess.check_output( [ sys.executable, '-c', code ], stderr=subprocess.STDOUT,
+                                       timeout=20, text=True )
+        assert '1 packets transmitted, 1 received, 0% packet loss' in out
+    finally:
+        cleanup()
+
+
+def testScratchBridgeFailure( tmp_path, monkeypatch ):
+    ovs = tmp_path / 'ovs-vsctl'
+    ovs.write_text( '#!/bin/sh\ncase "$*" in *del-br*) echo refused >&2; exit 17;; esac\n'
+                    'exec %s "$@"\n' % shutil.which( 'ovs-vsctl' ) )
+    ovs.chmod( 0o755 )
+    try:
+        with monkeypatch.context() as env:
+            env.setenv( 'PATH', str( tmp_path ) + ':' + os.environ[ 'PATH' ] )
+            with pytest.raises( RuntimeError, match='refused' ):
+                scratchNet()
+    finally:
+        cleanup()
+
 
 if __name__ == '__main__':
     unittest.main()

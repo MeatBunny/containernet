@@ -9,13 +9,14 @@ For most tasks, the higher-level API will be preferable.
 """
 
 from contextlib import ExitStack
+from pathlib import Path
 from time import sleep
 
 from mininet.net import Mininet
-from mininet.node import Node
+from mininet.node import LOGDIR, Node, OVSSwitch
 from mininet.link import Link
 from mininet.log import setLogLevel, info
-from mininet.util import quietRun
+from mininet.teardown import checked
 
 
 def scratchNet( cname='ovs-testcontroller', cargs='-v ptcp:6633' ):
@@ -44,23 +45,34 @@ def scratchNet( cname='ovs-testcontroller', cargs='-v ptcp:6633' ):
         info( str( h1 ) + '\n' )
 
         info( "*** Starting network using Open vSwitch\n" )
-        controller.cmd( cname + ' ' + cargs + '&' )
+        # No reader drains the controller terminal while the network runs.
+        Path( LOGDIR ).mkdir( parents=True, exist_ok=True )
+        controller.cmd( cname, cargs, '>' + LOGDIR + '/c0.log 2>&1 &' )
         # The mark of a bridge of Containernet: mn -c removes only these
         _, err, rc = switch.pexec(
             'ovs-vsctl add-br dp0 -- br-set-external-id dp0 containernet dp0' )
         if rc:
             raise RuntimeError( 'Cannot create bridge dp0: ' + err.strip() )
-        close.callback( switch.cmd, 'ovs-vsctl --if-exists del-br dp0' )
+
+        @close.callback
+        def removeBridge():
+            if OVSSwitch.bridgeOwners( 'dp0' ).get( 'dp0' ) == ( 'dp0', '' ):
+                checked( [ 'ovs-vsctl', '--timeout=5', '--if-exists', 'del-br', 'dp0' ] )
+                if OVSSwitch.bridgeOwners( 'dp0' ).get( 'dp0' ) == ( 'dp0', '' ):
+                    raise RuntimeError( 'OVS bridge dp0 remains' )
+
         for intf in switch.intfs.values():
-            switch.cmd( 'ovs-vsctl add-port dp0 %s\n' % intf )
+            checked( [ 'ovs-vsctl', 'add-port', 'dp0', str( intf ) ] )
 
-        # Note: controller and switch are in root namespace, and we
-        # can connect via loopback interface
-        switch.cmd( 'ovs-vsctl set-controller dp0 tcp:127.0.0.1:6633' )
-
+        # Both ends of the controller connection are in the root namespace.
+        checked( [ 'ovs-vsctl', 'set-controller', 'dp0', 'tcp:127.0.0.1:6633' ] )
+        uuid = checked( [ 'ovs-vsctl', 'get', 'Bridge', 'dp0', 'controller' ] ).strip( '[]\n' )
         info( '*** Waiting for switch to connect to controller' )
-        while 'is_connected' not in quietRun( 'ovs-vsctl show' ):
-            sleep( 1 )
+        while True:
+            status = checked( [ 'ovs-vsctl', 'get', 'Controller', uuid, 'is_connected', 'target' ] )
+            if 'true' in status or OVSSwitch.openflowUp( status ):
+                break
+            sleep( .1 )
             info( '.' )
         info( '\n' )
 
