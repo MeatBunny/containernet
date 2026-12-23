@@ -1,6 +1,6 @@
 """Owned cgroup v2 subtrees for locally managed nodes."""
 
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import errno
 import os
 from pathlib import Path
@@ -11,6 +11,7 @@ import subprocess
 from time import monotonic, sleep
 from threading import RLock
 
+from mininet.teardown import attempt, raiseFailures
 from mininet.util import checkLab, systemdRunning
 
 ROOT = Path( '/sys/fs/cgroup' )
@@ -211,8 +212,18 @@ def _release( root ):
     # mn -c from another process. The manager pipe may still be open.
     manager = root.parent / 'manager'
     if root.parent.suffix == '.scope' and _owned( manager ):
-        with suppress( FileNotFoundError ):
+        with _vanishing():
             _terminate( manager )
+
+
+@contextmanager
+def _vanishing():
+    "An open file of a removed cgroup gives ENODEV, its path gives ENOENT."
+    try:
+        yield
+    except OSError as exc:
+        if exc.errno not in ( errno.ENOENT, errno.ENODEV ):
+            raise
 
 
 def _populated( leaf ):
@@ -233,26 +244,35 @@ def _terminate( leaf ):
 
 def _remove( leaves ):
     "Allow members to exit in parallel before killing any stragglers."
+    errors = []
     for leaf in leaves:
-        with suppress( FileNotFoundError ):
-            _terminate( leaf )
+        try:
+            with _vanishing():
+                _terminate( leaf )
+        except OSError as exc:
+            errors.append( exc )
     deadline = monotonic() + 1
     for leaf in leaves:
-        # An empty scope can disappear as soon as its final process exits.
-        with suppress( FileNotFoundError ):
-            while _populated( leaf ) and monotonic() < deadline:
+        attempt( errors, _empty, leaf, deadline )
+    raiseFailures( errors )
+
+
+def _empty( leaf, deadline ):
+    # An empty scope can disappear as soon as its final process exits.
+    with _vanishing():
+        while _populated( leaf ) and monotonic() < deadline:
+            sleep( .01 )
+        if _populated( leaf ):
+            with ( leaf / 'cgroup.kill' ).open( 'w' ) as kill:
+                checkGroup( leaf )
+                kill.write( '1' )
+            end = monotonic() + 3
+            while _populated( leaf ):
+                if monotonic() >= end:
+                    raise RuntimeError( 'Cannot empty cgroup: %s' % leaf )
                 sleep( .01 )
-            if _populated( leaf ):
-                with ( leaf / 'cgroup.kill' ).open( 'w' ) as kill:
-                    checkGroup( leaf )
-                    kill.write( '1' )
-                end = monotonic() + 3
-                while _populated( leaf ):
-                    if monotonic() >= end:
-                        raise RuntimeError( 'Cannot empty cgroup: %s' % leaf )
-                    sleep( .01 )
-            if _owned( leaf ):
-                leaf.rmdir()
+        if _owned( leaf ):
+            leaf.rmdir()
 
 
 def removeGroups( paths ):
@@ -293,11 +313,14 @@ def cgroupLabs():
 def cleanupLab( lab ):
     "Keep the calling shell alive when a node runs mn -c."
     here = _group()
+    errors = []
     with _lock:
         for owner, root in list( _labs() ):
             if owner == lab:
                 with suppress( FileNotFoundError ):
-                    _remove( [ leaf for leaf in root.iterdir()
+                    leaves = [ leaf for leaf in root.iterdir()
                                if leaf.is_dir() and not here.is_relative_to( leaf )
-                               and _owned( leaf ) ] )
-                    _release( root )
+                               and _owned( leaf ) ]
+                    attempt( errors, _remove, leaves )
+                    attempt( errors, _release, root )
+    raiseFailures( errors )

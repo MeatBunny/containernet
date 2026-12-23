@@ -6,6 +6,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
 
@@ -170,6 +171,43 @@ finally:
             finally:
                 foreign.kill()
         self.assertTrue( leaf.exists() )
+
+    def testVanished( self ):
+        "systemd can remove an empty group between the open and the read of a file."
+        for name in 'cgroup.procs', 'cgroup.events':
+            with self.subTest( name=name ):
+                leaf = self.leaf( 'h1' )
+
+                def read( path ):
+                    with path.open() as f:
+                        if path == leaf / name:
+                            leaf.rmdir()
+                        return f.read()
+
+                with patch.object( Path, 'read_text', read ):
+                    cgroup.removeGroup( leaf )
+                self.assertFalse( leaf.exists() )
+
+    def testVanishedManager( self ):
+        "The scope of a dead lab can end while another process cleans up."
+        leaf = self.leaf( 'h1', lab='cg' )
+        manager = leaf.parent.parent / 'manager'
+        keeper = next( keeper for root, keeper in cgroup._active.values()
+                       if root == leaf.parent )
+
+        def read( path ):
+            with path.open() as f:
+                if path == manager / 'cgroup.procs':
+                    cgroup._close( keeper )
+                    end = monotonic() + 5
+                    while manager.exists() and monotonic() < end:
+                        sleep( .01 )
+                return f.read()
+
+        with patch.dict( cgroup._active, clear=True ), \
+             patch.object( Path, 'read_text', read ):
+            cgroup.cleanupLab( 'cg' )
+        self.assertFalse( manager.exists() )
 
     def testCrash( self ):
         "Recover a detached process ignoring SIGTERM after its manager dies."

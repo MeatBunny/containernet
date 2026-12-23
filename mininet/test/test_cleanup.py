@@ -8,14 +8,16 @@ import subprocess
 import pytest
 
 from mininet import clean, control
-from mininet.node import OVSSwitch
+from mininet.net import Containernet
+from mininet.node import OVSBridge, OVSSwitch
+from mininet.util import LabInUse, lockLab
 
 
-def block( tmp_path, monkeypatch, program, args ):
+def block( tmp_path, monkeypatch, program, args, status=17 ):
     "Fail one operation, leaving the real tools available for verification."
     path = tmp_path / program
-    path.write_text( '#!/bin/sh\ncase "$*" in %s) echo refused >&2; exit 17;; esac\n'
-                     'exec %s "$@"\n' % ( args, shutil.which( program ) ) )
+    path.write_text( '#!/bin/sh\ncase "$*" in %s) echo refused >&2; exit %d;; esac\n'
+                     'exec %s "$@"\n' % ( args, status, shutil.which( program ) ) )
     path.chmod( 0o755 )
     monkeypatch.setenv( 'PATH', str( tmp_path ) + ':' + os.environ[ 'PATH' ] )
 
@@ -100,6 +102,40 @@ def testFirewallFailure( tmp_path, monkeypatch ):
         subprocess.run( [ 'iptables', '-D' ] + rule, check=False )
 
 
+@pytest.mark.parametrize( 'operation', [ 'stop', 'removeExternal', 'detach' ] )
+def testExternalRetry( tmp_path, monkeypatch, operation ):
+    subprocess.check_call( [ 'ip', 'link', 'add', 'retrybr', 'type', 'bridge' ] )
+    net = Containernet( controller=None, lab='ab' )
+    try:
+        switch = net.addSwitch( 's1', cls=OVSBridge )
+        port = net.addExternal( 'retrybr', switch )
+        lab = Path( '/sys/class/net' ) / port.name
+        net.start()
+        with monkeypatch.context() as env:
+            block( tmp_path, env, 'ip', '"link del %s"' % port.name )
+            with pytest.raises( RuntimeError, match='refused' ):
+                if operation == 'stop':
+                    net.stop()
+                elif operation == 'detach':
+                    switch.detach( port )
+                else:
+                    net.removeExternal( port )
+        assert lab.exists() and net.externals[ 'retrybr' ][ 1 ] is port
+        assert not net.stopped
+        with pytest.raises( LabInUse ):
+            lockLab( 'ab' ).close()
+        if operation == 'stop':
+            assert switch.shell is None
+            net.stop()
+        else:
+            net.removeExternal( 'retrybr' )
+        assert not lab.exists() and not net.externals
+    finally:
+        net.stop()
+        clean.cleanup( 'ab' )
+        subprocess.run( [ 'ip', 'link', 'del', 'retrybr' ], check=False )
+
+
 def testDeviceNames():
     "A partial name in the default group must not select a device in another group."
     subprocess.check_call( [ 'ip', 'link', 'add', 'rep-eth0', 'group', '42', 'type', 'dummy' ] )
@@ -111,3 +147,230 @@ def testDeviceNames():
     finally:
         for name in 'rep-eth0', 'rep-eth0x':
             subprocess.run( [ 'ip', 'link', 'del', name ], check=False )
+
+
+def testReusedExternalName():
+    subprocess.check_call( [ 'ip', 'link', 'add', 'retrybr', 'type', 'bridge' ] )
+    net = Containernet( controller=None, lab='ab' )
+    try:
+        switch = net.addSwitch( 's1', cls=OVSBridge )
+        port = net.addExternal( 'retrybr', switch )
+        subprocess.check_call( [ 'ip', 'link', 'del', port.name ] )
+        subprocess.check_call( [ 'ip', 'link', 'add', port.name, 'type', 'dummy' ] )
+        try:
+            net.stop()
+            assert ( Path( '/sys/class/net' ) / port.name ).exists()
+        finally:
+            subprocess.run( [ 'ip', 'link', 'del', port.name ], check=False )
+    finally:
+        net.stop()
+        subprocess.run( [ 'ip', 'link', 'del', 'retrybr' ], check=False )
+
+
+def testLinkRetry( tmp_path, monkeypatch ):
+    net = Containernet( controller=None )
+    try:
+        host = net.addHost( 'h1' )
+        link = net.addLink( host, net.addHost( 'h2' ) )
+        with monkeypatch.context() as env:
+            block( tmp_path, env, 'ip', '"link del h1-eth0"' )
+            with pytest.raises( RuntimeError, match='refused' ):
+                net.delLink( link )
+        assert link in net.links and host.nameToIntf[ 'h1-eth0' ] is link.intf1
+        net.delLink( link )
+        assert not host.nameToIntf
+    finally:
+        net.stop()
+
+
+@pytest.fixture
+def lab( monkeypatch ):
+    net = Containernet( lab='ab', controller=None, ipBase='198.18.41.0/24' )
+    try:
+        yield net
+    finally:
+        monkeypatch.undo()
+        try:
+            net.stop()
+        except Exception:
+            clean.cleanup( 'ab' )
+            raise
+
+
+def testUnmountRetry( lab, tmp_path, monkeypatch ):
+    host = lab.addHost( 'h1', privateDirs=[ '/mnt' ] )
+    with monkeypatch.context() as env:
+        block( tmp_path, env, 'umount', '*' )
+        with pytest.raises( RuntimeError, match='refused' ):
+            lab.stop()
+    assert host.shell.poll() is None and Path( host.cgroupPath ).exists()
+    lab.stop()
+
+
+def testPortRetry( lab, tmp_path, monkeypatch ):
+    host = lab.addHost( 'h1' )
+    switch = lab.addSwitch( 's1', cls=OVSBridge )
+    link = lab.addLink( host, switch )
+    lab.start()
+    with monkeypatch.context() as env:
+        block( tmp_path, env, 'ovs-vsctl', '*del-port*' )
+        with pytest.raises( Exception, match='refused' ):
+            lab.delHost( host )
+    assert lab.linksBetween( host, switch ) == [ link ]
+    lab.delHost( host )
+    assert not lab.links and not lab.hosts
+
+
+def testOVSRetry( lab, tmp_path, monkeypatch ):
+    switch = lab.addSwitch( 's1', cls=OVSBridge )
+    lab.start()
+    with monkeypatch.context() as env:
+        block( tmp_path, env, 'ovs-vsctl', '*del-br*' )
+        with pytest.raises( Exception, match='refused' ):
+            lab.delSwitch( switch )
+    assert switch.started
+    lab.delSwitch( switch )
+    assert not clean.bridges()
+
+
+def testFailedProbe( lab, tmp_path, monkeypatch ):
+    link = lab.addLink( lab.addHost( 'h1' ), lab.addHost( 'h2' ) )
+    with monkeypatch.context() as env:
+        block( tmp_path, env, 'ip', '*' )
+        with pytest.raises( RuntimeError, match='refused' ):
+            lab.delLink( link )
+    lab.delLink( link )
+
+
+def testScreensRetry( tmp_path, monkeypatch ):
+    block( tmp_path, monkeypatch, 'pkill', '*' )
+    with pytest.raises( RuntimeError, match='refused' ):
+        clean.cleanup( 'ab' )
+
+
+def testSeveralFailures( lab, monkeypatch ):
+    def fail( node ):
+        raise RuntimeError( node.name )
+
+    for name in 'h1', 'h2':
+        host = lab.addHost( name )
+        monkeypatch.setattr( host, 'terminate', lambda h=host: fail( h ) )
+    with pytest.raises( RuntimeError, match='h2.*h1' ):
+        lab.stop()
+
+
+def testWorkspaceRetry( tmp_path, monkeypatch ):
+    from mininet import vm
+    monkeypatch.setattr( vm, '_VM_ROOT', tmp_path )
+    tmp_path.chmod( 0o700 )
+    for c in 'ab':
+        path = tmp_path / ( 'vm-' + c * 32 )
+        path.mkdir( mode=0o700 )
+        ( path / 'owner' ).write_text( 'containernet-vm %s ab' % path.name )
+        ( path / 'log' ).touch()
+    remove = os.rmdir
+    busy = []
+
+    def refuse( path, *args, **kwargs ):
+        if not busy:
+            busy.append( Path( path ) )
+            raise OSError( 'busy' )
+        remove( path, *args, **kwargs )
+
+    with monkeypatch.context() as env:
+        env.setattr( os, 'rmdir', refuse )
+        with pytest.raises( OSError, match='busy' ):
+            vm.cleanVMs( 'ab' )
+    assert list( tmp_path.iterdir() ) == busy
+    assert vm.vmLabs() == { 'ab' }
+    vm.cleanVMs( 'ab' )
+    assert not list( tmp_path.iterdir() )
+
+
+def testGroupRetry( lab, monkeypatch ):
+    from mininet import cgroup
+    paths = { Path( lab.addHost( name ).cgroupPath ) for name in ( 'h1', 'h2' ) }
+    remove = Path.rmdir
+    busy = []
+
+    def refuse( leaf ):
+        if leaf in paths and not busy:
+            busy.append( leaf )
+            raise OSError( 'busy' )
+        remove( leaf )
+
+    with monkeypatch.context() as env:
+        env.setattr( Path, 'rmdir', refuse )
+        with pytest.raises( OSError, match='busy' ):
+            cgroup.cleanupLab( 'ab' )
+    assert [ path for path in paths if path.exists() ] == busy
+    cgroup.cleanupLab( 'ab' )
+
+
+def testMissingContainerRemoval( lab, monkeypatch ):
+    host = lab.addDocker( 'd1', dimage='containernet_example:debian13' )
+    with monkeypatch.context() as env:
+        env.setattr( host.dcli, 'remove_container', lambda *_a, **_kw: None )
+        with pytest.raises( RuntimeError, match='d1' ):
+            lab.stop()
+    assert not lab.stopped and host in lab.hosts
+    lab.stop()
+    assert not clean.containers()
+
+
+def testFailedPairRollback( tmp_path, monkeypatch ):
+    from mininet import util
+    ip = shutil.which( 'ip' )
+
+    def fail( *_args, **_kwargs ):
+        raise ValueError( 'move failed' )
+
+    with monkeypatch.context() as env:
+        env.setattr( util, 'moveIntf', fail )
+        block( tmp_path, env, 'ip', '"link del "*' )
+        try:
+            with pytest.raises( RuntimeError, match='refused' ):
+                util.makeIntfPair( 'left-eth0', 'right-eth0', node1=object(), deleteIntfs=False )
+        finally:
+            subprocess.run( [ ip, 'link', 'del', 'left-eth0' ],
+                            check=False )
+
+
+def testBatchRetry( lab, tmp_path, monkeypatch ):
+    failed = lab.addSwitch( 's1', cls=OVSBridge )
+    other = lab.addSwitch( 's2', cls=OVSBridge )
+    lab.start()
+    with monkeypatch.context() as env:
+        block( tmp_path, env, 'ovs-vsctl', '*"del-br ab.s1"*' )
+        with pytest.raises( Exception, match='refused' ):
+            lab.stop()
+    assert other.shell is None and failed.shell is not None
+    assert clean.bridges() == [ ( 'ab.s1', 'ab' ) ]
+    lab.stop()
+
+
+def testPortFalseSuccess( lab, tmp_path, monkeypatch ):
+    host = lab.addHost( 'h1' )
+    switch = lab.addSwitch( 's1', cls=OVSBridge )
+    link = lab.addLink( host, switch )
+    lab.start()
+    with monkeypatch.context() as env:
+        block( tmp_path, env, 'ovs-vsctl', '*del-port*', status=0 )
+        with pytest.raises( RuntimeError, match=link.intf2.name ):
+            lab.delLink( link )
+    assert lab.linksBetween( host, switch ) == [ link ]
+    lab.delLink( link )
+
+
+def testDisappearingPeer( monkeypatch ):
+    "A veth can unregister between open and read of its sysfs ifindex."
+    import errno
+    from unittest.mock import mock_open
+    from mininet import util
+
+    probe = mock_open()
+    probe.return_value.read.side_effect = OSError( errno.EINVAL, 'device unregistering' )
+    monkeypatch.setattr( util, 'open', probe, raising=False )
+    assert util.ifindex( 'gone-eth0' ) is None
+    with pytest.raises( OSError, match='device unregistering' ):
+        util.ifindex( 'lo' )

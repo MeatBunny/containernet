@@ -95,7 +95,8 @@ from mininet.link import Link, Intf, OVSIntf
 from mininet.util import ( quietRun, errRun, errFail, fixLimits, numCores,
                            ensureRoot, macColonHex, netParse,
                            ipAdd, waitListening, checkLab, lockLab,
-                           labGroup )
+                           deleteLink, ifindex, labGroup )
+from mininet.teardown import attempt, raiseFailures
 from mininet.term import cleanUpScreens, makeTerms
 
 # The only version: mn --version, mnexec -v and the version of the package
@@ -301,9 +302,11 @@ class Mininet:
                 break
         else:
             raise ValueError( 'Node does not belong to this network' )
+        errors = []
         for link in list( self.links ):
-            if node is link.intf1.node or node is link.intf2.node:
-                self.delLink( link )
+            if any( i and i.node is node for i in ( link.intf1, link.intf2 ) ):
+                attempt( errors, self.delLink, link )
+        raiseFailures( errors )
         if node.stop( deleteIntfs=True ) is False:
             return
         if nodes is self.switches:
@@ -547,13 +550,7 @@ class Mininet:
                 except Exception:
                     error("Host: %s not found.\n" % node2)
             # try to find link by nodes
-            for lk in self.links:
-                if lk.intf1.node == node1 and lk.intf2.node == node2:
-                    link = lk
-                    break
-                if lk.intf1.node == node2 and lk.intf2.node == node1:
-                    link = lk
-                    break
+            link = next( iter( self.linksBetween( node1, node2 ) ), None )
         if link is None:
             error("Couldn't find link to be removed.\n")
             return
@@ -572,9 +569,9 @@ class Mininet:
     def linksBetween( self, node1, node2 ):
         "Return Links between node1 and node2"
         return [ link for link in self.links
-                 if ( node1, node2 ) in (
-                    ( link.intf1.node, link.intf2.node ),
-                    ( link.intf2.node, link.intf1.node ) ) ]
+                 if link.intf1 and link.intf2 and ( node1, node2 ) in (
+                     ( link.intf1.node, link.intf2.node ),
+                     ( link.intf2.node, link.intf1.node ) ) ]
 
     def delLinkBetween( self, node1, node2, index=0, allLinks=False ):
         """Delete link(s) between node1 and node2
@@ -671,9 +668,11 @@ class Mininet:
 
     def stopXterms( self ):
         "Kill each xterm, then the X11 tunnels and cookie files of the lab"
+        errors = []
         for term in self.terms:
-            term.kill()
-        cleanUpScreens( self.lab )
+            attempt( errors, term.kill )
+        attempt( errors, cleanUpScreens, self.lab )
+        raiseFailures( errors )
 
     def staticArp( self ):
         "Add all-pairs ARP entries to remove the need to handle broadcast."
@@ -743,6 +742,9 @@ class Mininet:
         if self.terms:
             info( '*** Stopping %i terms\n' % len( self.terms ) )
             finish( self.stopXterms, self.stopXterms )
+        # External pairs need no node shell. Keep failed pairs and the lab lock for retry.
+        for _index, port in list( getattr( self, 'externals', {} ).values() ):
+            finish( port, lambda: self._detachExternal( port.node, port ) )
         info( '*** Stopping %i links\n' % len( self.links ) )
         pending = set()
         for link in self.links:
@@ -764,7 +766,9 @@ class Mininet:
                     finished.update( s.stop for s in stopped )
                 except Exception as exc:
                     failures.append( exc )
-                    continue
+                    if len( switches ) == 1:
+                        continue
+                    # A refused transaction may have blocked healthy bridges.
             for switch in switches:
                 finish( switch.stop, switch.stop )
         # A batch can stop the bridges without closing their local shells.
@@ -786,8 +790,6 @@ class Mininet:
                 finish( host._stopShell, host._stopShell )
                 if host._stopShell in finished:
                     batch.append( host )
-                else:
-                    finish( host._releaseGroup, host._releaseGroup )
             else:
                 finish( host, host.terminate )
         if batch:
@@ -800,8 +802,7 @@ class Mininet:
                     finish( host, host._releaseGroup )
             else:
                 finished.update( batch )
-        if failures:
-            raise failures[ 0 ]
+        raiseFailures( failures )
         self.stopped = True
         finished.clear()
         if self.labLock:
@@ -1389,8 +1390,9 @@ class Containernet( Mininet ):
                 'addExternal: device %s is already a port of %s'
                 % ( dev, os.path.basename(
                     os.readlink( '/sys/class/net/%s/master' % dev ) ) ) )
-        with open( '/sys/class/net/%s/ifindex' % dev ) as f:
-            index = f.read().strip()
+        index = ifindex( dev )
+        if index is None:
+            raise ValueError( 'addExternal: device %s disappeared' % dev )
         oldIndex, old = self.externals.get( dev, ( None, None ) )
         if oldIndex == index:
             raise Exception( 'addExternal: %s is already attached' % dev )
@@ -1423,11 +1425,11 @@ class Containernet( Mininet ):
             intf = Intf( dev, node=switch )
         except BaseException:
             if bridge:
-                quietRun( 'ip link del ' + dev )
+                deleteLink( dev )
             raise
         # The switch must not delete it, see Node.deleteIntfs()
         intf.external = True
-        intf.externalPair = bool( bridge )
+        intf.pairIndex = ifindex( dev ) if bridge else None
         if not bridge:
             def renamed( before, after ):
                 self.externals[ after ] = self.externals.pop( before )
@@ -1463,13 +1465,14 @@ class Containernet( Mininet ):
             if ext.node is not switch:
                 continue
             if ext is intf or ( name and ext.name == name ):
+                if ext.pairIndex:
+                    deleteLink( ext.name, index=ext.pairIndex )
                 del self.externals[ dev ]
                 ext.onRename = None
                 for alias, key in list( self._externalNames.items() ):
                     if key == dev:
                         del self._externalNames[ alias ]
-                if ext.externalPair:
-                    quietRun( 'ip link del ' + ext.name )
+                return
 
     def removeExternal( self, name ):
         """Detach a host device that addExternal() attached.
@@ -1501,12 +1504,3 @@ class Containernet( Mininet ):
             { 'device': dev, 'port': intf.name, 'switch': intf.node.name }
             for dev, ( _index, intf ) in self.externals.items() ]
         return state
-
-    def stop(self):
-        # Release the pairs before the base class releases the lab id.
-        for _index, intf in self.externals.values():
-            if intf.externalPair:
-                quietRun( 'ip link del ' + intf.name )
-        self.externals.clear()
-        self._externalNames.clear()
-        super(Containernet, self).stop()
