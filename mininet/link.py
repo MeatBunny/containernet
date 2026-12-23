@@ -260,21 +260,10 @@ class Intf:
         group = getattr( node, 'cgroupPath', None )
         if ( not self.external and not isinstance( self, OVSIntf )
              and ( not group or os.path.isdir( group ) ) ):
-            if node.waiting:
-                # A failed callback may have left a command on the shell.
-                _, err, code = node.netPexec( [ 'ip', 'link', 'del', self.name ] )
-                if code and not node.netPexec( [ 'ip', 'link', 'show', self.name ] )[ 2 ]:
-                    raise RuntimeError( err )
-            else:
-                self.cmd( 'ip link del ' + self.name )
-        # We used to do this, but it slows us down:
-        # if self.node.inNamespace:
-        # Link may have been dumped into root NS
-        # quietRun( 'ip link del ' + self.name )
-        if node is not None:
-            node.delIntf( self )
-        self.link = None
-
+            # Deleting the peer may already have removed this end.
+            _, err, code = node.netPexec( [ 'ip', 'link', 'del', self.name ] )
+            if code and not node.netPexec( [ 'ip', 'link', 'show', self.name ] )[ 2 ]:
+                raise RuntimeError( 'Cannot delete %s: %s' % ( self.name, err.strip() ) )
         # Remove the port of a running OVS switch. A stopped switch
         # has no bridge.
         # pylint: disable=import-outside-toplevel,cyclic-import
@@ -285,6 +274,8 @@ class Intf:
             onDetach = getattr( node, '_onDetach', None )
             if onDetach is not None:
                 onDetach( self )
+            node.delIntf( self )
+        self.link = None
 
     def status( self ):
         "Return intf status as a string"

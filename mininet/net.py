@@ -741,6 +741,9 @@ class Mininet:
         if self.terms:
             info( '*** Stopping %i terms\n' % len( self.terms ) )
             finish( self.stopXterms, self.stopXterms )
+        # External pairs need no node shell. Keep failed pairs and the lab lock for retry.
+        for _index, port in list( getattr( self, 'externals', {} ).values() ):
+            finish( port, lambda: self._detachExternal( port.node, port ) )
         info( '*** Stopping %i links\n' % len( self.links ) )
         pending = set()
         for link in self.links:
@@ -1387,8 +1390,9 @@ class Containernet( Mininet ):
                 'addExternal: device %s is already a port of %s'
                 % ( dev, os.path.basename(
                     os.readlink( '/sys/class/net/%s/master' % dev ) ) ) )
-        with open( '/sys/class/net/%s/ifindex' % dev ) as f:
-            index = f.read().strip()
+        index = self._ifindex( dev )
+        if index is None:
+            raise ValueError( 'addExternal: device %s disappeared' % dev )
         oldIndex, old = self.externals.get( dev, ( None, None ) )
         if oldIndex == index:
             raise Exception( 'addExternal: %s is already attached' % dev )
@@ -1425,7 +1429,7 @@ class Containernet( Mininet ):
             raise
         # The switch must not delete it, see Node.deleteIntfs()
         intf.external = True
-        intf.externalPair = bool( bridge )
+        intf.pairIndex = self._ifindex( dev ) if bridge else None
         if not bridge:
             def renamed( before, after ):
                 self.externals[ after ] = self.externals.pop( before )
@@ -1452,6 +1456,14 @@ class Containernet( Mininet ):
                     intf.delete()
         super().delNode( node, nodes )
 
+    @staticmethod
+    def _ifindex( dev ):
+        try:
+            with open( '/sys/class/net/%s/ifindex' % dev ) as f:
+                return f.read().strip()
+        except FileNotFoundError:
+            return None
+
     def _detachExternal( self, switch, intf ):
         """Evict a detached external port from self.externals and remove
            any veth pair that addExternal() created for a bridge"""
@@ -1461,13 +1473,16 @@ class Containernet( Mininet ):
             if ext.node is not switch:
                 continue
             if ext is intf or ( name and ext.name == name ):
+                if ext.pairIndex and self._ifindex( ext.name ) == ext.pairIndex:
+                    _, err, code = errRun( [ 'ip', 'link', 'del', ext.name ] )
+                    if code and self._ifindex( ext.name ) == ext.pairIndex:
+                        raise RuntimeError( 'Cannot delete %s: %s' % ( ext.name, err.strip() ) )
                 del self.externals[ dev ]
                 ext.onRename = None
                 for alias, key in list( self._externalNames.items() ):
                     if key == dev:
                         del self._externalNames[ alias ]
-                if ext.externalPair:
-                    quietRun( 'ip link del ' + ext.name )
+                return
 
     def removeExternal( self, name ):
         """Detach a host device that addExternal() attached.
@@ -1499,12 +1514,3 @@ class Containernet( Mininet ):
             { 'device': dev, 'port': intf.name, 'switch': intf.node.name }
             for dev, ( _index, intf ) in self.externals.items() ]
         return state
-
-    def stop(self):
-        # Release the pairs before the base class releases the lab id.
-        for _index, intf in self.externals.values():
-            if intf.externalPair:
-                quietRun( 'ip link del ' + intf.name )
-        self.externals.clear()
-        self._externalNames.clear()
-        super(Containernet, self).stop()

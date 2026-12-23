@@ -8,7 +8,9 @@ import subprocess
 import pytest
 
 from mininet import clean, control
-from mininet.node import OVSSwitch
+from mininet.net import Containernet
+from mininet.node import OVSBridge, OVSSwitch
+from mininet.util import LabInUse, lockLab
 
 
 def block( tmp_path, monkeypatch, program, args ):
@@ -100,6 +102,40 @@ def testFirewallFailure( tmp_path, monkeypatch ):
         subprocess.run( [ 'iptables', '-D' ] + rule, check=False )
 
 
+@pytest.mark.parametrize( 'operation', [ 'stop', 'removeExternal', 'detach' ] )
+def testExternalRetry( tmp_path, monkeypatch, operation ):
+    subprocess.check_call( [ 'ip', 'link', 'add', 'retrybr', 'type', 'bridge' ] )
+    net = Containernet( controller=None, lab='ab' )
+    try:
+        switch = net.addSwitch( 's1', cls=OVSBridge )
+        port = net.addExternal( 'retrybr', switch )
+        lab = Path( '/sys/class/net' ) / port.name
+        net.start()
+        with monkeypatch.context() as env:
+            block( tmp_path, env, 'ip', '"link del %s"' % port.name )
+            with pytest.raises( RuntimeError, match='refused' ):
+                if operation == 'stop':
+                    net.stop()
+                elif operation == 'detach':
+                    switch.detach( port )
+                else:
+                    net.removeExternal( port )
+        assert lab.exists() and net.externals[ 'retrybr' ][ 1 ] is port
+        assert not net.stopped
+        with pytest.raises( LabInUse ):
+            lockLab( 'ab' ).close()
+        if operation == 'stop':
+            assert switch.shell is None
+            net.stop()
+        else:
+            net.removeExternal( 'retrybr' )
+        assert not lab.exists() and not net.externals
+    finally:
+        net.stop()
+        clean.cleanup( 'ab' )
+        subprocess.run( [ 'ip', 'link', 'del', 'retrybr' ], check=False )
+
+
 def testDeviceNames():
     "A partial name in the default group must not select a device in another group."
     subprocess.check_call( [ 'ip', 'link', 'add', 'rep-eth0', 'group', '42', 'type', 'dummy' ] )
@@ -111,3 +147,37 @@ def testDeviceNames():
     finally:
         for name in 'rep-eth0', 'rep-eth0x':
             subprocess.run( [ 'ip', 'link', 'del', name ], check=False )
+
+
+def testReusedExternalName():
+    subprocess.check_call( [ 'ip', 'link', 'add', 'retrybr', 'type', 'bridge' ] )
+    net = Containernet( controller=None, lab='ab' )
+    try:
+        switch = net.addSwitch( 's1', cls=OVSBridge )
+        port = net.addExternal( 'retrybr', switch )
+        subprocess.check_call( [ 'ip', 'link', 'del', port.name ] )
+        subprocess.check_call( [ 'ip', 'link', 'add', port.name, 'type', 'dummy' ] )
+        try:
+            net.stop()
+            assert ( Path( '/sys/class/net' ) / port.name ).exists()
+        finally:
+            subprocess.run( [ 'ip', 'link', 'del', port.name ], check=False )
+    finally:
+        net.stop()
+        subprocess.run( [ 'ip', 'link', 'del', 'retrybr' ], check=False )
+
+
+def testLinkRetry( tmp_path, monkeypatch ):
+    net = Containernet( controller=None )
+    try:
+        host = net.addHost( 'h1' )
+        link = net.addLink( host, net.addHost( 'h2' ) )
+        with monkeypatch.context() as env:
+            block( tmp_path, env, 'ip', '"link del h1-eth0"' )
+            with pytest.raises( RuntimeError, match='refused' ):
+                net.delLink( link )
+        assert link in net.links and host.nameToIntf[ 'h1-eth0' ] is link.intf1
+        net.delLink( link )
+        assert not host.nameToIntf
+    finally:
+        net.stop()
