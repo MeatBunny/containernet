@@ -570,6 +570,27 @@ def testDisappearingPeer( monkeypatch ):
         util.ifindex( 'lo' )
 
 
+def testDyingShell( lab ):
+    "The namespace of a killed shell can be gone before its exit status is there"
+    from unittest.mock import patch
+
+    link = lab.addLink( lab.addHost( 'h1' ), lab.addHost( 'h2' ) )
+    shell = lab[ 'h1' ].shell
+    shell.kill()
+    os.waitid( os.P_PID, shell.pid, os.WEXITED | os.WNOWAIT )
+    with patch.object( shell, 'poll', return_value=None ):
+        lab.delLink( link )
+    assert 'h2-eth0' not in lab[ 'h2' ].cmd( 'ip link' )
+
+
+def testKilledShell( lab ):
+    "The namespace of a host can go while ip starts in it"
+    link = lab.addLink( lab.addHost( 'h1' ), lab.addHost( 'h2' ) )
+    lab[ 'h1' ].shell.kill()
+    lab.delLink( link )
+    assert 'h2-eth0' not in lab[ 'h2' ].cmd( 'ip link' )
+
+
 def testForeignCookie( monkeypatch ):
     "A name in /tmp that another user made, or that is gone, is no lab"
     path = '/tmp/ab.mn-xauth-test'

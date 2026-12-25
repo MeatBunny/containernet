@@ -255,6 +255,8 @@ def deleteLink( name, node=None, runCmd=None, index=None ):
         _, err, _ = node.netRun( [ 'ip', 'link', 'del', name ] )
         out, detail, code = node.netRun( [ 'ip', '-j', 'link', 'show' ] )
         if code:
+            if not node.netAlive():
+                return  # The namespace went meanwhile, with its devices.
             raise RuntimeError( 'Cannot verify %s: %s' % ( name, detail.strip() ) )
     elif runCmd:
         err = runCmd( 'ip link del ' + name )

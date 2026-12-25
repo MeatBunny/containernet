@@ -699,8 +699,11 @@ class Node:
         return self.pexec( *args, **kwargs )
 
     def netAlive( self ):
-        "The root namespace survives even if mn -c killed the node shell."
-        return not self.inNamespace or ( self.shell and self.shell.poll() is None )
+        """The root namespace survives even if mn -c killed the node shell.
+           Another one goes before a killed shell has an exit status."""
+        return not self.inNamespace or (
+            self.shell and self.shell.poll() is None and
+            os.path.exists( '/proc/%s/ns/net' % self.pid ) )
 
     def netRun( self, cmd ):
         return self.netPexec( cmd ) if self.inNamespace else errRun( cmd )
