@@ -211,6 +211,21 @@ class testPrompt( unittest.TestCase ):
         "The name of a node without an interface stays in a command"
         self.assertIn( 'ok-c0', self.line( 'h1 printf ok-%s c0' ) )
 
+    def testTerminalMode( self ):
+        "A node command leaves the terminal with line editing and signals"
+        self.line( 'h1 true' )
+        out = self.line( 'sh stty -a' )
+        self.assertRegex( out, r'\sicanon' )
+        self.assertRegex( out, r'\sisig' )
+
+    def testKeys( self ):
+        "Keys that arrive together reach the node together"
+        self.mn.sendline( "h1 echo re''ady; read -n 3 keys; echo got-$keys" )
+        self.mn.expect_exact( 'ready' )
+        self.mn.send( 'abc' )
+        self.mn.expect_exact( 'got-abc' )
+        self.mn.expect_exact( mininet.cli.CLI.prompt )
+
 
 if __name__ == '__main__':
     unittest.main()

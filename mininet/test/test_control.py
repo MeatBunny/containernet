@@ -117,6 +117,20 @@ class testState( unittest.TestCase ):
         self.assertRegex( out, 'error reading file .*No such file' )
         self.assertIn( '42\n43\n', out )
 
+    def testInputEnd( self ):
+        "The CLI sleeps while a node command runs, also at the end of its input"
+        net = Containernet( controller=None )
+        self.addCleanup( net.stop )
+        net.addHost( 'h1' )
+        reader, writer = os.pipe()
+        os.close( writer )
+        for path in os.devnull, reader:
+            with self.subTest( path=path ), open( path ) as stdin:
+                cli = CLI( net, stdin=stdin, script=os.devnull )
+                start = time.process_time()
+                cli.onecmd( 'h1 sleep 2' )
+                self.assertLess( time.process_time() - start, .5 )
+
     def testRefusedLine( self ):
         "A line that a node refuses is an error, and the script goes on"
         from unittest.mock import patch
@@ -211,17 +225,19 @@ class testServe( unittest.TestCase ):
     def tearDown():
         signal.alarm( 0 )
 
-    def start( self, lab='ab', level='info', extra='', args=None, **env ):
+    def start( self, lab='ab', level='info', extra='', args=None, run=(),
+               stdin=subprocess.DEVNULL, **env ):
         """Start a lab that serves, wait for its socket and return its
            process. Its output goes to self.log
-           args: the arguments of Containernet(), else lab=lab"""
+           args: the arguments of Containernet(), else lab=lab
+           run: a command that runs the lab"""
         self.log = tempfile.TemporaryFile( 'w+' )
         self.addCleanup( self.log.close )
         p = subprocess.Popen(
-            [ sys.executable, '-c', LAB,
+            [ *run, sys.executable, '-c', LAB,
               repr( { 'lab': lab } if args is None else args ), level,
               extra ], env=dict( os.environ, CONTAINERNET_SERVE='1', **env ),
-            stdin=subprocess.DEVNULL, stdout=self.log,
+            stdin=stdin, stdout=self.log,
             stderr=subprocess.STDOUT )
         self.addCleanup( self.end, p )
         for _ in range( 600 ):
@@ -322,6 +338,33 @@ class testServe( unittest.TestCase ):
                   ( '/etc/hostname\n', 0 ) ) ):
             with self.subTest( line=line ):
                 self.assertEqual( send( 'ab', line ), reply )
+
+    def testShellEnd( self ):
+        "A line that ends the shell of a node returns, and the lab goes on"
+        self.start()
+        for line in 'h1 exit', 'h1 echo lost':
+            out, code = send( 'ab', line, timeout=3 )
+            self.assertIn( 'the shell of h1 ended', out )
+            self.assertEqual( code, 2 )
+        self.assertEqual( send( 'ab', 'h2 echo ok' ), ( 'ok\n', 0 ) )
+
+    def testBackgroundJob( self ):
+        "A lab in the background of a terminal serves a node command"
+        master, slave = os.openpty()
+        self.addCleanup( os.close, master )
+        self.addCleanup( os.close, slave )
+        # A shell with job control, as at the prompt of a user. bash has it
+        # only with a terminal on stderr. Not wait -f: bash 5.2.21 can
+        # then wait forever for a job that ended
+        job = 'exec bash -mc \'"$@" 2>&1 & wait $!\' bash "$@" 2>&0'
+        p = self.start( run=( 'setsid', '-c', 'bash', '-c', job, 'bash' ),
+                        stdin=slave )
+        # The SIGTERM of end() ends only the shell
+        self.addCleanup( subprocess.call,
+                         [ 'pkill', '-KILL', '-s', str( p.pid ) ] )
+        self.assertEqual( send( 'ab', 'h1 echo hi', timeout=3 ), ( 'hi\n', 0 ) )
+        self.assertEqual( send( 'ab', 'exit' ), ( '', 0 ) )
+        self.stopped( p )
 
     def testDockerShells( self ):
         """The exit codes of a Docker host with bash, with dash and with

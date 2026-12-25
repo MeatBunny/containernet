@@ -70,13 +70,9 @@ class CLI( Cmd ):
         # Local variable bindings for py command
         self.locals = { 'net': mininet }
         if SERVE:
-            # Under systemd stdin is /dev/null, which poll() always finds
-            # readable. The read end of a pipe whose write end stays open
-            # never is.
+            # Not the terminal of a lab in the background. The read end of
+            # a pipe whose write end stays open never has input.
             stdin = os.fdopen( os.pipe()[ 0 ] )
-        # Attempt to handle input
-        self.inPoller = poll()
-        self.inPoller.register( stdin )
         Cmd.__init__( self, stdin=stdin, **kwargs )
         self.identchars = string.ascii_letters + string.digits + '_.-'
         info( '*** Starting CLI:\n' )
@@ -616,51 +612,49 @@ class CLI( Cmd ):
 
     def waitForNode( self, node ):
         "Wait for a node to finish, and print its output."
-        # Pollers
-        nodePoller = poll()
-        nodePoller.register( node.stdout )
-        bothPoller = poll()
-        bothPoller.register( self.stdin, POLLIN )
-        bothPoller.register( node.stdout, POLLIN )
+        keyboard = self.stdin.fileno()
+        poller = poll()
+        poller.register( keyboard, POLLIN )
+        poller.register( node.stdout, POLLIN )
+        settings = None
         if self.isatty():
             # Buffer by character, so that interactive
             # commands sort of work
+            settings = termios.tcgetattr( keyboard )
             quietRun( 'stty -isig -icanon min 1' )
-        while node.shell:
-            try:
-                bothPoller.poll()
-                if isReadable( self.inPoller ):
-                    key = self.stdin.read( 1 )
-                    node.write( key )
-                if isReadable( nodePoller ):
-                    data = node.monitor()
-                    output( data )
-                if not node.waiting:
-                    quietRun( 'stty isig' )
-                    break
-            except KeyboardInterrupt:
-                # There is an at least one race condition here, since
-                # it's possible to interrupt ourselves after we've
-                # read data but before it has been printed.
-                node.sendInt()
-            except OSError as exc:
-                if not isinstance( exc, InterruptedError ):
-                    error( 'select.error: %s\n' % exc )
+        try:
+            while node.shell and node.waiting:
+                try:
+                    for fd, event in poller.poll():
+                        if fd == keyboard:
+                            # Past the buffer of stdin, which poll() cannot see
+                            keys = os.read( fd, 1024 )
+                            if keys:
+                                os.write( node.stdin.fileno(), keys )
+                            else:
+                                # poll() always finds the end of a file
+                                poller.unregister( fd )
+                        elif event & POLLIN:
+                            output( node.monitor() )
+                        else:
+                            # Only a hangup: a pty has no end of file
+                            node.waiting = False
+                            error( '*** the shell of %s ended\n' % node.name )
+                except KeyboardInterrupt:
+                    # There is an at least one race condition here, since
+                    # it's possible to interrupt ourselves after we've
+                    # read data but before it has been printed.
                     node.sendInt()
+                except OSError as exc:
+                    if not isinstance( exc, InterruptedError ):
+                        error( 'select.error: %s\n' % exc )
+                        node.sendInt()
+        finally:
+            if settings:
+                termios.tcsetattr( keyboard, termios.TCSANOW, settings )
 
     def precmd( self, line ):
         "allow for comments in the cli"
         if '#' in line:
             line = line.split( '#' )[ 0 ]
         return line
-
-
-# Helper functions
-
-def isReadable( poller ):
-    "Check whether a Poll object has a readable fd."
-    for fdmask in poller.poll( 0 ):
-        mask = fdmask[ 1 ]
-        if mask & POLLIN:
-            return True
-        return False
