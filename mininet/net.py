@@ -1231,14 +1231,17 @@ class Mininet:
         def intfState( intf ):
             out = intf.ipAddr()
             ip = re.search( r'inet ([\d.]+)/(\d+)', out )
+            ip, prefixLen = ( ip.group( 1 ), int( ip.group( 2 ) ) ) if ip else ( None, None )
+            if isinstance( intf, VMIntf ):
+                # The namespace does not see the address of the guest
+                ip, prefixLen = intf.ip, intf.prefixLen
             mac = Intf._macMatchRegex.search( out )
             flags = re.search( r'<([^>]*)>', out )
             link = intf.link
             peer = link and ( link.intf2 if link.intf1 is intf
                               else link.intf1 )
             return { 'name': intf.name, 'mac': mac and mac.group( 1 ),
-                     'ip': ip and ip.group( 1 ),
-                     'prefixLen': ip and int( ip.group( 2 ) ),
+                     'ip': ip, 'prefixLen': prefixLen,
                      'up': ( intf.isUp() if isinstance( intf, OVSIntf ) else
                              bool( flags ) and 'UP' in flags.group( 1 ).split( ',' ) ),
                      'peer': peer and peer.name }

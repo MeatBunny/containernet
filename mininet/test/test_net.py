@@ -9,6 +9,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest.mock import patch
@@ -108,6 +109,26 @@ class testNet( unittest.TestCase ):
         for sent, received, low, avg, high, dev in results:
             self.assertEqual( ( sent, received, dev ), ( 1, 1, 0 ) )
             self.assertTrue( 0 < low <= avg <= high )
+
+    @staticmethod
+    def vmLab( net, image ):
+        "Add vm1 in the range of the NAT and vm2 outside of it, both on s1"
+        s1 = net.addSwitch( 's1' )
+        for name, ip in ( 'vm1', '10.0.0.1/24' ), ( 'vm2', '192.0.2.1/24' ):
+            net.addLink( net.addVM( name, image, firmware=image,
+                                    executable='/bin/false', ip=ip ), s1 )
+
+    def testVMState( self ):
+        "state() gives the guest address, which the namespace veth does not have"
+        net = Containernet( switch=OVSBridge, controller=None )
+        with tempfile.NamedTemporaryFile() as image:
+            try:
+                self.vmLab( net, image.name )
+                net.build()
+                intf = net.state()[ 'nodes' ][ 'vm1' ][ 'intfs' ][ 0 ]
+            finally:
+                net.stop()
+        self.assertEqual( ( intf[ 'ip' ], intf[ 'prefixLen' ] ), ( '10.0.0.1', 24 ) )
 
     def testForeignRemoval( self ):
         "A node or link of another lab stays intact, even with the same names."
