@@ -8,7 +8,9 @@ trap clean_mn EXIT
 echo "== Download and verify the guest image and the guest-only package"
 fetch() {
     download "$CHECK_DIR/fetch" python3 -c 'from urllib.request import urlretrieve
+import socket
 import sys
+socket.setdefaulttimeout(60)
 urlretrieve(sys.argv[1], sys.argv[2])' "$1" "$CHECK_DIR/$2" ||
         { cat "$CHECK_DIR/fetch"; fail "download of $2"; }
     echo "$3  $CHECK_DIR/$2" | "$4" -c - || fail "checksum of $2"

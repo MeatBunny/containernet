@@ -10,6 +10,8 @@ Timeout on https?://
 [Oo]peration (timed out|too slow)
 TLS handshake timeout
 i/o timeout
+retrieval incomplete: got only [0-9]
+^TimeoutError
 Mirror sync in progress|Hash Sum mismatch
 Some index files failed to download
 Failed to fetch https?://[^ ]*/pool/[^ ]* +404 +Not Found
