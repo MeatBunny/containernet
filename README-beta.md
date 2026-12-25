@@ -115,7 +115,7 @@ Run the Ansible playbook to install the dependencies:
 sudo ansible-playbook -i "localhost," -c local containernet/ansible/install.yml
 ```
 
-The playbook installs the system packages, Docker and Open vSwitch. It builds and installs `mnexec` and builds the example image `containernet_example:debian13`. If NetworkManager is installed, the playbook also configures it to leave the network devices of a lab alone, so that NetworkManager does not change or remove them ([doc/vm-integration.md](doc/vm-integration.md)).
+The playbook installs the system packages, Docker and Open vSwitch. It builds and installs `mnexec` and builds the example image `containernet_example:debian13`. Two examples need the OpenSSH server. If the machine has none, the playbook installs it and leaves it off. If NetworkManager is installed, the playbook also configures it to leave the network devices of a lab alone, so that NetworkManager does not change or remove them ([doc/vm-integration.md](doc/vm-integration.md)).
 
 The clone can have any name and can be in any directory. Give the playbook the path to the `ansible/install.yml` file of your clone. You can run the playbook again at any time, for example after a `git pull`. To install Podman instead of Docker, follow [doc/podman.md](doc/podman.md).
 

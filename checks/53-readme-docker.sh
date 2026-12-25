@@ -20,18 +20,23 @@ echo "== content of the image"
 sudo docker run --rm --entrypoint /bin/bash $img -c '. /opt/venv/bin/activate
     echo "mnexec -v: $(mnexec -v)"; mn --version
     for p in mn mnexec; do f=/usr/share/man/man1/$p.1; [ -e $f ] && echo "$f: $(grep -m 1 "^\.TH" $f), tracebacks: $(grep -c Traceback $f)"; done
-    for x in ip bridge xhost pycodestyle ovs-testcontroller ovs-vsctl pytest; do echo "$x: $(command -v $x)"; done
-    echo "import pexpect: $(python3 -c "import pexpect" 2>&1 && echo ok)"' > "$CHECK_DIR/img.log" 2>&1
+    for x in ip bridge xhost pycodestyle ovs-testcontroller ovs-vsctl pytest sshd; do echo "$x: $(command -v $x)"; done
+    echo "import pexpect: $(python3 -c "import pexpect" 2>&1 && echo ok)"
+    find /etc/systemd/system -name "ssh*" -printf "enabled SSH unit: %p\n"' > "$CHECK_DIR/img.log" 2>&1
 cat "$CHECK_DIR/img.log"
 grep -qx "mnexec -v: $v" "$CHECK_DIR/img.log" || fail "mnexec -v in the image is not $v"
 [ "$(grep -c 'tracebacks: 0$' "$CHECK_DIR/img.log")" = 2 ] || fail "a man page is missing or holds a traceback"
 ! grep -qE '^[a-z-]+: $' "$CHECK_DIR/img.log" || fail "a tool is missing in the image"
 grep -qx "import pexpect: ok" "$CHECK_DIR/img.log" || fail "the image lacks the Python packages of the extra test"
+! grep '^enabled SSH unit' "$CHECK_DIR/img.log" || fail "the image enables the SSH server"
 
 echo "== entrypoint arguments, without the Docker socket, which only a Docker host needs"
 sudo docker run --rm --privileged "$img" \
     printf '<%s>' 'two words' '' '*' > "$CHECK_DIR/args.log" || fail "entrypoint command failed"
 grep -Fxq '<two words><><*>' "$CHECK_DIR/args.log" || fail "entrypoint changed the arguments"
+sudo docker run --rm --privileged -v /var/run/docker.sock:/var/run/docker.sock "$img" \
+    ss -Hltn 'sport = :22' > "$CHECK_DIR/ss.log" || fail "ss failed in the image"
+! grep LISTEN "$CHECK_DIR/ss.log" || fail "the image listens on port 22"
 
 echo "== the machine has only Docker: no Open vSwitch runs and its kernel module is not loaded"
 sudo systemctl stop $ovs

@@ -188,7 +188,6 @@
           - python3-venv
           - qemu-utils
           - socat
-          - ssh
           # pivot_root for the routers of examples/internetinabox.py. It
           # is in util-linux-extra on Ubuntu 26.04 and Kali, which the
           # desktop of Ubuntu 26.04 lacks, and in util-linux on Ubuntu
@@ -199,6 +198,26 @@
         # An apt cache of the last hour is fresh enough
         update_cache: true
         cache_valid_time: 3600
+
+    # The examples sshd.py and baresshd.py start the sshd of this package in
+    # the hosts of a lab. The machine itself gets no SSH server from it.
+    - name: Install the OpenSSH server for the examples
+      when:
+        - ansible_facts['os_family'] != 'RedHat'
+        - "'openssh-server' not in ansible_facts['packages']"
+      block:
+        - name: Install the OpenSSH server without a start
+          ansible.builtin.apt:
+            name: openssh-server
+            policy_rc_d: 101
+
+        # Check mode installs no package, so it has no units
+        # The module service finds no unit in an image build without systemd
+        - name: Leave the SSH server off at boot
+          when: not ansible_check_mode
+          ansible.builtin.command:
+            cmd: systemctl disable ssh.service ssh.socket
+          changed_when: true
 
     # Rocky Linux 10: EPEL and the NFV SIG of CentOS (Open vSwitch) have
     # release packages in the repository extras of Rocky. help2man is in CRB.
