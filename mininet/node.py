@@ -49,7 +49,6 @@ from contextlib import ExitStack
 from contextvars import ContextVar
 from functools import wraps
 from math import isfinite
-from re import findall
 from subprocess import Popen, PIPE, TimeoutExpired
 from sys import exit  # pylint: disable=redefined-builtin
 from time import monotonic, sleep
@@ -2054,8 +2053,6 @@ class OVSSwitch( Switch ):
                    'You may wish to try '
                    '"service openvswitch-switch start".\n' )
             exit( 1 )
-        version = quietRun( 'ovs-vsctl --version' )
-        cls.OVSVersion = findall( r'\d+\.\d+', version )[ 0 ]
 
     def dpctl( self, *args ):
         "Run ovs-ofctl command"
