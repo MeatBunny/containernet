@@ -100,7 +100,8 @@ The example removes the three bridges, or undefines the three libvirt networks.
 At their first use after a boot, libvirt and Docker make firewall chains and tables.
 They stay after the stop, with no rule other than jumps to empty chains.
 So they do not change how the host treats packets.
-If Docker built no image since the boot, the image build gives the Docker bridge `docker0` a link-local IPv6 route.
+The first container on the default Docker network since the boot gives the Docker bridge `docker0` a link-local IPv6 route, which stays.
+In the example, that is an image build or `vps1`.
 Ctrl-C during the start, SIGTERM and SIGHUP do the same.
 A second Ctrl-C during the stop stops no part of the stop.
 SIGHUP comes for example when the terminal of the example closes.

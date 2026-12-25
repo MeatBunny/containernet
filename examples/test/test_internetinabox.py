@@ -504,6 +504,11 @@ def hostState():
                         [ '/proc/sys/net/ipv4/ip_forward' ] ):
         with open( path ) as f:
             state[ path ] = f.read().strip()
+    links = sorted( re.findall( r'^\d+: ([^:@]+)', quietRun( 'ip -o link' ),
+                                re.M ) )
+    # The routes get a lost carrier up to 1 s late, or when the link is queried
+    for link in links:
+        quietRun( 'ip link show dev ' + link )
     # A route or address from a router advertisement counts down
     lifetimes = r' expires \d+sec| +(valid|preferred)_lft \S+'
     for key, cmd in ( ( 'default routes', 'ip -6 route show default' ),
@@ -517,12 +522,20 @@ def hostState():
                                re.sub( r'^#.*\n|\[\d+:\d+\]', '',
                                        quietRun( cmd, shell=True ),
                                        flags=re.M ), flags=re.M )
-    state[ 'links' ] = sorted( re.findall( r'^\d+: ([^:@]+)',
-                                           quietRun( 'ip -o link' ), re.M ) )
+    state[ 'links' ] = links
     state[ 'containers' ] = sorted( quietRun(
         'docker ps -a --format {{.Names}}' ).split() )
     state[ 'OVS bridges' ] = quietRun( 'ovs-vsctl list-br' )
     return state
+
+
+def settledState():
+    """hostState() with the images, and with the link-local route that docker0
+       gets with its first container since the boot, as vps1 or an image build"""
+    image( SRC )
+    subprocess.check_call( [ 'docker', 'run', '--rm', '--network', 'bridge',
+                             '--entrypoint', 'sleep', box.FRR, '1' ] )
+    return hostState()
 
 
 def testStopBeforePCs():
@@ -556,6 +569,21 @@ def testBridgeCleanup():
         assert socket.if_nametoindex( bridge ) == index
     finally:
         subprocess.call( [ 'ip', 'link', 'del', bridge ], stderr=subprocess.DEVNULL )
+
+
+def testLostCarrier():
+    """hostState() shows a lost carrier at once. The kernel tells the routes
+       up to one second later, as after the last container on docker0."""
+    link = BRIDGES[ 0 ]
+    sh( 'ip link add %s type dummy' % link )
+    try:
+        sh( 'ip link set %s up' % link )
+        for carrier in 'off', 'on', 'off':
+            sh( 'ip link set %s carrier %s' % ( link, carrier ) )
+        assert [ 'linkdown' in route for route in hostState()[ 'routes' ].split( '\n' )
+                 if link in route ] == [ True ]
+    finally:
+        sh( 'ip link del ' + link )
 
 
 def testSignals():
@@ -721,10 +749,7 @@ class testInternetinabox( unittest.TestCase ):
 
     def standIns( self ):
         "Save the settings of the host, make the stand-ins, start Compose"
-        # The first image build since the boot gives docker0 a link-local
-        # route: build before the snapshot
-        image( SRC )
-        self.before = hostState()
+        self.before = settledState()
         for br in BRIDGES:
             # A libvirt network without an address: a bridge with these
             # sysctls and firewall rules. A rule goes only into a filter
@@ -1702,11 +1727,17 @@ class testInternetinabox( unittest.TestCase ):
             self.assertIsNone( ping( VMS[ 1 ], addr ) )
         # A reset that conntrack marks INVALID: cgnhomegw drops it from the
         # home network, acccgn from cgnhomegw. The cloud stand-in counts
-        # packets with the hidden addresses.
+        # packets with the address of the home. The next router would drop
+        # the ones of cgnhomegw too, so the rule of acccgn counts them.
         ipt = 'ip netns exec %s iptables ' % VMS[ 1 ]
-        for src in '192.168.217.0/24', CGN[ 0 ]:
-            sh( ipt + '-A INPUT -s ' + src )
+        sh( ipt + '-A INPUT -s 192.168.217.0/24' )
         inVm( VMS[ 2 ], sys.executable, '-c', RST, pub[ 0 ] )
+
+        def dropped():
+            return int( re.search( r'(?m)^\s*(\d+)\s+\d+\s+DROP ', net[
+                'acccgn' ].netCmd( 'iptables -v -x -n -L FORWARD' ) ).group( 1 ) )
+
+        seen = dropped()
         self.assertEqual( gw.netPexec( [ sys.executable, '-c', RST,
                                          pub[ 0 ] ] )[ 2 ], 0 )
         # A packet to the shared address space from each network of the
@@ -1719,7 +1750,7 @@ class testInternetinabox( unittest.TestCase ):
         with self.subTest( 'INVALID from cgnhomegw and acccgn' ):
             out = quietRun( ipt + '-v -x -n -L INPUT' )
             self.assertFalse( counted( out, '192.168.217.0' ), out )
-            self.assertFalse( counted( out, '100.64.0.0' ), out )
+            self.assertGreaterEqual( dropped(), seen + 3 )
         with self.subTest( 'shared address space ends in the lab' ):
             self.assertFalse( counted( inet.netCmd(
                 'iptables -v -x -n -L FORWARD' ), '100.64.0.0' ) )
@@ -1771,9 +1802,7 @@ class testInternetinabox( unittest.TestCase ):
         """The script as a user starts it, without --libvirt: plain Linux
            bridges take the place of the libvirt networks, and after exit
            the machine is as before"""
-        # As standIns(): the image build before the snapshot
-        image( SRC )
-        before = hostState()
+        before = settledState()
         p = self.cli = pexpect.spawn(
             sys.executable, [ os.path.join( SRC, 'internetinabox.py' ) ],
             cwd=os.path.dirname( os.path.abspath( SRC ) ), encoding='utf-8',
@@ -1947,8 +1976,7 @@ class testInternetinabox( unittest.TestCase ):
            out of this machine or reaches this machine itself, also when
            it ignores its routes, and the lab inside works. After exit,
            the machine is as before."""
-        image( SRC )
-        before = hostState()
+        before = settledState()
         start = time.time()
         p = self.cli = pexpect.spawn(
             sys.executable, [ os.path.join( SRC, 'internetinabox.py' ),
@@ -2145,8 +2173,7 @@ class testInternetinabox( unittest.TestCase ):
         """The script with --libvirt and a virsh stand-in. Ctrl-C during the
            start and SIGHUP at the prompt, with a Ctrl-C during the stop,
            remove the three networks and leave the machine as before"""
-        image( SRC )
-        before = hostState()
+        before = settledState()
         # tearDown() stops a lab that still runs: it needs virsh
         tmp = tempfile.mkdtemp()
         self.addCleanup( shutil.rmtree, tmp )
