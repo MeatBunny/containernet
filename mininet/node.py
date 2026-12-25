@@ -183,9 +183,9 @@ class Node:
         self.nameToIntf = {}  # dict of interface names to Intfs
 
         # Make pylint happy
-        ( self.shell, self.execed, self.pid, self.stdin, self.stdout,
+        ( self.shell, self.pid, self.stdin, self.stdout,
             self.lastPid, self.lastCmd, self.pollOut ) = (
-                None, None, None, None, None, None, None, None )
+                None, None, None, None, None, None, None )
         self.waiting = False
         self.readbuf = ''
 
@@ -324,7 +324,6 @@ class Node:
         # using select.poll()
         self.outToNode[ self.stdout.fileno() ] = self
         self.inToNode[ self.stdin.fileno() ] = self
-        self.execed = False
         self.lastCmd = None
         self.lastPid = None
         self.readbuf = ''
@@ -1442,7 +1441,6 @@ class Docker ( Host ):
         # using select.poll()
         self.outToNode[ self.stdout.fileno() ] = self
         self.inToNode[ self.stdin.fileno() ] = self
-        self.execed = False
         self.lastCmd = None
         self.lastPid = None
         self.readbuf = ''
@@ -1897,8 +1895,7 @@ class CPULimitedHost( Host ):
 # want to create a functional router using OpenFlow.
 
 class Switch( Node ):
-    """A Switch is a Node that is running (or has execed?)
-       an OpenFlow switch."""
+    "A Switch is a Node that is running an OpenFlow switch."
 
     _managed = False
     portBase = 1  # Switches start with port 1 in OpenFlow
@@ -1908,7 +1905,7 @@ class Switch( Node ):
     def __init__( self, name, dpid=None, opts='', listenPort=None, **params):
         """dpid: dpid hex string (or None to derive from name, e.g. s1 -> 1,
                  a name without a number gives hashDpid())
-           opts: additional switch options
+           opts: additional switch options, for a subclass that reads them
            listenPort: port to listen on for dpctl connections"""
         lab = checkLab( _nodeLab( params ) )
         full = lab + '.' + name if lab else name
@@ -1953,17 +1950,6 @@ class Switch( Node ):
             return self.controlIntf
         else:
             return Node.defaultIntf( self )
-
-    def sendCmd( self, *cmd, **kwargs ):
-        """Send command to Node.
-           cmd: string"""
-        kwargs.setdefault( 'printPid', False )
-        if not self.execed:
-            return Node.sendCmd( self, *cmd, **kwargs )
-        else:
-            error( '*** Error: %s has execed and cannot accept commands\n' %
-                   self.name )
-        return None
 
     def connected( self ):
         "Is the switch connected to a controller? (override this method)"
@@ -2340,8 +2326,7 @@ class OVSBridge( OVSSwitch ):
 
 
 class Controller( Node ):
-    """A Controller is a Node that is running (or has execed?) an
-       OpenFlow controller."""
+    "A Controller is a Node that is running an OpenFlow controller."
 
     def __init__( self, name, inNamespace=False, command='ovs-testcontroller',
                   cargs='ptcp:%d', cdir=None, ip="127.0.0.1",
@@ -2392,7 +2377,6 @@ class Controller( Node ):
             self.cmd( 'cd ' + self.cdir )
         self.cmd( self.command + ' ' + self.cargs % self.port +
                   ' 1>' + cout + ' 2>' + cout + ' &' )
-        self.execed = False
 
     def IP( self, intf=None ):
         "Return IP address of the Controller"
