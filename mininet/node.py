@@ -59,7 +59,7 @@ from mininet import cgroup
 from mininet.util import ( quietRun, errRun, errFail, moveIntf, isShellBuiltin,
                            numCores,
                            getincrementaldecoder, which, removedAttr,
-                           IFNAMELEN, checkLab )
+                           IFNAMELEN, checkLab, ifindex )
 from mininet.teardown import attempt, checked, raiseFailures
 from mininet.moduledeps import pathCheck
 from mininet.link import Link, Intf, TCIntf, OVSIntf
@@ -2042,9 +2042,23 @@ class OVSSwitch( Switch ):
             intf.config( **intf.params )
 
     def attach( self, intf ):
-        "Connect a data port"
-        self.vsctl( 'add-port', self.deployed_name, intf, self.intfOpts( intf ),
-                    check=True )
+        """Connect a data port: an interface, its name or the name of a
+           device of the machine, which the switch never deletes"""
+        new = isinstance( intf, str ) and intf not in self.nameToIntf
+        if new:
+            if ifindex( intf ) is None:
+                raise ValueError( 'attach: no device %s' % intf )
+            intf = Intf( intf, node=self )
+            intf.external = True
+        intf = self.intf( intf )
+        try:
+            # addLink() has attached the port of a started switch
+            self.vsctl( '--may-exist add-port', self.deployed_name, intf,
+                        self.intfOpts( intf ), check=True )
+        except BaseException:
+            if new:
+                self.delIntf( intf )
+            raise
         if not isinstance( intf, OVSIntf ):
             errFail( [ 'ip', 'link', 'set', str( intf ), 'up' ] )
         self.TCReapply( intf )

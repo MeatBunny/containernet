@@ -237,6 +237,16 @@ def testBatchAddress( net ):
     assert '192.0.2.1/24' in errFail( 'ip -4 address show dev s1' )[ 0 ]
 
 
+@pytest.mark.parametrize( 'byName', [ False, True ] )
+def testAttachAgain( net, byName ):
+    "attach() takes a port that addLink() attached, also by its name"
+    switch = net.addSwitch( 's1' )
+    net.start()
+    port = net.addLink( net.addHost( 'h1' ), switch ).intf2
+    switch.attach( port.name if byName else port )
+    assert quietRun( 'ovs-vsctl list-ports s1' ).split() == [ 's1-eth1' ]
+
+
 @pytest.fixture
 def device():
     "A device of the machine whose name holds the name of the switch s1"
@@ -245,6 +255,30 @@ def device():
         yield 'cns1'
     finally:
         quietRun( 'ip link del cns1' )
+
+
+def testAttachDevice( net, device ):
+    """attach() takes the name of a device of the machine. detach(), delete()
+       and the stop of the switch leave the device on the machine."""
+    index = socket.if_nametoindex( device )
+    switch = net.addSwitch( 's1' )
+    net.start()
+    for release in ( lambda: switch.detach( device ),
+                     lambda: switch.intf( device ).delete() ):
+        switch.attach( device )
+        assert quietRun( 'ovs-vsctl list-ports s1' ).split() == [ device ]
+        release()
+        assert not quietRun( 'ovs-vsctl list-ports s1' )
+        assert switch.intfNames() == [ 'lo' ]
+    switch.attach( device )
+    switch.stop()
+    assert socket.if_nametoindex( device ) == index
+    # A failed attach() leaves no interface in the switch: s2 has no bridge
+    other = net.addSwitch( 's2' )
+    for name in device, 'cnmissing':
+        with pytest.raises( Exception, match='no (bridge|device)' ):
+            other.attach( name )
+    assert other.intfNames() == [ 'lo' ]
 
 
 def testListenPort( device ):

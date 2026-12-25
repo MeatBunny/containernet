@@ -39,7 +39,7 @@ class Intf:
 
     "Basic interface object that can configure itself."
 
-    # A device of addExternal(): Node.deleteIntfs() never deletes it
+    # A device of addExternal() or attach(): deleteIntfs() never deletes it
     external = False
     _deviceDeleted = False
     onRename = None
