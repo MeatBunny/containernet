@@ -72,6 +72,7 @@ method may be called to shut down the network.
 
 """
 
+import errno
 import os
 import re
 import select
@@ -865,10 +866,15 @@ class Mininet:
                     # The rest of the output waits in the socket. A closed
                     # shell (POLLNVAL) has none.
                     rest = ''
-                    data = '' if event & select.POLLNVAL else host.read()
-                    while data:
-                        rest += data
-                        data = host.read()
+                    try:
+                        data = '' if event & select.POLLNVAL else host.read()
+                        while data:
+                            rest += data
+                            data = host.read()
+                    except OSError as exc:
+                        # The pty of a process host ends with this error
+                        if exc.errno != errno.EIO:
+                            raise
                     lines = rest.split( '\n' )
                     if not lines[ -1 ]:
                         lines.pop()

@@ -86,6 +86,20 @@ class testMonitor( unittest.TestCase ):
         self.assertLess( cpu, 1 )
         self.assertEqual( echo, 'hi\r\n' )
 
+    def testProcessShellEnds( self ):
+        "The pty of a process host ends with an error, and the rest comes too"
+        net = self.lab()
+        h1 = net.hosts[ 0 ]
+        h1.sendCmd( 'echo hello; printf rest; kill -9 $$' )
+        try:
+            lines = list( net.monitor( hosts=[ h1 ] ) )
+            # Its output ends a moment before its process does
+            h1.shell.wait()
+        finally:
+            signal.alarm( 0 )
+            net.stop()
+        self.assertEqual( lines, [ ( h1, 'hello\r' ), ( h1, 'rest' ) ] )
+
     def testBufferedLines( self ):
         "Two complete lines from one write need no further input."
         net = self.lab()
