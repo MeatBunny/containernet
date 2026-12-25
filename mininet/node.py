@@ -34,6 +34,7 @@ RemoteController: a remote controller node, which may use any
     arbitrary OpenFlow-compatible controller, and which is not
     created or managed by Mininet.
 """
+import errno
 import hashlib
 import json
 import os
@@ -332,11 +333,7 @@ class Node:
         while not out.endswith( chr( 127 ) ):
             if not self.pollOut.poll( 30000 ):
                 raise TimeoutError( '%s: no shell prompt: %s' % ( self.name, out ) )
-            try:
-                data = self.read( 1024 )
-            except OSError as exc:
-                raise RuntimeError( '%s: shell startup failed: %s' %
-                                    ( self.name, out.strip() ) ) from exc
+            data = self.read( 1024 )
             if not data:
                 raise RuntimeError( '%s: shell exited: %s' % ( self.name, out ) )
             out += data
@@ -430,10 +427,15 @@ class Node:
            size: maximum number of characters to return"""
         count = len( self.readbuf )
         if not count:
-            data = os.read( self.stdout.fileno(), size )
+            try:
+                data = os.read( self.stdout.fileno(), size )
+            except OSError as exc:
+                # The end of a pty: no process has it open
+                if exc.errno != errno.EIO:
+                    raise
+                data = b''
             if not data:
-                # A pty does not end. The socket of a Docker shell ends
-                # with its exec, and so does the command that waits.
+                # The shell ended, and so does the command that waits.
                 self.waiting = False
             self.readbuf += self.decoder.decode( data )
         if size >= len( self.readbuf ):
@@ -600,8 +602,9 @@ class Node:
         log = info if verbose else debug
         log( '*** %s : %s\n' % ( self.name, args ) )
         if self.shell:
-            self.shell.poll()
-            if self.shell.returncode is not None:
+            # The pty hangs up before the shell has an exit status
+            if self.shell.poll() is not None or any(
+                    ev & select.POLLHUP for _, ev in self.pollOut.poll( 0 ) ):
                 print("shell died on ", self.name)
                 self.cleanup()
                 self.startShell()

@@ -480,6 +480,15 @@ class testNodes( unittest.TestCase ):
         finally:
             net.stop()
 
+    def testShellExit( self ):
+        "exit ends the command, and the next one gets a new shell"
+        for params in {}, dict( privatePids=True ):
+            with self.subTest( **params ):
+                h1 = Node( 'h1', **params )
+                self.addCleanup( h1.terminate )
+                self.assertEqual( h1.cmd( 'echo bye; exit' ), 'bye\r\nexit\r\n' )
+                self.assertEqual( h1.cmd( 'echo hi' ), 'hi\r\n' )
+
     def testServicesOutliveScript( self ):
         """A service of cmdDetached() and a service of cmd() keep running
            after the script exits without net.stop(), also after
