@@ -101,6 +101,12 @@ def testLongLine( host ):
     assert host.cmd( 'echo', 'x' * 4090 ) == 'x' * 4090 + '\r\n'
 
 
+def testPopenShellUnset( host, monkeypatch ):
+    "A container and a system service have no SHELL."
+    monkeypatch.delenv( 'SHELL', raising=False )
+    assert host.pexec( 'echo a | wc -c', shell=True ) == ( '2\n', '', 0 )
+
+
 def testNodeRegistration():
     net = Containernet( controller=None, ipBase='192.0.2.0/30' )
     try:

@@ -639,7 +639,7 @@ class Node:
         if shell:
             # shell can also name the shell program
             if not isinstance( shell, str ):
-                shell = os.environ[ 'SHELL' ]
+                shell = os.environ.get( 'SHELL', 'bash' )
             cmd = [ shell, '-c' ] + [ ' '.join( cmd ) ]
         mncmd = defaults.pop( 'mncmd', None )
         if mncmd is None:
