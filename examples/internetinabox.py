@@ -1536,6 +1536,11 @@ def run( libvirt, sealed, lock ):
         net = build( [ bridge for _, bridge, _ in LIBVIRT ], APP,
                      sealed=sealed, lock=lock )
         cleanup.callback( stop, net )
+        # The prompt misses a signal just before its wait for a key: end the wait each second
+        signal.signal( signal.SIGALRM, lambda *_: None )
+        # Python drops the handler as it ends: an alarm would then kill it
+        cleanup.callback( signal.setitimer, signal.ITIMER_REAL, 0 )
+        signal.setitimer( signal.ITIMER_REAL, 1, 1 )
         CLI( net )
     finally:
         # Keep the seal until the containers and bridges have stopped.

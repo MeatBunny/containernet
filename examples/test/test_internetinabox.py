@@ -443,6 +443,35 @@ def listening():
             sh( 'firewall-cmd -q --remove-port=9999/udp' )
 
 
+# A virsh stand-in: a file in nets/ with the bridge for each defined network.
+# A network is active while its bridge exists. "log" has the calls.
+VIRSH = r'''#!/bin/sh
+shift 2
+cd "${0%/*}/nets" || exit
+if [ "$1" = net-define ]; then
+    name=$(sed "s/.*<name>\(.*\)<.name><bridge name='\([^']*\)'.*/\1 \2/")
+    echo "${name#* }" > "${name% *}"
+    set -- "$1" "${name% *}"
+fi
+echo "$*" >> ../log
+case $1 in
+version | net-define) ;;
+net-info) [ -e "$2" ] ;;
+net-start) read -r bridge < "$2" &&
+    ip link add "$bridge" type bridge stp_state 1 &&
+    sysctl -qw "net.ipv6.conf.$bridge.disable_ipv6=1" &&
+    ip link set "$bridge" up ;;
+net-destroy) read -r bridge < "$2" && ip link del "$bridge" ;;
+net-undefine) rm "$2" ;;
+net-list) for net in $(ls); do
+        read -r bridge < "$net"
+        if [ "$3" = --all ] || [ -e "/sys/class/net/$bridge" ]; then echo "$net"; fi
+    done ;;
+*) exit 1 ;;
+esac
+'''
+
+
 def routerState():
     """The processes of DAEMONS outside the mount namespace of this machine,
        as ( pid, name ), and the processes that see a mount of the unpacked
@@ -529,7 +558,70 @@ def testBridgeCleanup():
         subprocess.call( [ 'ip', 'link', 'del', bridge ], stderr=subprocess.DEVNULL )
 
 
-@pytest.mark.parametrize( 'program', [ 'ip', 'iptables' ] )
+def testSignals():
+    "deferred() holds a signal until the end of its block, shielded() ignores it"
+    got = []
+    old = signal.signal( signal.SIGTERM, lambda s, _: got.append( s ) )
+    try:
+        with box.deferred():
+            os.kill( os.getpid(), signal.SIGTERM )
+            assert not got
+        assert got == [ signal.SIGTERM ]
+        with box.shielded():
+            os.kill( os.getpid(), signal.SIGTERM )
+        assert got == [ signal.SIGTERM ]
+    finally:
+        signal.signal( signal.SIGTERM, old )
+
+
+def testSignalAtPrompt( tmp_path ):
+    """SIGTERM between the prompt and the wait for a key ends the example.
+       A thread raises it: that also only marks it for Python and interrupts
+       no wait of the main thread."""
+    go = tmp_path / 'go'
+    os.mkfifo( go )
+    code = '''
+import signal, threading
+from mininet.examples import internetinabox as box
+def term():
+    open( %r ).close()
+    signal.raise_signal( signal.SIGTERM )
+threading.Thread( target=term, daemon=True ).start()
+box.plain = box.startCompose = box.stop = lambda *args: None
+box.build = lambda *args, **kwargs: {}
+box.run( False, False, None )
+''' % str( go )
+    p = pexpect.spawn( sys.executable, [ '-c', code ], encoding='utf-8',
+                       timeout=30 )
+    try:
+        p.expect( 'containernet>' )
+        go.write_text( '' )
+        p.expect( 'internetinabox: stopped by signal 15' )
+    finally:
+        p.close( force=True )
+
+
+def testExitStatus():
+    """The status is 0 after exit, also when the end of Python takes long.
+       Python deletes slow after it has dropped its signal handlers."""
+    code = '''
+import time
+from mininet.examples import internetinabox as box
+class Slow:
+    def __del__( self, sleep=time.sleep ):
+        sleep( 2 )
+slow = Slow()
+box.plain = box.startCompose = box.stop = lambda *args: None
+box.build = lambda *args, **kwargs: {}
+box.run( False, False, None )
+'''
+    p = subprocess.run( [ sys.executable, '-c', code ], input='exit\n',
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                        universal_newlines=True, timeout=30 )
+    assert p.returncode == 0, p.stdout
+
+
+@pytest.mark.parametrize( 'program', [ 'ip', 'iptables', 'virsh' ] )
 def testTeardownErrors( tmp_path, monkeypatch, program ):
     "Each cleanup step reports its failure, and unaccept() goes on after one"
     bridge = BRIDGES[ 0 ]
@@ -539,6 +631,8 @@ def testTeardownErrors( tmp_path, monkeypatch, program ):
         remove = ExitStack()
         if program == 'ip':
             box.plain( bridge, remove )
+        elif program == 'virsh':
+            remove.callback( box.removeNetwork, 'net-destroy', LIBVIRT[ 0 ][ 0 ] )
         else:
             for ipt in 'iptables', 'ip6tables':
                 subprocess.check_call( [ ipt, '-I', *rule ] )
@@ -1993,11 +2087,13 @@ class testInternetinabox( unittest.TestCase ):
         finally:
             for rule in rules:
                 sh( 'iptables -t mangle -D ' + rule )
-        p.sendline( 'exit' )
+        # SIGTERM stops all, as exit does in testScript()
+        p.kill( signal.SIGTERM )
         p.expect( pexpect.EOF, timeout=300 )
         p.close()
         self.cli = None
-        self.assertEqual( p.exitstatus, 0, p.before )
+        self.assertIn( 'internetinabox: stopped by signal 15', p.before )
+        self.assertEqual( p.exitstatus, 1, p.before )
         self.assertNotIn( 'internetinabox', quietRun( 'nft list tables' ) )
         self.tearDown()
         self.assertEqual( hostState(), before )
@@ -2042,6 +2138,60 @@ class testInternetinabox( unittest.TestCase ):
                             universal_newlines=True, timeout=60 )
         self.assertEqual( p.returncode, 1, p.stdout )
         self.assertIn( '--libvirt needs libvirt, virsh is missing', p.stdout )
+
+    @pytest.mark.slow
+    @requiresKVM
+    def testLibvirt( self ):
+        """The script with --libvirt and a virsh stand-in. Ctrl-C during the
+           start and SIGHUP at the prompt, with a Ctrl-C during the stop,
+           remove the three networks and leave the machine as before"""
+        image( SRC )
+        before = hostState()
+        # tearDown() stops a lab that still runs: it needs virsh
+        tmp = tempfile.mkdtemp()
+        self.addCleanup( shutil.rmtree, tmp )
+        virsh = Path( tmp, 'virsh' )
+        virsh.write_text( VIRSH )
+        virsh.chmod( 0o755 )
+        nets = Path( tmp, 'nets' )
+        nets.mkdir()
+
+        def start():
+            p = self.cli = pexpect.spawn(
+                sys.executable, [ os.path.join( SRC, 'internetinabox.py' ),
+                                  '--libvirt' ],
+                env=dict( os.environ, PATH=tmp + ':' + os.environ[ 'PATH' ] ),
+                encoding='utf-8', timeout=600 )
+            p.expect( 'the lab makes the libvirt networks' )
+            return p
+
+        def ended( p ):
+            p.expect( pexpect.EOF, timeout=300 )
+            p.close()
+            self.cli = None
+            calls = Path( tmp, 'log' ).read_text()
+            for name, _, _ in LIBVIRT:
+                for action in 'net-define', 'net-destroy', 'net-undefine':
+                    self.assertIn( action + ' ' + name, calls )
+            self.assertEqual( list( nets.iterdir() ), [], p.before )
+            self.assertEqual( hostState(), before )
+            Path( tmp, 'log' ).unlink()
+
+        p = start()
+        self.assertTrue( until( lambda: os.path.exists(
+            '/sys/class/net/' + LIBVIRT[ -1 ][ 1 ] ), 60 ) )
+        p.sendintr()
+        ended( p )
+        self.assertEqual( p.signalstatus, signal.SIGINT, p.before )
+        self.assertNotIn( 'containernet>', p.before )
+        p = start()
+        p.expect( 'containernet>' )
+        p.kill( signal.SIGHUP )
+        p.expect( 'Stopping' )
+        p.sendintr()
+        ended( p )
+        self.assertIn( 'internetinabox: stopped by signal 1', p.before )
+        self.assertEqual( p.exitstatus, 1, p.before )
 
     def testLibvirtDeviceExists( self ):
         """With --libvirt, a device with the name of a bridge of the lab
