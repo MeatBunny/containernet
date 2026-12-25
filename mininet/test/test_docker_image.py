@@ -57,6 +57,16 @@ class testDockerImage( unittest.TestCase ):
         with self.assertRaises( docker.errors.APIError ):
             d._check_image_exists( 'localhost:1/cn-missing:none', True )
 
+    def testCpus( self ):
+        "cpus= takes a fraction of a CPU"
+        net = Containernet( controller=None )
+        try:
+            d1 = net.addDocker( 'd1', dimage=IMAGE, cpus=.29 )
+            host = d1.dcli.inspect_container( d1.dc )[ 'HostConfig' ]
+            self.assertEqual( host[ 'NanoCpus' ], 290000000 )
+        finally:
+            net.stop()
+
     def testRetryContainerStop( self ):
         "A failed removal keeps the lab id until the next stop"
         net = Containernet( controller=None, lab='ab' )

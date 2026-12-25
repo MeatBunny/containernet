@@ -1180,7 +1180,7 @@ class Docker ( Host ):
             memswap_limit=defaults['memswap_limit']
         )
         self.shm_size = defaults['shm_size']
-        self.nano_cpus = defaults['cpus'] * 1_000_000_000 if defaults['cpus'] else None
+        self.nano_cpus = round( defaults['cpus'] * 1_000_000_000 ) if defaults['cpus'] else None
         self.device_requests = defaults['device_requests']
         self.domainname = defaults['domainname']
         self.user = defaults['user']
