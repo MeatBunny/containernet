@@ -1871,6 +1871,7 @@ class Switch( Node ):
     _managed = False
     portBase = 1  # Switches start with port 1 in OpenFlow
     dpidLen = 16  # digits in dpid passed to switch
+    controlIntf = None  # lo, for a switch in the namespace of the machine
 
     def __init__( self, name, dpid=None, opts='', listenPort=None, **params):
         """dpid: dpid hex string (or None to derive from name, e.g. s1 -> 1,

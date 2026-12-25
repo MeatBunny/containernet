@@ -12,6 +12,7 @@ from mininet.examples.mobility import MobilitySwitch
 from mininet.link import OVSLink, TCLink
 from mininet.net import Mininet
 from mininet.node import Docker, OVSBridge, OVSSwitch
+from mininet.nodelib import LinuxBridge
 from mininet.util import errFail, errRun, quietRun
 
 
@@ -258,3 +259,13 @@ def testListenPort( device ):
         assert errRun( show % '192.0.2.1' )[ 2 ]
     finally:
         net.stop()
+
+
+def testBridgeInNamespace( net ):
+    "A Linux bridge in its own namespace has its first port as default"
+    switch = net.addSwitch( 's1', cls=LinuxBridge, inNamespace=True )
+    port = net.addLink( net.addHost( 'h1' ), switch ).intf2
+    net.addLink( net.addHost( 'h2' ), switch )
+    assert switch.defaultIntf() is port and switch.IP() is None
+    net.start()
+    assert net.ping( timeout=2 ) == 0
