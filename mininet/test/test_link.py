@@ -270,6 +270,21 @@ def testBridgePortNames( net ):
     assert net.ping( timeout=2 ) == 0
 
 
+def testBridgeLiveLink( net ):
+    "A started Linux bridge takes a new port at once, a stopped one at its start"
+    switch = net.addSwitch( 's1', cls=LinuxBridge )
+    net.addLink( net.addHost( 'h1' ), switch )
+    net.start()
+    net.addLink( net.addHost( 'h2' ), switch )
+    net[ 'h2' ].configDefault()
+    assert net.ping( timeout=2 ) == 0
+    switch.stop( deleteIntfs=False )
+    net.addLink( net.addHost( 'h3' ), switch )
+    net[ 'h3' ].configDefault()
+    switch.start( [] )
+    assert net.ping( timeout=2 ) == 0
+
+
 def testBridgeInNamespace( net ):
     "A Linux bridge in its own namespace has its first port as default"
     switch = net.addSwitch( 's1', cls=LinuxBridge, inNamespace=True )

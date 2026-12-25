@@ -21,6 +21,7 @@ class LinuxBridge( Switch ):
     "Linux Bridge (with optional spanning tree)"
 
     nextPrio = 100  # next bridge priority for spanning tree
+    started = False  # True from start() to stop()
 
     def __init__( self, name, stp=False, prio=None, **kwargs ):
         """stp: use spanning tree protocol? (default False)
@@ -57,6 +58,7 @@ class LinuxBridge( Switch ):
             checked( [ 'ip', 'link', 'del', self.deployed_name ], self.netRun )
             if self.ownsBridge():
                 raise RuntimeError( 'Bridge remains: ' + self.deployed_name )
+        self.started = False
 
     def attach( self, intf ):
         "Connect a data port"
@@ -82,6 +84,7 @@ class LinuxBridge( Switch ):
         for ipt in self.calls():
             self.cmd( ipt, '-C', self.rule(), '||', ipt, '-I', self.rule() )
         self.cmd( 'ip link set', br, 'up' )
+        self.started = True
 
     def stop( self, deleteIntfs=True ):
         """Stop Linux bridge

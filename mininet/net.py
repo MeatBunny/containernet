@@ -90,7 +90,7 @@ from mininet.cli import CLI
 from mininet.log import info, error, debug, output, warn
 from mininet.node import ( Node, Docker, Host, OVSKernelSwitch,
                            DefaultController, Controller, OVSSwitch, createNode )
-from mininet.nodelib import NAT
+from mininet.nodelib import NAT, LinuxBridge
 from mininet.vm import CloudHypervisor, MicroVM, QEMU, VM, VMIntf
 from mininet.link import Link, Intf, OVSIntf
 from mininet.util import ( quietRun, errRun, errFail, fixLimits, numCores,
@@ -535,7 +535,7 @@ class Mininet:
             # A running switch needs its port before the guest sees the NIC.
             for intf in ( link.intf1, link.intf2 ):
                 node = intf.node
-                if isinstance( node, OVSSwitch ) and node.started:
+                if isinstance( node, ( OVSSwitch, LinuxBridge ) ) and node.started:
                     node.attach( intf )
             for intf in ( link.intf1, link.intf2 ):
                 node = intf.node
