@@ -1298,7 +1298,7 @@ class Containernet( Mininet ):
     """
 
     def __init__(self, *args, dockerNetMode=None, **params):
-        """dockerNetMode: network_mode of each addDocker() that gives
+        """dockerNetMode: network_mode of each Docker host that gives
            none, for example 'none' (None: the default of the engine)"""
         self.dockerNetMode = dockerNetMode
         # addExternal(): attached device -> ( its ifindex, switch port )
@@ -1306,6 +1306,14 @@ class Containernet( Mininet ):
         # addExternal(): caller name (e.g. Docker network) -> key in externals
         self._externalNames = {}
         Mininet.__init__(self, *args, **params)
+
+    def addHost( self, name, cls=None, **params ):
+        "Add a host. dockerNetMode applies to a Docker class, also from a topology"
+        node = cls or self.host
+        if ( self.dockerNetMode is not None and isinstance( node, type ) and
+             issubclass( node, Docker ) ):
+            params.setdefault( 'network_mode', self.dockerNetMode )
+        return super().addHost( name, cls=cls, **params )
 
     def addVM( self, name, image, backend='cloud-hypervisor', **params ):
         "Register an isolated guest. Boot it after the switches start."

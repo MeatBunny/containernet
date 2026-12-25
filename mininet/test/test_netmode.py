@@ -10,7 +10,8 @@ import unittest
 import docker
 from mininet.clean import cleanup
 from mininet.net import Containernet
-from mininet.node import OVSBridge
+from mininet.node import Docker, OVSBridge
+from mininet.topolib import TreeContainerNet
 
 IMAGE = 'containernet_example:debian13'
 
@@ -101,6 +102,19 @@ class testDockerNetMode( unittest.TestCase ):
             d2 = net.addDocker( 'd2', dimage=IMAGE, network_mode='bridge' )
             self.assertEqual( links( d1 ), [ 'lo' ] )
             self.assertEqual( links( d2 ), [ 'eth0', 'lo' ] )
+        finally:
+            net.stop()
+
+    def testLabDefaultEachWay( self ):
+        "dockerNetMode also covers a topology and addHost( cls=Docker )"
+        net = TreeContainerNet( 1, 1, controller=None, switch=OVSBridge,
+                                dockerNetMode='none' )
+        try:
+            d2 = net.addHost( 'd2', cls=Docker, dimage=IMAGE )
+            d3 = net.addHost( 'd3', cls=Docker, dimage=IMAGE, network_mode='bridge' )
+            self.assertEqual( links( net[ 'h1' ] ), [ 'h1-eth0', 'lo' ] )
+            self.assertEqual( links( d2 ), [ 'lo' ] )
+            self.assertEqual( links( d3 ), [ 'eth0', 'lo' ] )
         finally:
             net.stop()
 
