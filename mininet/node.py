@@ -59,7 +59,7 @@ from mininet import cgroup
 from mininet.util import ( quietRun, errRun, errFail, moveIntf, isShellBuiltin,
                            numCores,
                            getincrementaldecoder, which, removedAttr,
-                           canonicalIntfName, IFNAMELEN, checkLab )
+                           IFNAMELEN, checkLab )
 from mininet.teardown import attempt, checked, raiseFailures
 from mininet.moduledeps import pathCheck
 from mininet.link import Link, Intf, TCIntf, OVSIntf
@@ -786,8 +786,9 @@ class Node:
 
     def deleteIntfs( self, checkName=True ):
         """Delete all of our interfaces.
-           checkName: only delete interfaces that contain our name
-           A device of addExternal() stays, whatever its name"""
+           checkName: only delete the interfaces of our links, not a
+           device of the machine that Intf() added
+           A device of addExternal() stays in any case"""
         # In theory the interfaces should go away after we shut down.
         # However, this takes time, so we're better off removing them
         # explicitly so that we won't get errors if we run before they
@@ -798,7 +799,7 @@ class Node:
             # Protect against deleting hardware interfaces
             if intf.external:
                 continue
-            if self.ownsIntfName( intf ) or not checkName:
+            if intf.link or not checkName:
                 attempt( errors, intf.delete )
                 info( '.' )
         raiseFailures( errors )
@@ -1032,12 +1033,6 @@ class Node:
         """The base of the default interface names: the name in our
            namespace, else the name with the id of the lab"""
         return self.name if self.inNamespace else self.labName
-
-    def ownsIntfName( self, intf ):
-        "Does the name of intf hold our name, or is it our default name?"
-        return ( self.name in intf.name or
-                 intf.name == canonicalIntfName( self.intfBase(),
-                                                 self.ports[ intf ] ) )
 
     def __repr__( self ):
         "More informative string representation"

@@ -58,6 +58,11 @@ class LinuxBridge( Switch ):
             if self.ownsBridge():
                 raise RuntimeError( 'Bridge remains: ' + self.deployed_name )
 
+    def attach( self, intf ):
+        "Connect a data port"
+        checked( [ 'ip', 'link', 'set', str( intf ), 'master', self.deployed_name ],
+                 self.netRun )
+
     def start( self, _controllers ):
         "Start Linux bridge"
         br = self.deployed_name
@@ -72,8 +77,8 @@ class LinuxBridge( Switch ):
             self.cmd( 'ip link set', br, 'type bridge priority', self.prio,
                       'stp_state 1' )
         for i in self.intfList():
-            if self.ownsIntfName( i ):
-                self.cmd( 'ip link set', i, 'master', br )
+            if i is not self.controlIntf:
+                self.attach( i )
         for ipt in self.calls():
             self.cmd( ipt, '-C', self.rule(), '||', ipt, '-I', self.rule() )
         self.cmd( 'ip link set', br, 'up' )

@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from mininet.examples.mobility import MobilitySwitch
-from mininet.link import OVSLink, TCLink
+from mininet.link import Intf, OVSLink, TCLink
 from mininet.net import Mininet
 from mininet.node import Docker, OVSBridge, OVSSwitch
 from mininet.nodelib import LinuxBridge
@@ -261,6 +261,15 @@ def testListenPort( device ):
         net.stop()
 
 
+def testBridgePortNames( net ):
+    "A Linux bridge takes each port, whatever its name"
+    switch = net.addSwitch( 's1', cls=LinuxBridge )
+    for name in 'left', 'right':
+        net.addLink( net.addHost( 'h-' + name ), switch, intfName2=name )
+    net.start()
+    assert net.ping( timeout=2 ) == 0
+
+
 def testBridgeInNamespace( net ):
     "A Linux bridge in its own namespace has its first port as default"
     switch = net.addSwitch( 's1', cls=LinuxBridge, inNamespace=True )
@@ -269,3 +278,17 @@ def testBridgeInNamespace( net ):
     assert switch.defaultIntf() is port and switch.IP() is None
     net.start()
     assert net.ping( timeout=2 ) == 0
+
+
+@pytest.mark.parametrize( 'cls', [ LinuxBridge, OVSBridge ] )
+def testMachineDevice( net, device, cls ):
+    "A switch leaves a device of the machine, whatever its name"
+    index = socket.if_nametoindex( device )
+    switch = net.addSwitch( 's1', cls=cls )
+    Intf( device, node=switch )
+    end = net.addLink( net.addHost( 'h1' ), switch, intfName2='left' ).intf2
+    net.start()
+    assert os.path.exists( '/sys/class/net/%s/master' % device )
+    switch.stop()
+    assert socket.if_nametoindex( device ) == index
+    assert not os.path.exists( '/sys/class/net/' + end.name )
