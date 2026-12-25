@@ -44,6 +44,7 @@ class testIntfOptions( unittest.TestCase ):
                     float( p.match.group( 6 ) ) )
             else:
                 break
+        self.assertEqual( p.wait(), 0 )
         # The minimum of three pings, as one ping can be slow on a good link
         for pair, values in delays.items():
             delay, msg = min( values ), 'h%s->h%s: %s' % ( *pair, values )

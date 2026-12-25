@@ -274,7 +274,7 @@ class testContainernetContainerCommandExecution( simpleTestTopology ):
         self.assertTrue(len(self.getContainernetContainers()) == 1)
         self.assertTrue("etc" in self.d[0].cmd("ls"))
         self.assertTrue("d0-eth0" in self.d[0].cmd("ip link"))
-        self.assertTrue("0%" in self.d[0].cmd("ping 127.0.0.1 -c 3"))
+        self.assertIn(" 0% packet loss", self.d[0].cmd("ping 127.0.0.1 -c 3"))
         # stop Mininet network
         self.stopNet()
 
@@ -566,6 +566,7 @@ class testContainernetTCLinks( simpleTestTopology ):
         self.assertTrue(len(self.net.hosts) == 3)
         # check connectivity by using ping: default link
         _, _, res = self.net.pingFull([self.d[0]], manualdestip="10.0.0.2")[0]
+        self.assertEqual(res[1], 1)
         self.assertLessEqual(res[3], 100)
         # check connectivity by using ping: delayed TCLink
         _, _, res = self.net.pingFull([self.d[0]], manualdestip="10.0.0.3")[0]
@@ -678,8 +679,6 @@ class testContainernetContainerResourceLimitAPI( simpleTestTopology ):
         # stop Mininet network
         self.stopNet()
 
-    @pytest.mark.skipif(os.environ.get("CONTAINERNET_NESTED") is not None,
-                        reason="not in nested Docker deployment")
     def testRuntimeCPULimitUpdate(self):
         """
         Test CPU limit update at runtime
@@ -711,8 +710,6 @@ class testContainernetContainerResourceLimitAPI( simpleTestTopology ):
         # stop Mininet network
         self.stopNet()
 
-    @pytest.mark.skipif(os.environ.get("CONTAINERNET_NESTED") is not None,
-                        reason="not in nested Docker deployment")
     def testRuntimeMemoryLimitUpdate(self):
         """
         Test mem limit update at runtime

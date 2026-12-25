@@ -4,17 +4,17 @@
 Test for mobility.py
 """
 
+import subprocess
+import sys
 import unittest
-from subprocess import check_output
 
 class testMobility( unittest.TestCase ):
 
     def testMobility( self ):
         "Run the example and verify its 4 ping results"
-        cmd = 'python -m mininet.examples.mobility 2>&1'
-        grep = ' | grep -c " 0% dropped" '
-        result = check_output( cmd + grep, shell=True )
-        assert int( result ) == 4
+        out = subprocess.check_output( [ sys.executable, '-m', 'mininet.examples.mobility' ],
+                                       stderr=subprocess.STDOUT, text=True )
+        self.assertEqual( out.count( ' 0% dropped' ), 4, out )
 
 if __name__ == '__main__':
     unittest.main()

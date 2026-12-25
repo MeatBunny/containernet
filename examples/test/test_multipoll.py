@@ -31,6 +31,7 @@ class testMultiPoll( unittest.TestCase ):
                 seconds = int( p.match.group( 1 ) )
             else:
                 break
+        self.assertEqual( p.wait(), 0 )
         self.assertTrue( len( pings ) > 0 )
         # make sure we have received at least one ping per second
         for count in pings.values():

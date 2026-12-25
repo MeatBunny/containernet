@@ -18,16 +18,14 @@ class testLinearBandwidth( unittest.TestCase ):
             before = f.read()
         p = pexpect.spawn( 'python -m mininet.examples.linearbandwidth',
                            encoding='utf-8' )
-        count = 0
-        opts = [ r'\*\*\* Linear network results',
-                 r'(\d+)\s+([\d\.]+) (.bits)',
+        seen = []
+        opts = [ r'(\d+)\s+([\d\.]+) (.bits)',
                  pexpect.EOF ]
         while True:
             index = p.expect( opts, timeout=600 )
             if index == 0:
-                count += 1
-            elif index == 1:
                 n = int( p.match.group( 1 ) )
+                seen.append( n )
                 bw = float( p.match.group( 2 ) )
                 unit = p.match.group( 3 )
                 if unit[ 0 ] == 'K':
@@ -46,8 +44,9 @@ class testLinearBandwidth( unittest.TestCase ):
             else:
                 break
 
-        # verify that we received results from at least one switch
-        self.assertTrue( count > 0 )
+        # An iperf() without a server report prints no matching line
+        self.assertEqual( seen, [ 1, 2, 3, 4 ] )
+        self.assertEqual( p.wait(), 0 )
         with open( '/proc/sys/net/ipv4/tcp_congestion_control' ) as f:
             self.assertEqual( f.read(), before )
 

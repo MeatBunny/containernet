@@ -29,6 +29,7 @@ class testNumberedports( unittest.TestCase ):
                 self.assertNotEqual( 0, count )
                 break
         self.assertTrue( correct_ports )
+        self.assertEqual( p.wait(), 0 )
 
     def testNumbering( self ):
         """verify that all of the port numbers are printed correctly and consistent with their interface"""
@@ -46,7 +47,8 @@ class testNumberedports( unittest.TestCase ):
                 self.assertEqual( intfport, ofport )
             elif index == 1:
                 break
-                self.assertNotEqual( 0, count_intfs )
+        self.assertNotEqual( 0, count_intfs )
+        self.assertEqual( p.wait(), 0 )
 
 if __name__ == '__main__':
     unittest.main()

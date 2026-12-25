@@ -37,7 +37,7 @@ class testHwintf( unittest.TestCase ):
         self.assertEqual( percent, 0 )
         p.expect( self.prompt )
         p.sendline( 'exit' )
-        p.wait()
+        self.assertEqual( p.wait(), 0 )
 
     def testExternalPing( self ):
         "Verify connnectivity between virtual host and virtual-physical 'external' host "
@@ -58,7 +58,7 @@ class testHwintf( unittest.TestCase ):
         self.assertEqual( tx, rx )
         p.expect( self.prompt )
         p.sendline( 'exit' )
-        p.wait()
+        self.assertEqual( p.wait(), 0 )
 
     def tearDown( self ):
         self.h3.stop( deleteIntfs=True )

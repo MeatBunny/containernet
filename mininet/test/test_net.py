@@ -481,7 +481,7 @@ class testNet( unittest.TestCase ):
         "iperf() over TCP stops the server when the client cannot connect"
         net = self.lab()
         net.configLinkStatus( 's1', 'h2', 'down' )
-        with self.assertRaises( Exception ):
+        with self.assertRaisesRegex( RuntimeError, 'Could not connect to iperf' ):
             net.iperf( seconds=1 )
         waiting = net.get( 'h2' ).waiting
         net.stop()

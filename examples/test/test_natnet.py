@@ -52,7 +52,7 @@ class testNATNet( unittest.TestCase ):
 
     def tearDown( self ):
         self.net.sendline( 'exit' )
-        self.net.wait()
+        self.assertEqual( self.net.wait(), 0 )
 
 if __name__ == '__main__':
     unittest.main()

@@ -35,6 +35,7 @@ class testTreePing64( unittest.TestCase ):
                 count += 1
             else:
                 break
+        self.assertEqual( p.wait(), 0 )
         self.assertTrue( count > 0 )
 
 if __name__ == '__main__':

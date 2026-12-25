@@ -28,7 +28,7 @@ class testSimplePerf( unittest.TestCase ):
         upperBound = BW + ( 1 + TOLERANCE )
         self.assertGreaterEqual( measuredBw, lowerBound )
         self.assertLessEqual( measuredBw, upperBound )
-        p.wait()
+        self.assertEqual( p.wait(), 0 )
 
 if __name__ == '__main__':
     setLogLevel( 'warning' )

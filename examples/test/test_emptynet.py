@@ -29,7 +29,7 @@ class testEmptyNet( unittest.TestCase ):
         p.sendline( 'exit' )
         p.expect( pexpect.EOF )
         self.assertRegex( p.before, r'\*\*\* Stopping network\r?\n' )
-        p.wait()
+        self.assertEqual( p.wait(), 0 )
 
 if __name__ == '__main__':
     unittest.main()

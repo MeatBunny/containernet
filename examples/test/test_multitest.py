@@ -26,7 +26,7 @@ class testMultiTest( unittest.TestCase ):
             elif index == 1:
                 p.sendline( 'exit' )
                 break
-        p.wait()
+        self.assertEqual( p.wait(), 0 )
         self.assertEqual( ifCount, 4 )
 
 if __name__ == '__main__':

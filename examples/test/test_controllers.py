@@ -30,7 +30,7 @@ class testControllers( unittest.TestCase ):
             self.assertEqual( actual, expected )
         p.expect( self.prompt )
         p.sendline( 'exit' )
-        p.wait()
+        self.assertEqual( p.wait(), 0 )
 
     def testControllers( self ):
         c0 = '127.0.0.1:6633'

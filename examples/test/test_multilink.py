@@ -26,6 +26,10 @@ class testMultiLink( unittest.TestCase ):
             intfList += [ intf for intf in
                           hostToIntf.split()[1].split(',') ]
 
+        # the two links of each host
+        self.assertEqual( sorted( intfList ),
+                          [ 'h1-eth0', 'h1-eth1', 'h2-eth0', 'h2-eth1' ] )
+
         # get interfaces from system by running ip on every host
         sysIntfList = []
         opts = [ r'h(\d)-eth(\d)', self.prompt ]
@@ -53,7 +57,7 @@ class testMultiLink( unittest.TestCase ):
         self.assertEqual( sorted( sysIntfList ), sorted( intfList ),
                           msg=failMsg )
         p.sendline( 'exit' )
-        p.wait()
+        self.assertEqual( p.wait(), 0 )
 
 if __name__ == '__main__':
         unittest.main()

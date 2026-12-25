@@ -43,6 +43,7 @@ class testMultiPing( unittest.TestCase ):
                     pass
             else:
                 break
+        self.assertEqual( p.wait(), 0 )
         self.assertTrue( len( pings ) > 0, 'too few pings' )
         for t in pings.values():
             self.assertEqual( len( t ), 0, 'missed ping target(s): %s' % t )

@@ -27,7 +27,10 @@ class testBind( unittest.TestCase ):
         fileName = 'a.txt'
         directory = self.directories[ 0 ]
         path = directory + '/' + fileName
-        self.net.sendline( 'h1 touch %s; ls %s' % ( path, directory ) )
+        self.net.sendline( 'h1 touch %s' % path )
+        self.net.expect( self.prompt )
+        # The terminal echoes the typed line: it must not name the file
+        self.net.sendline( 'h1 ls %s' % directory )
         index = self.net.expect( [ fileName, self.prompt ] )
         self.assertTrue( index == 0 )
         self.net.expect( self.prompt )
@@ -39,7 +42,7 @@ class testBind( unittest.TestCase ):
         fileName = 'b.txt'
         directory = self.directories[ 0 ]
         path = directory + '/' + fileName
-        contents = { 'h1' : '1', 'h2' : '2' }
+        contents = { 'h1' : 'one', 'h2' : 'two' }
         # Verify file doesn't exist, then write private copy of file
         for host in contents:
             value = contents[ host ]
@@ -61,7 +64,7 @@ class testBind( unittest.TestCase ):
 
     def tearDown( self ):
         self.net.sendline( 'exit' )
-        self.net.wait()
+        self.assertEqual( self.net.wait(), 0 )
 
 if __name__ == '__main__':
     unittest.main()

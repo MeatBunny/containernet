@@ -31,7 +31,7 @@ class testScratchNet( unittest.TestCase ):
         p = pexpect.spawn( 'python -m %s' % name, encoding='utf-8' )
         index = p.expect( self.opts, timeout=120 )
         self.assertEqual( index, 0, p.before )
-        p.wait()
+        self.assertEqual( p.wait(), 0 )
 
     def testPingKernel( self ):
         self.pingTest( 'mininet.examples.scratchnet' )

@@ -11,13 +11,13 @@ from sys import stdout
 
 class testBareSSHD( unittest.TestCase ):
 
-    opts = [ 'Welcome to h1', pexpect.EOF, pexpect.TIMEOUT ]
+    opts = [ 'login-ok', pexpect.EOF, pexpect.TIMEOUT ]
 
     def connected( self ):
-        "Log into ssh server, check banner, then exit"
+        "Log into ssh server, run a command"
         p = pexpect.spawn( 'ssh 198.18.2.1 -o ConnectTimeout=1 '
-                           '-o StrictHostKeyChecking=no '
-                           '-i /tmp/ssh/test_rsa exit', encoding='utf-8' )
+                           '-o StrictHostKeyChecking=no -o BatchMode=yes '
+                           '-i /tmp/ssh/test_rsa echo login-ok', encoding='utf-8' )
         while True:
             index = p.expect( self.opts )
             if index == 0:
@@ -45,6 +45,7 @@ class testBareSSHD( unittest.TestCase ):
         while True:
             index = p.expect( runOpts )
             if index == 0:
+                self.assertEqual( p.wait(), 0 )
                 break
             else:
                 self.tearDown()

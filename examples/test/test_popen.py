@@ -30,6 +30,7 @@ class testPopen( unittest.TestCase ):
                 pings[ name ] += 1
             else:
                 break
+        self.assertEqual( p.wait(), 0 )
         self.assertTrue( len(pings) > 0 )
         # verify that each host has gotten results
         for count in list(pings.values()):

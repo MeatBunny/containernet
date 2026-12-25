@@ -52,9 +52,9 @@ class testSSHD( unittest.TestCase ):
 
     def tearDown( self ):
         self.net.sendline( 'exit' )
-        self.net.wait()
         # remove public key pair
         sh( 'rm -rf /tmp/ssh' )
+        self.assertEqual( self.net.wait(), 0 )
 
 if __name__ == '__main__':
     unittest.main()
