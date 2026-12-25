@@ -2383,8 +2383,8 @@ class Controller( Node ):
         "Return whether a TCP connection from our namespace to ip:port works"
         # bash connects through /dev/tcp, in the namespace of this node
         return 'Connected' in self.cmd(
-            "bash -c 'exec 3<>/dev/tcp/%s/%d' 2>/dev/null && echo Connected" %
-            ( ip, port ) )
+            "timeout 5 bash -c 'exec 3<>/dev/tcp/%s/%d' 2>/dev/null "
+            "&& echo Connected" % ( ip, port ) )
 
     def start( self ):
         """Start <controller> <args> on controller.
@@ -2455,30 +2455,22 @@ class RemoteController( Controller ):
         return None
 
     def checkListening( self ):
-        "Warn if remote controller is not accessible"
+        "Without a port=, look for the controller on the usual ports"
         if self.port is not None:
-            self.isListening( self.ip, self.port )
-        else:
-            for port in 6653, 6633:
-                if self.isListening( self.ip, port ):
-                    self.port = port
-                    info( "Connecting to remote controller"
-                          " at %s:%d\n" % ( self.ip, self.port ))
-                    break
-
-        if self.port is None:
-            self.port = 6653
-            warn( "Setting remote controller"
-                  " to %s:%d\n" % ( self.ip, self.port ))
+            return
+        for port in 6653, 6633:
+            if self.isListening( self.ip, port ):
+                self.port = port
+                info( "Connecting to remote controller"
+                      " at %s:%d\n" % ( self.ip, self.port ))
+                return
+        self.port = 6653
+        warn( 'No remote controller found at %s, using port %d\n' %
+              ( self.ip, self.port ) )
 
     def isListening( self, ip, port ):
         "Check if a remote controller is listening at a specific ip and port"
-        if not self.connects( ip, port ):
-            warn( "Unable to contact the remote controller"
-                  " at %s:%d\n" % ( ip, port ) )
-            return False
-        else:
-            return True
+        return self.connects( ip, port )
 
 
 DefaultControllers = ( Controller, OVSController )

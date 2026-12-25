@@ -201,6 +201,28 @@ class testNodes( unittest.TestCase ):
             net.stop()
         self.assertIsNone( c1.shell )
 
+    def testRemoteProbeLimit( self ):
+        "A controller whose packets are lost holds the start only briefly"
+        # A dummy device drops what it gets
+        self.addCleanup( subprocess.call, 'ip link del cndrop'.split() )
+        for cmd in ( 'link add cndrop type dummy', 'link set cndrop up',
+                     'address add 192.0.2.1/24 dev cndrop' ):
+            subprocess.check_call( [ 'ip' ] + cmd.split() )
+        start = time.monotonic()
+        RemoteController( 'c0', ip='192.0.2.9' ).terminate()
+        self.assertLess( time.monotonic() - start, 15 )
+
+    def testRemoteNotUp( self ):
+        "A remote controller that is not up yet needs no warning with port="
+        with mock.patch( 'mininet.node.warn' ) as warn:
+            RemoteController( 'c0', port=1 ).terminate()
+            warn.assert_not_called()
+            with mock.patch.object( RemoteController, 'connects', return_value=False ):
+                c0 = RemoteController( 'c0' )
+            c0.terminate()
+        self.assertEqual( c0.port, 6653 )
+        warn.assert_called_once()
+
     def testConnectedAtOnce( self ):
         """waitConnected() returns as soon as ovs-vswitchd has the TCP
            connections to the controller, and a ping works at once"""
