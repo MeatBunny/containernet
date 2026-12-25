@@ -12,5 +12,6 @@ grep -E '^(pytest|mininet/test/|examples/test/)|passed|failed|^FAILED' "$CHECK_D
 grep -qE '^=+ .*[0-9]+ passed' "$CHECK_DIR/make.log" || fail "no pytest summary with passed tests"
 grep -qE '^=+ .*[0-9]+ failed' "$CHECK_DIR/make.log" && fail "pytest reports failed tests"
 grep -qE '^examples/test/test_[a-z0-9_]+\.py \.' "$CHECK_DIR/make.log" || fail "make test ran no example test"
+grep -qE '^mininet/test/test_[a-z0-9_]+\.py \.' "$CHECK_DIR/make.log" || fail "make test ran no unit test"
 grep -qE '^=+ .*[0-9]+ deselected' "$CHECK_DIR/make.log" || fail "make test did not leave out the slow example tests"
-pass "make test: exit code 0, pytest passed with the example tests, the slow tests left out"
+pass "make test: exit code 0, pytest passed with the unit tests and the example tests, the slow tests left out"

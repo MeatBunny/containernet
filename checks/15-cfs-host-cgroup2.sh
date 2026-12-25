@@ -3,7 +3,7 @@
 . "$CHECKS/lib.sh"
 trap clean_mn EXIT
 grep -q '^cgroup2 /sys/fs/cgroup ' /proc/mounts || skip "/sys/fs/cgroup is not a cgroup2 mount"
-n=$(grep -c processor /proc/cpuinfo)   # as numCores() counts
+n=$(grep -c ^processor /proc/cpuinfo)   # not the model name "Common KVM processor"
 want_max="$((50000 * n)) 100000"
 out=$(root timeout 180 mn --host cfs,cpu=.5 --pin <<EOF 2>&1
 py 'CHK path ' + h1.cgroupPath

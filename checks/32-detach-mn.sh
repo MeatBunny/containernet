@@ -60,7 +60,7 @@ expect 1 "the second start"
 grep -q 'the lab ab runs detached. Stop it with systemctl stop containernet-lab-ab' <<< "$out" || bad+=( "the second start did not name the stop" )
 
 echo "== the lab cd with a CPULimitedHost, at the same time"
-n=$(grep -c processor /proc/cpuinfo)
+n=$(grep -c ^processor /proc/cpuinfo)
 out=$(bash -c 'sudo venv/bin/mn --lab cd --host cfs,cpu=.5 --topo single,2 --detach' 2>&1); rc=$?
 echo "  exit code $rc"; expect 0 "the start of the lab cd"
 o=$(cmd cd nodes | tail -n 1); echo "  nodes: $o"

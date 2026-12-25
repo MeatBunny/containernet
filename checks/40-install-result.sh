@@ -1,7 +1,12 @@
 #!/bin/bash
 # The README playbook install left OVS active and enabled at boot, the OVS test controller stopped and disabled, the Mininet packages (iproute2, xhost, pycodestyle), the OVS test controller program (on Rocky Linux built by the playbook from the source of the installed OVS, and not again by a second run), mnexec with its version and man page, the Docker repository of docker_repo_mirror (DOCKER_REPO_MIRROR) and of the distribution rule (with -e docker_source=distribution none, docker.io and the Docker Compose of the distribution), Docker and containerd active and enabled at boot (with Podman: the Podman packages, its API socket, podman-compose of podman_compose_version and its dependencies of podman_compose_requirements from PyPI, and nothing else, in the venv /opt/podman-compose with a link on the PATH, the drop-in of containers.conf that names it as the provider of docker compose and podman compose, no other Compose program and nothing of the Docker repository), NetworkManager (if active) with the unmanaged devices of the playbook and the lab devices unmanaged; the playbook also runs from a clone with another name, refuses before it changes anything the other engine (with Docker on a distribution without Podman 5.7.0 or later for its Podman), a wrong docker_source, stand-ins of moby-engine (not on Rocky Linux) and of the Docker snap (with Podman also a regular file /usr/local/bin/podman-compose, with Docker also a Docker of another source), with Podman ignores -e docker_source=distribution, with Docker CE keeps the source docker.list of an older Docker guide with another key file and apt works, writes its own source again without it, over docker.io of the distribution installs with -e docker_source=distribution and then Docker CE again, and mn --test pingall works
 . "$CHECKS/lib.sh"
-trap clean_mn EXIT
+# undo: takes back the current change of the system, also when the check ends inside it
+undo=:
+trap 'clean_mn
+    ( eval "$undo" ) > "$CHECK_DIR/undo.log" 2>&1 ||
+        { tail -n 5 "$CHECK_DIR/undo.log"; echo "NOTE: the check did not take back its change of the system: $undo"; }' EXIT
+take_back() { eval "$undo" && undo=:; }
 
 . /etc/os-release
 echo "system: $PRETTY_NAME (ID=$ID ID_LIKE=${ID_LIKE:-} VERSION_CODENAME=${VERSION_CODENAME:-} UBUNTU_CODENAME=${UBUNTU_CODENAME:-})"
@@ -257,23 +262,26 @@ if [ "$ID" != rocky ]; then
     printf '%s\n' 'Package: moby-engine' 'Version: 0.0' 'Architecture: all' 'Maintainer: nobody <nobody@localhost>' \
         'Description: stand-in of check 40' > "$d/DEBIAN/control"
     need "no stand-in package moby-engine" dpkg-deb -b "$d" "$d.deb"
+    undo='sudo dpkg -r moby-engine'
     need "no install of the stand-in moby-engine" sudo dpkg -i "$d.deb"
     refuse "${m}moby-engine\\. " "${e[@]}"
-    need "no removal of the stand-in moby-engine" sudo dpkg -r moby-engine
+    need "no removal of the stand-in moby-engine" take_back
     rf="$rf, moby-engine"
 fi
 # n: the directories that the stand-in makes, the deepest first
 n=(); [ -d /snap/bin ] || n+=(/snap/bin); [ -d /snap ] || n+=(/snap)
+undo="sudo rm -f /snap/bin/docker${n:+ && sudo rmdir ${n[*]}}"
 sudo mkdir -p /snap/bin && sudo touch /snap/bin/docker || fail "no stand-in /snap/bin/docker"
 refuse "${m}the docker snap\\. " "${e[@]}"
-sudo rm /snap/bin/docker && { [ ${#n[@]} = 0 ] || sudo rmdir "${n[@]}"; } || fail "no removal of the stand-in /snap/bin/docker"
+need "no removal of the stand-in /snap/bin/docker" take_back
 rf="$rf, the docker snap"
 if [ "$ENGINE" = podman ]; then
     # podman-compose of pip install in place of the link of the playbook
     l=/usr/local/bin/podman-compose
+    undo="sudo ln -sfn /opt/podman-compose/bin/podman-compose $l"
     sudo rm "$l" && sudo install -m 755 /dev/null "$l" || fail "no regular file $l"
     refuse "$l is not the link of the playbook" -e containernet_engine=podman
-    sudo ln -sfn /opt/podman-compose/bin/podman-compose "$l" || fail "no link $l"
+    need "no link $l" take_back
     rf="$rf, a podman-compose of pip"
 fi
 other='A Docker of another source is installed'
@@ -286,6 +294,7 @@ elif [ "$ENGINE" = docker ]; then
     # it, the playbook writes its own source again.
     echo "== Docker CE with the source of an older guide of Docker"
     k=/etc/apt/keyrings/docker.gpg l=/etc/apt/sources.list.d/docker.list
+    undo="sudo rm -f $l $k; play own-source.log"
     sed '1,/^$/d; /^=/,$d' /etc/apt/keyrings/docker.asc | base64 -d | sudo tee "$k" > /dev/null || fail "no key $k"
     echo "deb [arch=$(dpkg --print-architecture) signed-by=$k] $DOCKER_REPO_MIRROR/$os $suite stable" | sudo tee "$l" || fail "no $l"
     sudo rm "$src"
@@ -294,13 +303,26 @@ elif [ "$ENGINE" = docker ]; then
     [ ! -e "$src" ] || fail "the playbook wrote $src next to $l"
     download "$CHECK_DIR/apt-old-guide.log" sudo apt-get update -q || { tail -n 5 "$CHECK_DIR/apt-old-guide.log"; fail "apt-get update fails after the playbook with $l"; }
     apt-cache policy docker-ce | grep -qF " $DOCKER_REPO_MIRROR/$os $suite/" || fail "docker-ce does not come from $DOCKER_REPO_MIRROR/$os $suite of $l"
-    sudo rm "$l" "$k"
-    play own-source.log
+    take_back
     grep -qxF "URIs: $DOCKER_REPO_MIRROR/$os" "$src" || fail "the playbook did not write $src again"
     eng="$eng, keeps docker.list of an older guide"
     # docker.io of the distribution in place of Docker CE: the default stops,
     # -e docker_source=distribution installs. Then Docker CE again.
     echo "== docker.io of the distribution in place of Docker CE"
+    docker_ce() {   # Docker CE again, with empty image stores
+        echo "== Docker CE again"
+        sudo systemctl stop docker docker.socket containerd
+        # A dpkg of an ended apt-get can still run: wait for its lock, then repair what it left
+        download "$CHECK_DIR/apt-remove-io.log" sudo sh -c 'apt-get check -q -o DPkg::Lock::Timeout=60; dpkg --configure -a; apt-get remove -y -q --autoremove "$@"' sh docker.io $cp ||
+            { tail -n 5 "$CHECK_DIR/apt-remove-io.log"; fail "no removal of docker.io"; }
+        sudo rm -rf /var/lib/docker /var/lib/containerd
+        play docker-ce.log
+    }
+    # The downloads of the swap end 300 seconds early, time for the way back.
+    # The swap takes up to 2 minutes: do not start it without that time.
+    [ $((SECONDS + 150 + 300)) -lt "$CHECK_LIMIT" ] || fail "no time left for docker.io and the way back after $SECONDS s"
+    undo="CHECK_LIMIT=$CHECK_LIMIT docker_ce"
+    CHECK_LIMIT=$((CHECK_LIMIT - 300))
     sudo systemctl stop docker docker.socket containerd
     download "$CHECK_DIR/apt-remove.log" sudo apt-get remove -y -q docker-ce docker-ce-cli containerd.io docker-compose-plugin docker-buildx-plugin docker-ce-rootless-extras ||
         { tail -n 5 "$CHECK_DIR/apt-remove.log"; fail "no removal of Docker CE"; }
@@ -316,12 +338,7 @@ elif [ "$ENGINE" = docker ]; then
     done
     [ ! -e "$src" ] || fail "-e docker_source=distribution wrote $src"
     sudo docker compose version || fail "docker compose of $cp does not run"
-    echo "== Docker CE again"
-    sudo systemctl stop docker docker.socket containerd
-    download "$CHECK_DIR/apt-remove-io.log" sudo apt-get remove -y -q --autoremove docker.io $cp ||
-        { tail -n 5 "$CHECK_DIR/apt-remove-io.log"; fail "no removal of docker.io"; }
-    sudo rm -rf /var/lib/docker /var/lib/containerd
-    play docker-ce.log
+    take_back
     apt-cache policy docker-ce | grep -qF " $DOCKER_REPO_MIRROR/$os $suite/" || fail "docker-ce does not come from $DOCKER_REPO_MIRROR/$os $suite after the new install"
     ! pkg_installed docker.io || fail "package docker.io is installed after the new install of Docker CE"
     sudo docker image inspect -f '{{.Id}}' containernet_example:debian13 || fail "no image containernet_example:debian13 after the new install of Docker CE"

@@ -1,8 +1,9 @@
 #!/bin/bash
-# mn -c removes the bridges, node shells, lab programs, links and logs of a network whose script hangs, and keeps a foreign OVS bridge, a foreign file in /tmp and a foreign ping; mn -c in a node shell (h1 mn -c) finishes and ends the other node shells
+# mn -c removes the bridges, node shells, lab programs, links and logs of a network whose script hangs, and keeps a foreign OVS bridge, a foreign file in /tmp, a foreign ping and the log of a lab with an id; mn -c in a node shell (h1 mn -c) finishes and ends the other node shells
 . "$CHECKS/lib.sh"
 FB=cnfor27
 FF=/tmp/cnfor27.log
+FL=/var/log/mininet/ab.cnfor27.log
 finish() {
     [ -z "${FP:-}" ] || kill "$FP" 2> /dev/null
     [ ! -s "$CHECK_DIR/pid" ] || sudo kill -9 "$(cat "$CHECK_DIR/pid")" 2> /dev/null
@@ -43,6 +44,7 @@ for _ in $(seq 120); do [ -s "$CHECK_DIR/pid" ] && break; sleep 1; done
 # The foreign objects
 sudo ovs-vsctl add-br "$FB" || fail "cannot add the bridge $FB"
 echo foreign > "$FF"
+sudo touch "$FL" || fail "cannot make the log $FL"
 ping -q 127.0.0.1 > /dev/null 2>&1 &
 FP=$!
 sleep 1
@@ -87,6 +89,7 @@ sudo test ! -e "$(cat "$CHECK_DIR/pid.group")" || bad+=( "host group left after 
 sudo ovs-vsctl br-exists "$FB" && echo "  foreign bridge $FB: kept" || bad+=( "mn -c removed the foreign bridge $FB" )
 [ -e "$FF" ] && echo "  foreign file $FF: kept" || bad+=( "mn -c removed the foreign file $FF" )
 kill -0 "$FP" 2> /dev/null && echo "  foreign ping $FP: kept" || bad+=( "mn -c killed the foreign ping" )
+sudo test -e "$FL" && echo "  log of the lab ab $FL: kept" || bad+=( "mn -c removed the log of the lab ab $FL" )
 for p in "${PROGS[@]}"; do
     IFS=: read -r name opt pat <<< "$p"
     l=$(lab "$opt" "$pat")
@@ -95,7 +98,8 @@ for p in "${PROGS[@]}"; do
 done
 for b in s1 s2; do sudo ovs-vsctl br-exists $b && bad+=( "bridge $b left after mn -c" ); done
 for i in s1-eth1 s2-eth1; do ip link show "$i" > /dev/null 2>&1 && bad+=( "link $i left after mn -c" ); done
-sudo test -e /var/log/mininet && bad+=( "/var/log/mininet left after mn -c" )
+l=$(sudo ls /var/log/mininet | grep -Ev '^[a-z0-9]{2}\..+\.log$')
+[ -z "$l" ] || bad+=( "logs of the lab without an id left after mn -c: $l" )
 
 # mn -c in a node shell, at the CLI: it ends the other node shells, keeps
 # its own shell h1 and finishes its work
@@ -110,4 +114,4 @@ clean_mn
 
 for b in "${bad[@]}"; do echo "BAD: $b"; done
 [ ${#bad[@]} = 0 ] || fail "${#bad[@]} faults (BAD lines above)"
-pass "mn -c removed the hung network (bridge, programs, links, logs) and kept the foreign bridge, file and ping; h1 mn -c finished and left only the shell of h1"
+pass "mn -c removed the hung network (bridge, programs, links, logs) and kept the foreign bridge, file, ping and log; h1 mn -c finished and left only the shell of h1"

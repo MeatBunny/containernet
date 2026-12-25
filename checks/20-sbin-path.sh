@@ -19,6 +19,8 @@ clean_mn
 # No PATH at all: the import uses the default PATH of the shells
 echo "ovs-testcontroller: $(command -v ovs-testcontroller || echo 'not on the PATH of the user')"
 out=$(sudo env -u PATH /usr/bin/timeout 180 "$VIRTUAL_ENV/bin/mn" --test pingall 2>&1); rc=$?
-echo "$out" | grep -E 'Cannot find|dropped|rror' | head
+echo "$out" | grep -E 'Cannot find|dropped|rror|Falling back|controllers' | head
 [ $rc = 0 ] && echo "$out" | grep -q 'Results: 0% dropped' || fail "mn without PATH (exit code $rc)"
+# Without a controller, mn falls back to an OVS bridge, and pingall passes too
+echo "$out" | grep -q 'Stopping 1 controllers' || fail "mn without PATH found no default controller"
 pass "PATH extended in order, mn --nat --link tc works without sbin in PATH, the default controller found without PATH"

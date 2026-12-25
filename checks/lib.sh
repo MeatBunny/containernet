@@ -188,12 +188,3 @@ images_restore() {
     # build cache. Its build cache is the unnamed images.
     if [ "$ENGINE" = podman ]; then sudo docker image prune -f; else sudo docker builder prune -af; fi > /dev/null
 }
-# A virtual display for a check that needs X: xvfb_start, then DISPLAY is set.
-xvfb_start() {
-    apt_helper xvfb xauth
-    Xvfb :99 -screen 0 1280x1024x24 -nolisten tcp -noreset > "$CHECK_DIR/xvfb.log" 2>&1 &
-    XVFB_PID=$!
-    export DISPLAY=:99
-    for _ in $(seq 50); do [ -e /tmp/.X11-unix/X99 ] && return; sleep 0.2; done
-    fail "Xvfb did not start: $(tail -n 3 "$CHECK_DIR/xvfb.log")"
-}

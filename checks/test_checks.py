@@ -18,7 +18,7 @@ CHECKS = os.path.dirname( os.path.abspath( __file__ ) )
 PROJECT = os.path.dirname( CHECKS )
 # Time limit of a check in seconds, and the checks that need more
 LIMIT = 600
-LONG = { '09': 750, '13': 1600, '53': 1920 }
+LONG = { '09': 750, '13': 1600, '40': 900, '53': 1920 }
 SLOW = { '13', '49', '53' }
 # CHECK_LIMIT is this many seconds shorter: time to report and clean up
 MARGIN = 30
