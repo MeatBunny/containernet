@@ -27,6 +27,8 @@ CMDIMAGE = 'containernet_cmd:test'
 # A CMD in exec form with a space and quotes in an argument
 CMDFILE = ( b'FROM containernet_example:debian13\n'
             b'CMD ["sh", "-c", "echo \'daemon off;\' > /tmp/cmd.out"]\n' )
+# The same command as ENTRYPOINT, which leaves the image without a CMD
+ENTRYFILE = CMDFILE.replace( b'CMD', b'ENTRYPOINT' )
 
 
 class testDockerImage( unittest.TestCase ):
@@ -300,15 +302,31 @@ class testDockerImage( unittest.TestCase ):
                                   ( ep or [] ) + ( cmd or [] ) )
         self.assertIsNone( Docker.imageCmd( None, None ) )
 
+    def testInspectInterrupt( self ):
+        "Ctrl-C ends the inspection of the image"
+        d = Docker.__new__( Docker )
+        d.dcli = mock.Mock()
+        d.dcli.inspect_image.side_effect = KeyboardInterrupt
+        for field in d.get_cmd_field, d.get_entrypoint_field:
+            self.assertRaises( KeyboardInterrupt, field, IMAGE )
+
     def testStartCmdWithQuotes( self ):
-        "start() keeps the space and the quotes of a CMD argument"
+        """start() keeps the space and the quotes of an argument of CMD or
+           ENTRYPOINT, and an image with only one of them is no error"""
+        for dockerfile in CMDFILE, ENTRYFILE:
+            with self.subTest( dockerfile=dockerfile ):
+                self.assertEqual( self.startImage( dockerfile ), 'daemon off;' )
+
+    def startImage( self, dockerfile ):
+        "Return what the command of the image wrote after start()"
         client = docker.from_env()
-        client.images.build( fileobj=io.BytesIO( CMDFILE ), tag=CMDIMAGE,
+        client.images.build( fileobj=io.BytesIO( dockerfile ), tag=CMDIMAGE,
                              rm=True )
         net = Containernet( controller=None )
         try:
             d1 = net.addDocker( 'd1', dimage=CMDIMAGE )
-            d1.start()
+            with self.assertNoLogs( 'mininet', level='ERROR' ):
+                d1.start()
             out = ''
             for _ in range( 50 ):
                 out = d1.cmd( 'cat /tmp/cmd.out 2>/dev/null' ).strip()
@@ -318,7 +336,7 @@ class testDockerImage( unittest.TestCase ):
         finally:
             net.stop()
             client.images.remove( CMDIMAGE, force=True )
-        self.assertEqual( out, 'daemon off;' )
+        return out
 
 
 if __name__ == '__main__':

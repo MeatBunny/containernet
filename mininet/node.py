@@ -1359,17 +1359,16 @@ class Docker ( Host ):
         by inspecting the Docker image.
         Returns list from CMD field if it is different from
         a single /bin/bash command which Containernet executes
-        anyhow.
+        anyhow, or None.
         """
         try:
             imgd = self.dcli.inspect_image(imagename)
             cmd = imgd.get("Config", {}).get("Cmd")
-            assert isinstance(cmd, list)
             # filter the default case: a single "/bin/bash"
-            if "/bin/bash" in cmd and len(cmd) == 1:
+            if cmd == ["/bin/bash"]:
                 return None
             return cmd
-        except BaseException as ex:
+        except Exception as ex:
             error("Error during image inspection of {}:{}\n"
                   .format(imagename, ex))
         return None
@@ -1386,7 +1385,7 @@ class Docker ( Host ):
             if isinstance(ep, list) and len(ep) < 1:
                 return None
             return ep
-        except BaseException as ex:
+        except Exception as ex:
             error("Error during image inspection of {}:{}\n"
                   .format(imagename, ex))
         return None
