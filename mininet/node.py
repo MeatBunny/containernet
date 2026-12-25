@@ -1040,12 +1040,11 @@ class Node:
     @classmethod
     def checkSetup( cls ):
         "Make sure our class and superclasses are set up"
-        clas = cls
-        while clas and not getattr( clas, 'isSetup', True ):
-            clas.setup()
-            clas.isSetup = True
-            # Make pylint happy
-            clas = getattr( type( clas ), '__base__', None )
+        for clas in reversed( cls.__mro__ ):
+            # An inherited isSetup says nothing about the setup() of clas.
+            if 'setup' in vars( clas ) and not vars( clas ).get( 'isSetup' ):
+                clas.setup()
+                clas.isSetup = True
 
     @classmethod
     def setup( cls ):

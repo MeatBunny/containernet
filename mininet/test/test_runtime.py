@@ -8,7 +8,7 @@ import pytest
 
 from mininet.clean import bridges
 from mininet.net import Containernet
-from mininet.node import Docker, Host, OVSSwitch
+from mininet.node import Docker, Host, Node, OVSSwitch
 from mininet.util import LabInUse, errRun, getincrementaldecoder, lockLab, waitListening
 from mininet.vm import QEMU
 
@@ -105,6 +105,28 @@ def testPopenShellUnset( host, monkeypatch ):
     "A container and a system service have no SHELL."
     monkeypatch.delenv( 'SHELL', raising=False )
     assert host.pexec( 'echo a | wc -c', shell=True ) == ( '2\n', '', 0 )
+
+
+@pytest.mark.parametrize( 'superclassFirst', [ False, True ] )
+def testClassSetup( superclassFirst ):
+    "A class and its superclasses each run their setup() once."
+    calls = []
+
+    class Base( Node ):
+        @classmethod
+        def setup( cls ):
+            calls.append( 'Base' )
+
+    class Derived( Base ):
+        @classmethod
+        def setup( cls ):
+            calls.append( 'Derived' )
+
+    if superclassFirst:
+        Base.checkSetup()
+    Derived.checkSetup()
+    Derived.checkSetup()
+    assert calls == [ 'Base', 'Derived' ]
 
 
 def testNodeRegistration():
