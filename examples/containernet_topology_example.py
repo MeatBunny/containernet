@@ -2,9 +2,9 @@
 
 """
 Create a tree network of Docker hosts, and run the CLI on it.
-TreeContainerNet uses the Containernet constructor. Containernet
-overrides the buildFromTopo functionality and adds Docker hosts
-instead. The tree has depth 2 and fanout 2: 3 switches and
+TreeContainerNet builds a ContainerTreeTopo, which gives each host
+the class Docker and the image, and passes it to Containernet.
+The tree has depth 2 and fanout 2: 3 switches and
 4 Docker hosts. For a larger tree, raise the fanout. Each host
 is one container.
 """

@@ -376,7 +376,7 @@ class TCIntf( Intf ):
            bw: bandwidth in Mbit/s, a number (e.g. 10)
            delay: transmit delay (e.g. '1ms' )
            jitter: jitter (e.g. '1ms')
-           loss: loss (e.g. '1%' )
+           loss: loss in percent, a number (e.g. 1)
            gro: enable GRO (False)
            txo: enable transmit checksum offload (True)
            rxo: enable receive checksum offload (True)

@@ -105,7 +105,7 @@ class Topo:
     def __init__( self, *args, **params ):
         """Topo object.
            Optional named parameters:
-           hinfo: default host options
+           hopts: default host options
            sopts: default switch options
            lopts: default link options
            calls build()"""

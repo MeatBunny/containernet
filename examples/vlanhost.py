@@ -9,7 +9,7 @@ Usage (example uses VLAN ID=1000):
     From the command line, in the examples directory:
         sudo ../venv/bin/mn --custom vlanhost.py --host vlan,vlan=1000
 
-    From a script (see exampleUsage function below):
+    From a script (see exampleAllHosts function below):
         from functools import partial
         from vlanhost import VLANHost
 
