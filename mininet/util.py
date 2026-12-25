@@ -4,6 +4,7 @@ import codecs
 import json
 import os
 import re
+import shutil
 import socket
 
 from fcntl import fcntl, flock, F_GETFL, F_SETFL, LOCK_EX, LOCK_NB
@@ -101,10 +102,8 @@ def quietRun( cmd, **kwargs ):
     "Run a command and return merged stdout and stderr"
     return errRun( cmd, stderr=STDOUT, **kwargs )[ 0 ]
 
-def which(cmd, **kwargs ):
-    "Run a command and return merged stdout and stderr"
-    out, _, ret = errRun( ["which", cmd], stderr=STDOUT, **kwargs )
-    return out.rstrip() if ret == 0 else None
+
+which = shutil.which
 
 # pylint: enable=maybe-no-member
 
