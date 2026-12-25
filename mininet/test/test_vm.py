@@ -3,6 +3,7 @@
 from contextlib import closing
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -336,6 +337,37 @@ def testExternalCleanup( tmp_path, monkeypatch, remove ):
     Containernet( controller=None, lab=net.lab ).stop()
 
 
+def testRestart( tmp_path, monkeypatch ):
+    "A guest keeps its links after a failed boot and after a stop."
+    from mininet.net import Containernet
+    image = tmp_path / 'base'
+    image.write_bytes( bytes( 512 ) )
+    running = []
+    net = Containernet( controller=None )
+    try:
+        net.start()
+        vm = net.addVM( 'vm1', image, firmware=image, executable='/bin/sleep', seed=False, bootTimeout=1 )
+        intf = net.addLink( vm, net.addHost( 'h1' ) ).intf1
+        monkeypatch.setattr( Path, 'is_char_device', lambda path: True )
+        monkeypatch.setattr( 'mininet.vm.os.access', lambda path, mode: True )
+        monkeypatch.setattr( vm, '_launch', lambda *_: [ 'sleep', '120' ] )
+        monkeypatch.setattr( vm, '_running', lambda _: running )
+        with pytest.raises( TimeoutError, match='guest boot' ):
+            vm.start()
+        running.append( True )
+        for _ in range( 2 ):
+            vm.start()
+            assert not vm.removing
+            for dev in 'tap0', intf.name:
+                assert vm.netCmd( 'tc filter show dev', dev, 'ingress' ).count( 'mirred' ) == 1
+            vm.removing.add( intf )
+            vm.shutdown( graceful=False )
+        net.delLink( net.links[ 0 ] )
+        assert not vm.taps and 'tap0' not in vm.netCmd( 'ip link' )
+    finally:
+        net.stop()
+
+
 def testForwarding( tmp_path ):
     from mininet.net import Containernet
     from mininet.link import TCLink
@@ -380,6 +412,29 @@ def testAgentCommand( monkeypatch ):
     vm.state = 'booted'
     with pytest.raises( RuntimeError, match='qemu-ga' ):
         vm.cmd( 'hostname' )
+
+
+def testMonitorDescriptor():
+    "The nodes of a large lab take the descriptors below 1024."
+    from concurrent.futures import Future
+    import fcntl
+    import resource
+    import socket
+    vm = object.__new__( CloudHypervisor )
+    vm.waiting, vm.stdin, vm._result = True, None, Future()
+    vm._result.set_result( 'output' )
+    limits = resource.getrlimit( resource.RLIMIT_NOFILE )
+    resource.setrlimit( resource.RLIMIT_NOFILE, ( max( 2048, limits[ 0 ] ), limits[ 1 ] ) )
+    try:
+        reader, writer = socket.socketpair()
+        with reader, writer:
+            vm.stdout = socket.socket( fileno=fcntl.fcntl( reader, fcntl.F_DUPFD, 1024 ) )
+            with vm.stdout:
+                assert vm.monitor( 0 ) == '' and vm.waiting
+                writer.close()
+                assert vm.monitor() == 'output' and not vm.waiting
+    finally:
+        resource.setrlimit( resource.RLIMIT_NOFILE, limits )
 
 
 @pytest.mark.parametrize( 'backend', [ CloudHypervisor, QEMU ] )
@@ -468,17 +523,58 @@ def testCleanupOwnership( tmp_path, monkeypatch ):
     from mininet import vm
     monkeypatch.setattr( vm, '_VM_ROOT', tmp_path )
     tmp_path.chmod( 0o700 )
-    own, foreign, other, link = [ tmp_path / ( 'vm-' + c * 32 ) for c in 'abcd' ]
-    for path in ( own, foreign, other ):
+    own, foreign, other, link, mode, user, marker = [ tmp_path / ( 'vm-' + c * 32 ) for c in 'abcdef0' ]
+    target = tmp_path / 'target'
+    for path in ( own, foreign, other, mode, user, marker, target ):
         path.mkdir( mode=0o700 )
-    link.symlink_to( foreign )
+    link.symlink_to( target )
     ( foreign / 'owner' ).write_text( 'unrelated' )
-    for path, lab in ( ( own, '' ), ( other, 'aa' ) ):
+    # Each rejected entry has a marker with its own name, so only one check can reject it.
+    for path, lab in ( ( own, '' ), ( other, 'aa' ), ( link, '' ), ( mode, '' ), ( user, '' ) ):
         ( path / 'owner' ).write_text( 'containernet-vm %s %s' % ( path.name, lab ) )
+    ( tmp_path / 'marker' ).write_text( 'containernet-vm %s ' % marker.name )
+    ( marker / 'owner' ).symlink_to( tmp_path / 'marker' )
+    mode.chmod( 0o750 )
+    os.chown( user, 1, 0 )
+    for uid, rights in ( ( 1, 0o700 ), ( 0, 0o755 ) ):
+        os.chown( tmp_path, uid, 0 )
+        tmp_path.chmod( rights )
+        assert not vm.vmLabs()
+    tmp_path.chmod( 0o700 )
     assert vm.vmLabs() == { '', 'aa' }
     vm.cleanVMs( '' )
     assert not own.exists() and foreign.exists() and link.is_symlink()
+    assert all( ( path / 'owner' ).exists() for path in ( target, mode, user, marker ) )
     assert vm.vmLabs() == { 'aa' }
+
+
+def testCleanupOldWorkspaces( tmp_path, monkeypatch ):
+    "The directory of earlier versions gets the same cleanup, with the same ownership checks."
+    from mininet import vm
+    monkeypatch.setattr( vm, '_VM_ROOT', tmp_path / 'vms' )
+    monkeypatch.setattr( vm, '_OLD_VM_ROOT', tmp_path / 'old' )
+    paths = []
+    for root in tmp_path / 'vms', tmp_path / 'old':
+        root.mkdir( mode=0o700 )
+        paths.append( root / ( 'vm-' + 'a' * 32 ) )
+        paths[ -1 ].mkdir( mode=0o700 )
+        ( paths[ -1 ] / 'owner' ).write_text( 'containernet-vm %s ab' % paths[ -1 ].name )
+    os.chown( tmp_path / 'old', 1, 0 )
+    vm.cleanVMs( 'ab' )
+    assert not paths[ 0 ].exists() and paths[ 1 ].exists() and not vm.vmLabs()
+    os.chown( tmp_path / 'old', 0, 0 )
+    assert vm.vmLabs() == { 'ab' }
+    vm.cleanVMs( 'ab' )
+    assert not paths[ 1 ].exists() and not vm.vmLabs()
+
+
+def testWorkspaceParents():
+    "No user can reserve the directory, and no parent has the age limit of /var/tmp."
+    from mininet import vm
+    for path in vm._VM_ROOT.parents:
+        if path.exists():
+            attrs = path.stat()
+            assert attrs.st_uid == 0 and not attrs.st_mode & 0o022, path
 
 
 def testPartialBoot( tmp_path, monkeypatch ):

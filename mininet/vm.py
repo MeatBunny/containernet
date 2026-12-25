@@ -26,11 +26,14 @@ from time import monotonic, monotonic_ns, sleep
 import uuid
 
 from mininet.teardown import attempt, raiseFailures
+from mininet.log import warn
 from mininet.node import Node
 from mininet.link import TCIntf
 
 
-_VM_ROOT = Path( '/var/tmp/containernet-vms' )
+# Not below /var/tmp: any user can take the name there, and systemd removes old sockets.
+_VM_ROOT = Path( '/var/lib/containernet/vms' )
+_OLD_VM_ROOT = Path( '/var/tmp/containernet-vms' )  # of earlier versions, only for the cleanup
 
 
 def _private( path ):
@@ -40,9 +43,9 @@ def _private( path ):
 
 def _ownedVMs():
     "Only accept our exact marker in a root-only directory with no symlinks."
-    if not _VM_ROOT.exists() or not _private( _VM_ROOT ):
-        return
-    for path in _VM_ROOT.iterdir():
+    paths = [ path for root in ( _VM_ROOT, _OLD_VM_ROOT )
+              if root.exists() and _private( root ) for path in root.iterdir() ]
+    for path in paths:
         if not re.fullmatch( r'vm-[0-9a-f]{32}', path.name ):
             continue
         try:
@@ -704,11 +707,14 @@ class VM( Node ):
         if 'mtu' in intf.params:
             self._net( 'ip', 'link', 'set', dev, 'mtu', str( intf.params[ 'mtu' ] ) )
         mtu = json.loads( self._net( 'ip', '-j', 'link', 'show', dev ) )[ 0 ][ 'mtu' ]
-        self._net( 'ip', 'tuntap', 'add', tap, 'mode', 'tap' )
-        self.taps[ intf ] = tap
+        # The tap and the clsact qdiscs outlive the guest, and each start wires them again.
+        if intf not in self.taps:
+            self._net( 'ip', 'tuntap', 'add', tap, 'mode', 'tap' )
+            self.taps[ intf ] = tap
         self._net( 'ip', 'link', 'set', tap, 'mtu', str( mtu ), 'up' )
         for src, dst in ( ( dev, tap ), ( tap, dev ) ):
-            self._net( 'tc', 'qdisc', 'add', 'dev', src, 'clsact' )
+            self._net( 'tc', 'qdisc', 'replace', 'dev', src, 'clsact' )
+            self._net( 'tc', 'filter', 'del', 'dev', src, 'ingress' )
             self._net( 'tc', 'filter', 'add', 'dev', src, 'ingress', 'matchall',
                        'action', 'mirred', 'egress', 'redirect', 'dev', dst )
         return dict( id='nic%d' % port, tap=tap, mac=intf.mac, mtu=mtu )
@@ -784,14 +790,15 @@ class VM( Node ):
                 raise PermissionError( path )
         if not os.access( '/dev/kvm', os.R_OK | os.W_OK ) or not Path( '/dev/kvm' ).is_char_device():
             raise RuntimeError( 'VM nodes need /dev/kvm and nested KVM in a VM' )
-        _VM_ROOT.mkdir( mode=0o700, exist_ok=True )
+        _VM_ROOT.mkdir( mode=0o700, parents=True, exist_ok=True )
         if not _private( _VM_ROOT ):
-            raise PermissionError( 'Unsafe Containernet VM directory' )
+            raise PermissionError( 'Unsafe Containernet VM directory: %s' % _VM_ROOT )
         directory = _VM_ROOT / ( 'vm-' + uuid.uuid4().hex )
         directory.mkdir( mode=0o700 )
         self.directory = directory
         try:
             self.state = 'starting'
+            self.removing.clear()
             with ( directory / 'owner' ).open( 'x' ) as marker, ( directory / 'log' ).open( 'wb' ) as log:
                 fcntl.flock( marker, fcntl.LOCK_EX )
                 marker.write( 'containernet-vm %s %s' % ( directory.name, self.lab ) )
@@ -1089,8 +1096,9 @@ class VM( Node ):
     def monitor( self, timeoutms=None, findPid=True ):
         if not self.waiting:
             return ''
-        timeout = None if timeoutms is None or timeoutms < 0 else timeoutms / 1000
-        if not select.select( [ self.stdout ], [], [], timeout )[ 0 ]:
+        poller = select.poll()
+        poller.register( self.stdout, select.POLLIN )
+        if not poller.poll( timeoutms ):
             return ''
         self._finishCommand()
         return self._result.result()
@@ -1104,13 +1112,18 @@ class VM( Node ):
         "Release disks only after the namespace-aware launcher exits."
         process = self.process
         if process and process.poll() is None:
+            reason = None
             if graceful:
                 try:
                     self._powerButton()
                     process.wait( timeout=8 )
-                except ( OSError, RuntimeError, http.client.HTTPException, subprocess.TimeoutExpired ):
-                    pass
+                except subprocess.TimeoutExpired:
+                    reason = 'no power-off within 8 seconds'
+                except ( OSError, RuntimeError, http.client.HTTPException ) as exc:
+                    reason = exc
             if process.poll() is None:
+                if reason:
+                    warn( '*** Forced stop of %s: %s\n' % ( self.name, reason ) )
                 process.terminate()
                 try:
                     process.wait( timeout=2 )

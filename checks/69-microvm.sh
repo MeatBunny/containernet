@@ -23,6 +23,7 @@ import hashlib
 from pathlib import Path
 import sys
 from time import monotonic
+from unittest.mock import patch
 
 from mininet.net import Containernet
 from mininet.node import OVSBridge
@@ -74,7 +75,9 @@ try:
     assert '10.1.1.1/24' in first.guestInterfaces(extra.intf1)['addresses']
     net.removeLink(extra)
     assert len(first.guestInterfaces()) == 1
-    assert net.removeVM(first) and not folders[0].exists()
+    # The guest must power itself off: no forced stop.
+    with patch.object(first.process, 'terminate', side_effect=AssertionError('forced stop')):
+        assert net.removeVM(first) and not folders[0].exists()
     assert other.pexec('ping -n -c1 -W2 ' + peer.IP())[2] == 0
 finally:
     net.stop()

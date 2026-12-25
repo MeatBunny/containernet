@@ -260,7 +260,9 @@ def exercise(backend, second):
         assert not subprocess.check_output(['ovs-vsctl', 'list-ports', 's2']).strip()
         net.removeLink(net.addLink(vm, spare))
         guestLinks(net, vm, spare, host)
-        assert net.removeVM(other) and 'vm2' not in net
+        # The guest must power itself off: no forced stop.
+        with patch.object(other.process, 'terminate', side_effect=AssertionError('forced stop')):
+            assert net.removeVM(other) and 'vm2' not in net
         assert not Path(other.cgroupPath).exists() and Path(vm.cgroupPath).exists()
         vm.process.kill()
         vm.process.wait(timeout=5)
@@ -269,6 +271,11 @@ def exercise(backend, second):
             raise AssertionError('guest crash ignored')
         except RuntimeError as exc:
             assert 'exited' in str(exc)
+        print('== Boot the crashed guest again on the same link')
+        vm.shutdown()
+        vm.start()
+        folders.append(vm.directory)
+        assert net.ping([vm, host], timeout=2) == 0
     finally:
         net.stop()
         net.stop()

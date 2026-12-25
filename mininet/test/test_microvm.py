@@ -133,9 +133,12 @@ def testConvertedRoot( tmp_path, monkeypatch ):
 
 
 @pytest.mark.parametrize( 'reply', [ b'bad json\n', b'{}\n', b'null\n' ] )
-def testMalformedShutdown( tmp_path, reply ):
+def testMalformedShutdown( tmp_path, monkeypatch, reply ):
     "An invalid agent reply cannot prevent termination and disk release."
+    warn = Mock()
+    monkeypatch.setattr( 'mininet.vm.warn', warn, raising=False )
     vm = object.__new__( MicroVM )
+    vm.name = 'm1'
     vm.converted, vm.guestShell = True, '/run/cnet/bin/sh'
     vm.directory = tmp_path / 'vm'
     vm.directory.mkdir()
@@ -149,6 +152,8 @@ def testMalformedShutdown( tmp_path, reply ):
     process.terminate.assert_called_once()
     process.wait.assert_called_once()
     disk.close.assert_called_once()
+    warn.assert_called_once()
+    assert 'Invalid guest agent reply' in warn.call_args.args[ 0 ]
     assert vm.state == 'stopped' and not ( tmp_path / 'vm' ).exists()
 
 

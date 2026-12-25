@@ -60,15 +60,15 @@ inside the guest, read the guest's own process counters.
 Choose a trusted 64-bit UEFI image with virtio block and network drivers.
 Use a standalone raw or qcow2 file. Flatten backing chains before use.
 By default, each guest reads from that image and writes changes to its
-own temporary qcow2 overlay under `/var/tmp`. Several guests can share
-the same base image. Keep it in place and unchanged until they all stop.
-Containernet holds a shared lock to prevent a persistent VM from writing
-to the base, but other tools can ignore the lock.
+own temporary qcow2 overlay in `/var/lib/containernet/vms`. Several guests
+can share the same base image. Keep it in place and unchanged until they
+all stop. Containernet holds a shared lock to prevent a persistent VM
+from writing to the base, but other tools can ignore the lock.
 
 If you need to update the base while guests run, use `reflink=True`
 or pass `--reflink` to the example. Each guest gets an independent
 copy-on-write clone in the original format. The shared lock ends when
-cloning finishes. The image and `/var/tmp/containernet-vms` must be on
+cloning finishes. The image and `/var/lib/containernet/vms` must be on
 the same filesystem with reflink support. If cloning fails, startup
 stops without making a full copy.
 
@@ -118,7 +118,8 @@ finally:
 
 The node holds private network and PID namespaces. `net.start()` boots
 the VMs after the switch ports are ready. For a guest added while the
-lab is running, add its links and call `vm.start()`. Use
+lab is running, add its links and call `vm.start()`. After a failed boot
+or `vm.shutdown()`, `vm.start()` boots it again on the same links. Use
 `net.removeVM(vm)` to stop just that guest and remove its links.
 
 | Option | Behavior |
@@ -126,7 +127,7 @@ lab is running, add its links and call `vm.start()`. Use
 | `backend='cloud-hypervisor'` | Use `'qemu'` for direct QEMU/KVM. Both backends require KVM. |
 | `gui=False` | Set to `True` on QEMU to add VGA, a USB tablet and a private VNC socket. |
 | `cpus=2`, `memory=1024` | vCPUs and RAM in MiB per guest. |
-| `persistent=False` | Discard the overlay when the VM stops. Allow space under `/var/tmp` for each guest's writes. With `True`, take an exclusive lock and write directly to the supplied image. Keep a backup. |
+| `persistent=False` | Discard the overlay when the VM stops. Allow space under `/var/lib/containernet` for each guest's writes. With `True`, take an exclusive lock and write directly to the supplied image. Keep a backup. |
 | `reflink=False` | Set to `True` to use a disposable filesystem clone in place of the overlay. Incompatible with `persistent=True`. |
 | `seed=True` | Generate a NoCloud FAT disk labelled `cidata`. Pass a path for an existing raw seed disk, or `False` for none. |
 | `username`, `sshKeys` | Optional cloud-init user name and list of SSH public key strings. The node name becomes the guest hostname. |
@@ -515,10 +516,10 @@ disk. Disposable boots discard the new device settings.
   `qemu-ga -m vsock-listen -p 3:9000`. A guest waiting for DHCP can
   delay cloud-init.
 - Always call `net.stop()` in a finally block. It requests ACPI power
-  off, then terminates a guest that fails to exit. A forced stop may
-  require filesystem recovery on a persistent image. After interruption
-  run `sudo env PATH="$PATH" mn -c`, adding `--lab` and the id for a
-  named lab. Cleanup uses node namespaces and private ownership markers.
+  off, then terminates a guest that fails to exit and prints the reason.
+  A forced stop may require filesystem recovery on a persistent image.
+  After interruption run `sudo env PATH="$PATH" mn -c`, adding `--lab`
+  and the id for a named lab. Cleanup uses node namespaces and private ownership markers.
   It leaves the supplied source and seed disks in place.
 
 Maintainers should review upstream security fixes, deprecations and
