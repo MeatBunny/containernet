@@ -100,7 +100,7 @@ These are the same steps that `setup.sh` runs after you clone the repository. Us
 First, install Ansible and git:
 
 ```bash
-sudo apt-get install ansible git
+sudo apt-get update && sudo apt-get install ansible git
 ```
 
 Then clone the repository:
@@ -175,8 +175,6 @@ Then create the venv and run `pip install` as above. On Rocky Linux, the playboo
 
 Containernet can run inside a privileged Docker container. This setup is a nested Docker deployment: Containernet in a container starts the containers of the lab. This branch does not publish a ready-made image, so you build the image from your clone.
 
-**Attention:** The nested Docker deployment does not support resource limits for containers, for example CPU share limits. If you need these limits, use a direct installation.
-
 The image needs a private cgroup v2 namespace with a writable `/sys/fs/cgroup`. Keep Docker's private namespace setting or pass `--cgroupns=private`. Leave the machine's cgroup hierarchy outside the container. A plain host in the nested lab can use quotas or pinning only if its parent already provides the corresponding controller.
 
 The machine needs Docker. If its kernel module `openvswitch` is not loaded, the container loads it. Run this command in the directory of the clone to build the image:
@@ -204,8 +202,6 @@ Or start the container with a shell:
 ```bash
 sudo docker run --name containernet -it --rm --privileged --pid='host' --net='host' -v /var/run/docker.sock:/var/run/docker.sock containernet/containernet /bin/bash
 ```
-
-If the container takes a very long time to create controllers, add `--ulimit nofile=524288:524288` to the `docker run` command. This option lowers the limit of open files in the container. The cause of the delay is in `mnexec.c`: it closes each file descriptor that can be open, and in a container the limit of open files can be very high. The `nofile` value in the container does not have to match the value of your shell on the machine.
 
 ## Get started
 
@@ -398,7 +394,7 @@ In the lab without an id, two of these steps find their targets by name only, so
 - `mn -c` deletes each interface of the machine (in the root network namespace) in the default device group whose name has the form `<text>-eth<n>`, no matter which program created it.
 - `mn -c` kills each shell of the form `bash --norc -is mininet:<name>` whose name does not start with a lab id and a dot. This includes the shells of a plain Mininet on the same machine.
 
-`mn -c` does not restore the settings `net.ipv4.ip_forward` and `net.ipv6.conf.all.forwarding`, which `NAT` and `LinuxRouter` change. A normal stop with `net.stop()` restores these settings. After `mn -c` has removed the rules of a `NAT` that did not stop, the stop of the next `NAT` restores `net.ipv4.ip_forward` to its value at the start of that `NAT`.
+`mn -c` restores `net.ipv4.ip_forward` when it removes the last `NAT` of the machine, see [Changed behavior](#changed-behavior). It does not restore this setting and `net.ipv6.conf.all.forwarding` after a `LinuxRouter` in the root namespace that did not stop. A normal stop with `net.stop()` restores both.
 
 Versions before 4 did not mark their Open vSwitch bridges, so `mn -c` keeps them. To remove a bridge that such a version left, run `sudo ovs-vsctl del-br <bridge>`.
 
@@ -636,7 +632,7 @@ Some options help to run a container with systemd as its main process (PID 1):
 
 `shell` names the shell of the node in the container. The default is `bash`. `shell='sh'` uses a POSIX shell, for an image without `bash`. The section [Lab images without network tools](#lab-images-without-network-tools) has the details.
 
-By default, each container also gets an interface `eth0` on a Docker network, in addition to its lab links. `Containernet( dockerNetMode='none' )` gives `network_mode='none'` to each `addDocker()` call that sets no `network_mode` itself. Then the lab links are the only network of these containers. A `network_mode` that a host sets itself takes priority.
+By default, each container also gets an interface `eth0` on a Docker network, in addition to its lab links. `Containernet( dockerNetMode='none' )` gives `network_mode='none'` to each Docker host that sets no `network_mode` itself, also to one of a topology or of `addHost( ..., cls=Docker )`. Then the lab links are the only network of these containers. A `network_mode` that a host sets itself takes priority.
 
 ### Detached commands
 
@@ -667,7 +663,7 @@ for node in net.hosts + net.switches:
 
 ### Labs for scripts and AI agents
 
-`mn --detach` starts `mn` or a topology script as the systemd unit `containernet-lab-<id>` and returns when the lab is up. `mn --cmd '<line>'` runs one line of the CLI in the lab, prints its output and ends with the exit code of the line, also of a command in a node. The CLI command `state` prints the state of the lab as JSON. Each call has a time limit, so a script or an AI agent never waits for a lab without end. systemd keeps the log of the lab and runs the cleanup when the lab process ends without its stop. `mn --mcp` serves the same actions as MCP tools over stdin and stdout. [doc/automation.md](doc/automation.md) has the details.
+`mn --detach` starts `mn` or a topology script as the systemd unit `containernet-lab-<id>` and returns when the lab is up. `mn --cmd '<line>'` runs one line of the CLI in the lab, prints its output and ends with the exit code of the line, also of a command in a node. The CLI command `state` prints the state of the lab as JSON. Each line has a time limit from the moment it runs. A call waits without a limit while another line runs. systemd keeps the log of the lab and runs the cleanup when the lab process ends without its stop. `mn --mcp` serves the same actions as MCP tools over stdin and stdout. [doc/automation.md](doc/automation.md) has the details.
 
 ### Workload cgroups and CPU limits
 
@@ -850,8 +846,11 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - If a cleanup step fails, `net.stop()` still stops independent nodes, reports the failures together and keeps the lab id locked. After correcting the cause, call `net.stop()` again to finish the remaining work and release the lock.
 - `net.run()` and `net.interact()` call `net.stop()` even when a callback fails or the user interrupts it. A successful stop is final. You can call `stop()` again, but starting another lab or adding nodes or links requires a new network object.
 - The controllers write their logs to `/var/log/mininet`, for example `c0.log`. Version 3 wrote them to `/tmp`.
-- `mn` ends with exit code 1 after an error in the lab. Version 3 ended with exit code 0.
+- `mn` ends with exit code 1 after an error in the lab, with 130 after Ctrl-C in a start, in `--test` or in `--cmd`, and with 2 for an argument that it does not take. Version 3 ended with exit code 0.
 - When the switches do not connect to the controller within the time of `--twait`, `mn --test` says so, runs the test and ends with exit code 1. Version 3 then waited without a limit.
+- `cmd()` and `sendCmd()` raise `ValueError` for a command line of more than 4095 bytes. The terminal of the node drops the rest of such a line, so version 3 ran only a part of the command. Use `popen()`, `pexec()` or a script file.
+- In the CLI, a `#` starts a comment only at the start of a word outside quotes, as in a shell. Version 3 cut each line at its first `#`.
+- When a command at the prompt of the CLI fails with an exception, the CLI prints it and goes on. Version 3 left the CLI, and `mn` then stopped the lab.
 - `addDocker( ..., rm=True )` replaces an existing container only when the name and the Containernet labels match this lab.
 - A Docker host publishes no port on the machine by default. Give `publish_all_ports=True` for the old behavior. The section [New options of addDocker()](#new-options-of-adddocker) has an example.
 - A Docker host uses the parent cgroup of Docker. Version 3 used the fixed parent `mininetcgroup.slice`. The parameter `cgroup_parent` of `addDocker()` sets another parent.
@@ -881,7 +880,14 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - `mountCgroups()` is deprecated. A local workload now verifies cgroup v2 delegation and placement when it starts.
 - A start of xterms keeps the X11 tunnels and the cookie files of other labs. Version 3 removed them all.
 - A `NAT` refuses to start when an interface of another lab already has a route for an address range that overlaps its own. The message names the interface. Give the lab another range with `--ipbase` or `ipBase=`.
-- Host NATs share `/run/mininet-nat-forward`. It records the original `net.ipv4.ip_forward` value, the active NATs and the interfaces they added to the firewalld zone `trusted`. Both `net.stop()` and `mn -c` use this record. They leave pre-existing zone entries alone and restore forwarding when the last NAT is gone. If cleanup fails, retry it after fixing the reported problem. The record survives the lab process and is removed after the last successful cleanup.
+- The host NATs of one network namespace share a record `/run/mininet-nat-forward-<n>`, where `<n>` is the number of the namespace. It records the original `net.ipv4.ip_forward` value, the active NATs and the interfaces they added to the firewalld zone `trusted`. Both `net.stop()` and `mn -c` use this record. They leave pre-existing zone entries alone and restore forwarding when the last NAT is gone. If cleanup fails, retry it after fixing the reported problem. The record survives the lab process and is removed after the last successful cleanup. A record `/run/mininet-nat-forward` that a crashed lab of an earlier beta left is not read. Set `net.ipv4.ip_forward` back yourself in that case.
+- The locks of the labs and of the `NAT` nodes are files in `/run` that only root can open, `containernet-lab-<id>.lock` and `mininet-nat.lock`. Other users cannot block a start or a cleanup any more. An empty lock file stays until the next boot.
+- The files of integrated VMs are in `/var/lib/containernet/vms`. Earlier betas used `/var/tmp/containernet-vms`, and `mn -c` cleans up both. With `reflink=True`, the image must be on the filesystem of the new directory.
+- A forced stop of an integrated VM prints a warning with the reason. An integrated VM is stopped by force when its guest does not power off.
+- A plain interface that was down before `addExternal()` goes down again when it leaves the lab. Before, it stayed up.
+- The OpenFlow port of a switch, from 6654 on with `mn` or from `listenPort=` on in a script, listens only on `127.0.0.1`. Version 3 opened it on all addresses of the machine.
+- The stop of a switch deletes the interfaces of its links and leaves a device that a script added with `Intf()`. Version 3 chose by name, so it also deleted a device whose name held the name of the switch.
+- `dockerNetMode` of `Containernet` applies to each Docker host that sets no `network_mode` itself, also from a topology. Earlier betas applied it only to `addDocker()`.
 - `py` and `px` in the CLI report an exception at the log level `error`, so that `mn --cmd` ends with exit code 1. Version 3 reported it at the level `output`. With `mn -v warning` or `-v error`, the text now shows.
 - A script that gives `Mininet()` or `Containernet()` no `lab=` takes the lab id from the environment variable `CONTAINERNET_LAB`. Without the variable, the lab has no id, as before. `lab=''` gives a lab without an id also with the variable.
 - The CLI has the new command `state`. At the prompt, it hides a node with the name `state`, as the commands `net` and `time` hide a node with their names. `py state.cmd( '<command>' )` still reaches such a node.
@@ -893,7 +899,6 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - `addExternal()` requires an `OVSSwitch` and provides network access only. Use the external VM's own manager for power and console access.
 - The examples `vmnet.py` and `compose_network/lab.py` use IPv4 only. [doc/internetinabox.md](doc/internetinabox.md) describes a lab with IPv4 and IPv6. [doc/compose-networks.md](doc/compose-networks.md) lists the limits of a Compose network in a lab.
 - The OpenWrt router in `examples/internetinabox.py` always needs x86-64 with KVM. The example uses plain Linux bridges by default. The option `--libvirt` needs libvirt, which the install does not bring.
-- The nested Docker deployment does not support resource limits for containers.
 - With `shell='sh'` and BusyBox ash, as in Alpine and OpenWrt images, `cmd()` can hang when a background command of the host ends at the moment ash prints its prompt: ash then prints no prompt. After a `kill` of such a command, this happened up to about once in 100 times. End a background command with `kill <pid>; wait <pid> 2>/dev/null` in one command, or use an image with bash or dash.
 - Several labs on one machine, see [Several labs on one machine](#several-labs-on-one-machine):
   - Only one `mn` without an id runs at a time. Separate unnamed Python networks have separate cgroups but share the names of other resources. `mn -c` covers all unnamed networks. Give labs distinct ids for separate cleanup.
