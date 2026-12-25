@@ -174,6 +174,7 @@ class Mininet:
         self.terms = []  # list of spawned xterm processes
         self.stopped = False
         self._finished = set()
+        self._natRoutes = {}  # host to the default route that addNAT() gives it
 
         Mininet.init()  # Initialize Mininet if necessary
 
@@ -398,7 +399,8 @@ class Mininet:
            connect: switch to connect to | True (s1) | None
            inNamespace: create in a network namespace
            params: other NAT node params, notably:
-               ip: used as default gateway address"""
+               ip: used as default gateway address
+           A host with its own defaultRoute keeps it"""
         if connect:
             for host in self.hosts:
                 if isinstance( host, VM ):
@@ -413,17 +415,22 @@ class Mininet:
             # Connect the nat to the switch
             self.addLink( nat, connect )
             # Set the default route on hosts
-            natIP = nat.params[ 'ip' ].split('/')[ 0 ]
+            route = 'via ' + nat.params[ 'ip' ].split('/')[ 0 ]
             for host in self.hosts:
-                if host is nat or not host.inNamespace:
+                # A defaultRoute= of the user stays, the route of an earlier NAT does not
+                own = host.params.get( 'defaultRoute' ) and host not in self._natRoutes
+                if host is nat or not host.inNamespace or own:
                     continue
+                self._natRoutes[ host ] = route
+                # Else build() sets the route after the address
                 if self.built:
-                    host.setDefaultRoute( 'via %s' % natIP )
-                else:
-                    # The host has no address yet: build() sets the
-                    # route after the address
-                    host.params[ 'defaultRoute' ] = 'via %s' % natIP
+                    self._setNatRoute( host )
         return nat
+
+    def _setNatRoute( self, host ):
+        "Set the route to the NAT now and in each later configDefault()"
+        host.params[ 'defaultRoute' ] = self._natRoutes[ host ]
+        host.setDefaultRoute( self._natRoutes[ host ] )
 
     # BL: We now have four ways to look up nodes
     # This may (should?) be cleaned up in the future.
@@ -601,6 +608,8 @@ class Mininet:
             else:
                 # Don't configure nonexistent intf
                 host.configDefault( ip=None, mac=None )
+            if host in self._natRoutes:
+                self._setNatRoute( host )
             # You're low priority, dude!
             # BL: do we want to do this here or not?
             # May not make sense if we have CPU lmiting...

@@ -149,7 +149,7 @@ def exercise(backend, second):
     try:
         vm = net.addVM('vm1', image, ip='10.0.0.1/24', mac=mac, backend=backend, gui=backend == 'qemu')
         options = {} if second == 'cloud-hypervisor' else dict(backend=second)
-        other = net.addVM('vm2', image, ip='10.0.0.2/24', **options)
+        other = net.addVM('vm2', image, ip='10.0.0.2/24', defaultRoute='via 10.0.0.4', **options)
         assert other.backend == second
         peer = net.addDocker('d1', dimage='containernet_example:debian13', ip='10.0.0.3/24')
         host = net.addHost('h1', ip='10.0.0.4/24')
@@ -161,6 +161,7 @@ def exercise(backend, second):
         nat = net.addNAT(inNamespace=True, ip='10.0.0.5/24')
         net.start()
         assert f'default via {nat.IP()} ' in vm.cmd('ip route show default')
+        assert 'default via 10.0.0.4 ' in other.cmd('ip route show default')
         vm.setDefaultRoute('via 10.0.0.4')
         assert 'default via 10.0.0.4 ' in vm.cmd('ip route show default')
         assert not vm.netCmd('ip route show default')

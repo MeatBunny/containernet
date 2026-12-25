@@ -857,6 +857,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - A Docker host uses the parent cgroup of Docker. Version 3 used the fixed parent `mininetcgroup.slice`. The parameter `cgroup_parent` of `addDocker()` sets another parent.
 - A host can use the IPv6 address of `ip=` or `setIP()` at once. Linux no longer checks first whether another host has the same address, so it does not report such a mistake. In version 3, such an address was ready 1 to 2 seconds later. This does not apply to VMs.
 - When Linux refuses the default route of a host, for example because no link of the host reaches the gateway, Containernet prints an error with the name of the host and goes on. The host keeps the default route that it had. Version 3 printed nothing and removed that route.
+- `net.addNAT()` keeps the default route of a host that has its own `defaultRoute=`. Version 3 replaced it with the route to the NAT.
 - A failed pull of an image raises `docker.errors.APIError`. Version 3 ignored the error.
 - `retry()` of `mininet.util` raises an exception when the last try fails. Version 3 ended the program with `exit( 1 )`.
 - `pip install .` installs only `docker` as a run-time dependency.

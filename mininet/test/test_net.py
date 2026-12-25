@@ -130,6 +130,19 @@ class testNet( unittest.TestCase ):
                 net.stop()
         self.assertEqual( ( intf[ 'ip' ], intf[ 'prefixLen' ] ), ( '10.0.0.1', 24 ) )
 
+    def testNatUnreachableVM( self ):
+        "A VM outside the range of the NAT does not get a gateway that stops its boot"
+        net = Containernet( switch=OVSBridge, controller=None )
+        with tempfile.NamedTemporaryFile() as image:
+            try:
+                self.vmLab( net, image.name )
+                natIP = net.addNAT( inNamespace=True ).params[ 'ip' ].split( '/' )[ 0 ]
+                net.build()
+                gateways = [ net[ name ].gateway for name in ( 'vm1', 'vm2' ) ]
+            finally:
+                net.stop()
+        self.assertEqual( [ g and str( g ) for g in gateways ], [ natIP, None ] )
+
     def testForeignRemoval( self ):
         "A node or link of another lab stays intact, even with the same names."
         left = Mininet( lab='ab', controller=None )
@@ -201,6 +214,73 @@ class testNet( unittest.TestCase ):
         natIP = nat.IP()
         net.stop()
         self.assertIn( 'default via %s ' % natIP, route )
+
+    def testNatUnreachable( self ):
+        """addNAT() before and after start() leaves the route of the hosts
+           alone that cannot reach the NAT, and names them"""
+        for early in True, False:
+            with self.subTest( early=early ):
+                net = Containernet( switch=OVSBridge, controller=None,
+                                    ipBase='198.18.6.0/24' )
+                try:
+                    alone = net.addHost( 'alone' )
+                    docker = net.addDocker( 'd1', dimage='containernet_example:debian13' )
+                    other = net.addHost( 'other', ip='192.0.2.2/24',
+                                         defaultRoute='via 192.0.2.1' )
+                    far = net.addHost( 'far', ip='192.0.2.3/24' )
+                    h1 = net.addHost( 'h1' )
+                    s1 = net.addSwitch( 's1' )
+                    net.addLink( other, s1 )
+                    net.addLink( far, s1 )
+                    if not early:
+                        net.addLink( h1, s1 )
+                        net.start()
+                    with self.assertLogs( 'mininet', 'WARNING' ) as logs:
+                        nat = net.addNAT()
+                        if early:
+                            # A link that comes after the NAT counts too
+                            net.addLink( h1, s1 )
+                            net.start()
+                        else:
+                            nat.configDefault()
+                    show = 'ip -color=never route show default'
+                    routes = { h.name: h.netCmd( show ) for h in ( alone, docker, other, far, h1 ) }
+                    natIP = nat.IP()
+                finally:
+                    net.stop()
+                self.assertEqual( routes[ 'alone' ], '' )
+                self.assertEqual( routes[ 'far' ], '' )
+                self.assertRegex( routes[ 'd1' ], ' dev eth0' )
+                self.assertIn( 'via 192.0.2.1 ', routes[ 'other' ] )
+                self.assertIn( 'via %s ' % natIP, routes[ 'h1' ] )
+                for name in 'alone', 'd1', 'far':
+                    self.assertIn( name, ''.join( logs.output ) )
+
+    def testNatKeepsRoute( self ):
+        """addNAT() before and after start() keeps the defaultRoute= of a
+           host. The other hosts get the last NAT"""
+        for early in True, False:
+            with self.subTest( early=early ):
+                net = Mininet( switch=OVSBridge, controller=None )
+                try:
+                    hosts = [ net.addHost( 'own', defaultRoute='via 10.0.0.99' ),
+                              net.addHost( 'h1' ) ]
+                    s1 = net.addSwitch( 's1' )
+                    for host in hosts:
+                        net.addLink( host, s1 )
+                    if not early:
+                        net.start()
+                    for name in 'nat0', 'nat1':
+                        nat = net.addNAT( name, inNamespace=True )
+                    if early:
+                        net.start()
+                    routes = [ host.cmd( 'ip -color=never route show default' )
+                               for host in hosts ]
+                finally:
+                    net.stop()
+                self.assertIn( 'default via 10.0.0.99 ', routes[ 0 ] )
+                self.assertIn( 'default via %s ' % nat.params[ 'ip' ].split( '/' )[ 0 ],
+                               routes[ 1 ] )
 
     def testCleanupOption( self ):
         "Refuse the old no-op before taking the lab lock"
