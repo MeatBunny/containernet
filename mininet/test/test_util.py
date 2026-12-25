@@ -3,7 +3,10 @@
 """Test helper functions of mininet.util and mininet.term that need no
    network."""
 
+import os
 import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -41,7 +44,7 @@ class testRetry( unittest.TestCase ):
 
 
 class testLimits( unittest.TestCase ):
-    "Test the limits of the machine"
+    "Test the limits and the CPU count of the machine"
 
     def testTCPBuffers( self ):
         "fixLimits() raises each field of the TCP buffer sizes and lowers none"
@@ -54,6 +57,20 @@ class testLimits( unittest.TestCase ):
                     path.write_text( before )
                     fixLimits()
                     self.assertEqual( path.read_text().split(), after.split() )
+
+    def testNumCores( self ):
+        "The model name of a kvm64 CPU also has the word processor"
+        with tempfile.NamedTemporaryFile( 'w' ) as cpuinfo:
+            for cpu in range( os.cpu_count() ):
+                cpuinfo.write( 'processor\t: %d\n'
+                               'model name\t: Common KVM processor\n\n' % cpu )
+            cpuinfo.flush()
+            out = subprocess.check_output(
+                [ 'unshare', '-m', 'sh', '-c',
+                  'mount --bind "$0" /proc/cpuinfo && exec "$1" -c "$2"',
+                  cpuinfo.name, sys.executable,
+                  'from mininet.util import numCores; print( numCores() )' ] )
+        self.assertEqual( int( out ), os.cpu_count() )
 
 
 class testIpAdd( unittest.TestCase ):

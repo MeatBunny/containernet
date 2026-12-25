@@ -644,14 +644,8 @@ def naturalSeq( t ):
     return [ natural( x ) for x in t ]
 
 def numCores():
-    "Returns number of CPU cores based on /proc/cpuinfo"
-    if hasattr( numCores, 'ncores' ):
-        return numCores.ncores
-    try:
-        numCores.ncores = int( quietRun('grep -c processor /proc/cpuinfo') )
-    except ValueError:
-        return 0
-    return numCores.ncores
+    "Returns number of CPU cores"
+    return os.cpu_count()
 
 def irange(start, end):
     """Inclusive range from start to end (vs. Python insanity.)
