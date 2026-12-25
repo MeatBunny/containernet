@@ -318,8 +318,7 @@ class MininetRunner:
 
         # We don't accept extra arguments after the options
         if self.args and not self.options.detach:
-            opts.print_help()
-            exit()
+            opts.error( 'unexpected argument: ' + self.args[ 0 ] )
 
     def setup( self ):
         "Setup and validate environment."

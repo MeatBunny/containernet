@@ -161,10 +161,12 @@ class testMn( unittest.TestCase ):
 
     def testDetachArgs( self ):
         """mn --detach refuses --test, and an argument without --detach
-           still prints the help"""
+           is an error, also after a line of --cmd without quotes"""
         out = mn( '--detach', '--test', 'pingall', status=1 )
         self.assertIn( '--detach runs the CLI, not --test', out )
-        self.assertIn( 'Usage: mn', mn( 'extra' ) )
+        self.assertIn( 'Usage: mn', mn( 'extra', status=2 ) )
+        out = mn( '--lab', 'zz', '--cmd', 'h1', 'ping', 'h2', status=2 )
+        self.assertIn( 'unexpected argument: ping', out )
 
     def testInterrupt( self ):
         "Ctrl-C during the start ends mn with 130, not with 0"
