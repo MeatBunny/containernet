@@ -972,8 +972,9 @@ class Mininet:
                    pingOutput )
             return errorTuple
         sent, received = int( m.group( 1 ) ), int( m.group( 2 ) )
-        r = r'rtt min/avg/max/mdev = '
-        r += r'(\d+\.\d+)/(\d+\.\d+)/(\d+\.\d+)/(\d+\.\d+) ms'
+        # The ping of BusyBox: round-trip min/avg/max = 0.1/0.1/0.1 ms
+        r = r'(?:rtt|round-trip) min/avg/max(?:/mdev)? = '
+        r += r'(\d+\.\d+)/(\d+\.\d+)/(\d+\.\d+)(?:/(\d+\.\d+))? ms'
         m = re.search( r, pingOutput )
         if m is None:
             if received == 0:
@@ -984,7 +985,7 @@ class Mininet:
         rttmin = float( m.group( 1 ) )
         rttavg = float( m.group( 2 ) )
         rttmax = float( m.group( 3 ) )
-        rttdev = float( m.group( 4 ) )
+        rttdev = float( m.group( 4 ) or 0 )
         return sent, received, rttmin, rttavg, rttmax, rttdev
 
     def pingFull( self, hosts=None, timeout=None, manualdestip=None ):

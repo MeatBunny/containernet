@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from mininet.clean import cleanup
 from mininet.link import Link
-from mininet.net import Mininet
+from mininet.net import Containernet, Mininet
 from mininet.node import Host, OVSBridge, RemoteController
 from mininet.topo import SingleSwitchTopo
 from mininet.util import errFail, numCores, quietRun, waitListening
@@ -92,6 +92,22 @@ class testNet( unittest.TestCase ):
         lab = net[ 'c0' ].lab
         net.stop()
         self.assertEqual( lab, 'ab' )
+
+    def testPingFullBusyBox( self ):
+        "pingFull() reads the summary of the BusyBox ping"
+        net = Containernet( controller=None )
+        try:
+            hosts = [ net.addDocker( name, dimage='alpine:latest', shell='sh',
+                                     network_mode='none' )
+                      for name in ( 'd1', 'd2' ) ]
+            net.addLink( *hosts )
+            net.start()
+            results = [ result for _src, _dst, result in net.pingFull() ]
+        finally:
+            net.stop()
+        for sent, received, low, avg, high, dev in results:
+            self.assertEqual( ( sent, received, dev ), ( 1, 1, 0 ) )
+            self.assertTrue( 0 < low <= avg <= high )
 
     def testForeignRemoval( self ):
         "A node or link of another lab stays intact, even with the same names."
