@@ -1,5 +1,6 @@
 """Test the image and the container settings of Docker hosts: a failed
-   pull raises, a host without limits gets no update call, a host
+   pull raises, one that a registry refuses for a moment is tried again,
+   a host without limits gets no update call, a host
    publishes no port on the addresses of the host by default, the stop
    signal reaches the main process of a container, security_opt and
    cap_add reach the container, rm=True removes only the container of
@@ -14,9 +15,11 @@ import signal
 import tempfile
 import time
 import unittest
+from itertools import count
 from unittest import mock
 
 import docker
+import requests
 
 from mininet.clean import cleanup
 from mininet.net import Containernet
@@ -29,6 +32,14 @@ CMDFILE = ( b'FROM containernet_example:debian13\n'
             b'CMD ["sh", "-c", "echo \'daemon off;\' > /tmp/cmd.out"]\n' )
 # The same command as ENTRYPOINT, which leaves the image without a CMD
 ENTRYFILE = CMDFILE.replace( b'CMD', b'ENTRYPOINT' )
+# What Docker says when Docker Hub limits the rate, with its own status 500
+REFUSED = ( 'failed to resolve reference "docker.io/library/cn:1": unexpected '
+            'status from HEAD request to https://registry-1.docker.io/v2/'
+            'library/cn/manifests/1: 429 Too Many Requests' )
+# What it says when Docker Hub refuses a layer, in a progress line
+LIMIT = ( 'error from registry: You have reached your unauthenticated pull rate '
+          'limit. Sign in for a higher limit: '
+          'https://www.docker.com/increase-rate-limit' )
 
 
 class testDockerImage( unittest.TestCase ):
@@ -58,6 +69,161 @@ class testDockerImage( unittest.TestCase ):
         # No registry listens on port 1, so the pull must fail
         with self.assertRaises( docker.errors.APIError ):
             d._check_image_exists( 'localhost:1/cn-missing:none', True )
+
+    def testPullBreaks( self ):
+        "A pull that fails after its start raises the message of the engine"
+        d = Docker.__new__( Docker )
+        d.d_client = docker.from_env()
+        d.dcli = d.d_client.api
+        with mock.patch.object( docker.APIClient, 'pull', return_value=iter( [
+                { 'status': 'Pulling from cn-missing' },
+                { 'error': 'no space left on device' } ] ) ):
+            with self.assertRaisesRegex( docker.errors.APIError,
+                                         'no space left on device' ):
+                d._check_image_exists( 'localhost:1/cn-missing:none', True )
+
+    def pull( self, *answers, image='cn:1', took=0 ):
+        """Pull a missing image from an engine with these answers, each a
+           list of progress lines or ( status, text ) of an error
+           took: the seconds of each request
+           returns: the error or None, the number of requests, the waits,
+           the warnings"""
+        def engineError( status, text ):
+            response = requests.Response()
+            response.status_code = status
+            response.url = 'http+docker://localhost/images/create?fromImage=' + image
+            return docker.errors.APIError( text, response, text )
+
+        d = Docker.__new__( Docker )
+        d.d_client = mock.Mock()
+        d.d_client.images.get.side_effect = docker.errors.ImageNotFound( 'cn' )
+        d.dcli = d.d_client.api
+        d.dcli.pull.side_effect = [ a if isinstance( a, list ) else
+                                    engineError( *a ) for a in answers ]
+        failure = None
+        with mock.patch( 'mininet.node.sleep' ) as sleep, \
+                mock.patch( 'mininet.node.monotonic',
+                            side_effect=count( 0, took ) ), \
+                self.assertLogs( 'mininet', level='INFO' ) as logs:
+            try:
+                self.assertTrue( d._check_image_exists( image, True ) )
+            except docker.errors.APIError as exc:
+                failure = exc
+        return ( failure, d.dcli.pull.call_count,
+                 [ c.args[ 0 ] for c in sleep.call_args_list ],
+                 [ r.getMessage() for r in logs.records
+                   if r.levelname == 'WARNING' ] )
+
+    def testPullRetry( self ):
+        "A pull that the registry refuses twice succeeds with the third try"
+        failure, requested, waits, lines = self.pull(
+            ( 500, REFUSED ),
+            [ { 'status': 'Pulling from library/cn' },
+              { 'error': 'received unexpected HTTP status: '
+                         '503 Service Unavailable' } ],
+            [ { 'status': 'Pull complete' } ] )
+        self.assertIsNone( failure )
+        self.assertEqual( ( requested, waits ), ( 3, [ 10, 30 ] ) )
+        self.assertEqual( len( lines ), 2, lines )
+        for line, reason, wait in zip( lines, ( '429', '503' ),
+                                       ( '10 s', '30 s' ) ):
+            self.assertEqual( line.count( '\n' ), 1, line )
+            for text in 'cn:1', reason, wait:
+                self.assertIn( text, line )
+
+    def testPullRefusedAlways( self ):
+        "The third refusal ends the pull with its error"
+        failure, requested, waits, _lines = self.pull(
+            ( 500, REFUSED ), ( 500, REFUSED ), ( 500, 'last: ' + REFUSED ) )
+        self.assertIn( 'last: ', str( failure ) )
+        self.assertEqual( ( requested, waits ), ( 3, [ 10, 30 ] ) )
+
+    def testPullLayer( self ):
+        "The status of a refused layer is in its progress line, not in the text"
+        for code, tries in ( 429, 2 ), ( 403, 1 ):
+            failure, requested, _waits, _lines = self.pull(
+                [ { 'status': 'Pulling from library/cn' },
+                  { 'error': LIMIT, 'errorDetail': { 'code': code, 'message': LIMIT } } ],
+                [ { 'status': 'Pull complete' } ] )
+            self.assertEqual( str( failure ), 'None' if tries == 2 else LIMIT )
+            self.assertEqual( requested, tries )
+        self.assertEqual( str( self.pull( [ { 'error': LIMIT, 'errorDetail': None } ] )[ 0 ] ), LIMIT )
+
+    def testPullSlow( self ):
+        "Podman repeats a request itself: a refusal after 123 s is the last one"
+        for took, tries in ( 33, 3 ), ( 123, 1 ):
+            failure, requested, _waits, _lines = self.pull(
+                *[ ( 500, REFUSED ) ] * 3, took=took )
+            self.assertIn( '429', str( failure ) )
+            self.assertEqual( requested, tries )
+
+    def testPullTemporary( self ):
+        "Which errors of Docker and Podman get a second try, and which none"
+        for again, status, text in (
+                ( True, 429, 'too many requests' ),
+                ( True, 500, 'toomanyrequests: You have reached your pull '
+                             'rate limit' ),
+                ( True, 500, 'too many requests to registry' ),
+                ( True, 500, 'error parsing HTTP 429 response body: invalid '
+                             "character 'T'" ),
+                ( True, 500, 'received unexpected HTTP status: '
+                             '502 Bad Gateway' ),
+                ( True, 500, 'net/http: TLS handshake timeout' ),
+                ( True, 500, 'dial tcp 192.0.2.1:443: i/o timeout' ),
+                ( True, 500, 'dial tcp 192.0.2.1:443: connect: connection '
+                             'timed out' ),
+                ( True, 500, 'read: connection reset by peer' ),
+                ( True, 500, 'net/http: request canceled (Client.Timeout '
+                             'exceeded while awaiting headers)' ),
+                ( True, 500, 'context deadline exceeded' ),
+                ( True, 500, 'unexpected EOF' ),
+                ( True, 500, 'EOF' ),
+                ( True, 500, 'Head "https://192.0.2.1/v2/cn/manifests/1": EOF' ),
+                ( True, 500, 'http: server closed idle connection' ),
+                ( True, 500, 'write tcp 192.0.2.2:40000->192.0.2.1:443: '
+                             'write: broken pipe' ),
+                ( False, 400, 'invalid reference format' ),
+                ( False, 403, REFUSED ),
+                ( False, 404, 'pull access denied for cn, repository does '
+                              'not exist' ),
+                ( False, 500, 'error from registry: denied\ndenied' ),
+                ( False, 500, 'dial tcp 127.0.0.1:5000: connect: '
+                              'connection refused' ),
+                ( False, 500, 'dial tcp: lookup registry.example: '
+                              'no such host' ),
+                ( False, 500, 'dial tcp 192.0.2.1:443: connect: '
+                              'no route to host' ),
+                ( False, 500, 'write |1: broken pipe' ),
+                ( False, 500, 'no space left on device' ) ):
+            with self.subTest( status=status, text=text ):
+                failure, requested, waits, lines = self.pull(
+                    ( status, text ), [ { 'status': 'Pull complete' } ] )
+                if again:
+                    self.assertIsNone( failure )
+                    self.assertEqual( requested, 2 )
+                else:
+                    self.assertIn( text, str( failure ) )
+                    self.assertEqual( ( requested, waits, lines ),
+                                      ( 1, [], [] ) )
+
+    def testPullNames( self ):
+        "The name of an image does not make an error temporary or permanent"
+        for image in ( 'localhost:5000/timeout-test:1', 'timeout', 'cn:timeout',
+                       'eof', 'cn:EOF', 'toomanyrequests', 'cn:429' ):
+            name, _sep, tag = image.rpartition( ':' )
+            for again, text in (
+                    ( False, 'failed to resolve reference "docker.io/library/'
+                             '%s": connect: connection refused' % image ),
+                    ( False, 'initializing source docker://%s: reading '
+                             'manifest %s in %s: connect: connection refused'
+                             % ( image, tag, name ) ),
+                    ( True, 'initializing source docker://%s: dial tcp '
+                            '192.0.2.1:443: i/o timeout' % image ) ):
+                with self.subTest( image=image, text=text ):
+                    _failure, requested, _waits, _lines = self.pull(
+                        ( 500, text ), [ { 'status': 'Pull complete' } ],
+                        image=image )
+                    self.assertEqual( requested, 2 if again else 1 )
 
     def testCpus( self ):
         "cpus= takes a fraction of a CPU"

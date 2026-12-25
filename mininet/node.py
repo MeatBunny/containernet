@@ -52,7 +52,7 @@ from math import isfinite
 from re import findall
 from subprocess import Popen, PIPE, TimeoutExpired
 from sys import exit  # pylint: disable=redefined-builtin
-from time import sleep
+from time import monotonic, sleep
 
 from mininet.log import info, error, warn, debug
 from mininet import cgroup
@@ -1082,6 +1082,22 @@ class Docker ( Host ):
     # version, which takes seconds with Podman
     client = None
 
+    # The seconds before each new try of a pull that failed for the moment
+    PULLWAITS = ( 10, 30 )
+    # No new try after this many seconds: Podman itself repeats a request after
+    # a 429 for up to 2 minutes
+    PULLTIME = 100
+    # The registry answered 429 or 5xx, did not answer in time, or closed or
+    # reset the connection. Docker and Podman give these errors their own status
+    # 500, so the status of the registry is only in the text. The text names the
+    # image too: each word here stands beside a space, which no image name has.
+    TEMPORARY = re.compile( r'(: |HTTP )(429|5\d\d)\b|too many requests|'
+                            r'(^|: )toomanyrequests: |(i/o|handshake) timeout|'
+                            r'timeout (awaiting|exceeded)| timed out|'
+                            r'deadline exceeded|connection reset|'
+                            r'server closed idle connection|write: broken pipe|'
+                            r'(^|: |unexpected )EOF\b', re.IGNORECASE )
+
     def __init__(self, name, dimage=None, dcmd=None, build_params={},
                  shell='bash', **kwargs):
         """
@@ -1731,8 +1747,10 @@ class Docker ( Host ):
 
     def _check_image_exists(self, imagename=None, pullImage=False, _id=None):
         """Return True if the image imagename (or the image ID _id) exists.
-           pullImage: pull a missing image. A failed pull raises
-           docker.errors.APIError."""
+           pullImage: pull a missing image. A pull that the registry
+           refuses for the moment is tried again after each of PULLWAITS,
+           for PULLTIME seconds at most.
+           A failed pull raises docker.errors.APIError."""
         image = _id or imagename
         try:
             self.d_client.images.get(image)
@@ -1742,7 +1760,28 @@ class Docker ( Host ):
                 return False
         info('*** Image "%s" not found. Pulling it, this can take some '
              'minutes...\n' % image)
-        self.d_client.images.pull(image)
+        start = monotonic()
+        for wait in self.PULLWAITS + (None,):
+            status = None
+            try:
+                # images.pull() hides an error that comes after the first progress line
+                for line in self.dcli.pull(image, stream=True, decode=True):
+                    if 'error' in line:
+                        # The answer of the engine has status 200 by now
+                        status = (line.get('errorDetail') or {}).get('code')
+                        raise docker.errors.APIError(line['error'])
+                break
+            except docker.errors.APIError as exc:
+                # Not str(exc), which has the URL with the image
+                text = ' '.join(str(exc.explanation or exc).split())
+                # A status 4xx of the engine comes from the registry
+                again = (429 in (exc.status_code, status) or
+                         not exc.is_client_error() and self.TEMPORARY.search(text))
+                if wait is None or not again or monotonic() - start > self.PULLTIME:
+                    raise
+                warn('*** Pull of "%s" failed: %s. Next try in %d s\n'
+                     % (image, text, wait))
+                sleep(wait)
         info('*** Download of "%s" successful\n' % image)
         return True
 
