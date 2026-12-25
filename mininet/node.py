@@ -2351,9 +2351,7 @@ class Controller( Node ):
                   port=None, protocol='tcp', verbose=False, **params ):
         """port: the listen port, by default defaultPort()"""
         self.command = command
-        self.cargs = cargs
-        if verbose:
-            cargs = '-v ' + cargs
+        self.cargs = '-v ' + cargs if verbose else cargs
         self.cdir = cdir
         # Accept 'ip:port' syntax as shorthand
         if ':' in ip:

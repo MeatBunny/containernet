@@ -223,6 +223,18 @@ class testNodes( unittest.TestCase ):
         self.assertEqual( c0.port, 6653 )
         warn.assert_called_once()
 
+    def testControllerVerbose( self ):
+        "Controller( verbose=True ) starts the program with -v"
+        c0 = Controller( 'c0', port=16699, verbose=True )
+        try:
+            c0.start()
+            self.assertTrue( waitListening( server='127.0.0.1', port=16699,
+                                            timeout=10 ) )
+            self.assertEqual( subprocess.call( [
+                'pgrep', '-x', '-f', 'ovs-testcontroller -v ptcp:16699' ] ), 0 )
+        finally:
+            c0.terminate()
+
     def testConnectedAtOnce( self ):
         """waitConnected() returns as soon as ovs-vswitchd has the TCP
            connections to the controller, and a ping works at once"""
