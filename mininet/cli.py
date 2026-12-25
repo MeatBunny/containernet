@@ -588,7 +588,12 @@ class CLI( Cmd ):
                     rest += ' ; printf "\\004%d\\012" $?'
             # Run cmd on node. A Docker host whose container does not run
             # sends nothing and prints an error line: nothing to wait for.
-            node.sendCmd( rest )
+            try:
+                node.sendCmd( rest )
+            except ValueError as exc:
+                error( 'ValueError: %s\n' % exc )
+                self.exitCode = 1
+                return
             if node.waiting:
                 self.waitForNode( node )
                 if self.serving:

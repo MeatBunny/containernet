@@ -93,6 +93,14 @@ def testBinaryOutput( host ):
     assert host.pexec( printf ) == errRun( printf ) == ( '\ufffd', '\ufffd', 0 )
 
 
+def testLongLine( host ):
+    "The terminal of the shell takes 4095 bytes a line and drops the rest."
+    for text in 'x' * 4091, '\u00e9' * 2046:
+        with pytest.raises( ValueError, match='4095' ):
+            host.cmd( 'echo', text )
+    assert host.cmd( 'echo', 'x' * 4090 ) == 'x' * 4090 + '\r\n'
+
+
 def testNodeRegistration():
     net = Containernet( controller=None, ipBase='192.0.2.0/30' )
     try:

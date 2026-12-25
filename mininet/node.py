@@ -529,6 +529,10 @@ class Node:
         elif printPid and not isShellBuiltin( cmd ):
             cmd = 'mnexec -p ' + cmd
         # info('execute cmd: {0}'.format(cmd))
+        # The terminal drops the rest of a longer line, with a closing quote.
+        if max( map( len, cmd.encode().split( b'\n' ) ) ) > 4095:
+            raise ValueError( '%s: a command line has more than 4095 bytes. '
+                              'Use popen(), pexec() or a script file' % self.name )
         self.write( cmd + '\n' )
         self.lastPid = None
         self.waiting = True

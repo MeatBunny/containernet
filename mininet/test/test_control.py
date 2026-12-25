@@ -117,6 +117,16 @@ class testState( unittest.TestCase ):
         self.assertRegex( out, 'error reading file .*No such file' )
         self.assertIn( '42\n43\n', out )
 
+    def testRefusedLine( self ):
+        "A line that a node refuses is an error, and the script goes on"
+        from unittest.mock import patch
+        net = Containernet( controller=None )
+        self.addCleanup( net.stop )
+        h1 = net.addHost( 'h1' )
+        with patch.object( h1, 'sendCmd', side_effect=ValueError( 'too long' ) ):
+            out = self.cli( net, 'h1 true\npy 43\n' )
+        self.assertIn( 'ValueError: too long\n43\n', out )
+
     def testState( self ):
         """state gives the nodes, their kinds, the live address and state
            of each interface, the links and the peers"""
