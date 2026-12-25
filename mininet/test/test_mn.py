@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from importlib.metadata import version
 
+import pexpect
+
 import mininet.cli
 from mininet.clean import cleanup
 
@@ -175,6 +177,35 @@ class testMn( unittest.TestCase ):
         "The examples of the module text of the CLI show its prompt"
         self.assertIn( 'containernet> h2 ping h3', mininet.cli.__doc__ )
         self.assertNotIn( 'mininet>', mininet.cli.__doc__ )
+
+
+class testPrompt( unittest.TestCase ):
+    "Test the CLI of mn on a terminal"
+
+    def setUp( self ):
+        self.addCleanup( cleanup )
+        self.mn = pexpect.spawn( 'mn', [ '--topo', 'single,1' ],
+                                 encoding='utf-8', timeout=60 )
+        self.addCleanup( self.mn.close, force=True )
+        self.mn.expect_exact( mininet.cli.CLI.prompt )
+        self.mn.timeout = 10
+
+    def line( self, line ):
+        "Type a line and return its echo and its output up to the next prompt"
+        self.mn.sendline( line )
+        self.mn.expect_exact( mininet.cli.CLI.prompt )
+        return self.mn.before
+
+    def testFailedCommand( self ):
+        "An exception of a command does not end the CLI"
+        self.assertIn( 'IndexError: ', self.line( 'pingpair' ) )
+        self.assertIn( 'IndexError: ', self.line( 'time pingpair' ) )
+        self.assertIn( 'ok-10.0.0.1', self.line( 'h1 printf ok-%s h1' ) )
+
+    def testUnknownNode( self ):
+        "x names a node that is not in the lab, and the CLI goes on"
+        self.assertIn( "node 'h9' not in network", self.line( 'x h9' ) )
+        self.assertIn( 'ok-10.0.0.1', self.line( 'h1 printf ok-%s h1' ) )
 
 
 if __name__ == '__main__':

@@ -149,6 +149,34 @@ def testGuestCLIError( guest, monkeypatch ):
         assert cli.exitCode == 0
 
 
+@pytest.mark.parametrize( 'line, text', [
+    ( 'xterm vm1', 'console vm1' ), ( 'x vm1 xeyes', 'console vm1' ),
+    ( 'iperf vm1 vm1', 'Use the VM as the client' ) ] )
+def testPromptGuest( guest, monkeypatch, line, text ):
+    "A command that a VM cannot do leaves the prompt ready and starts no tunnel."
+    from mininet.cli import CLI
+    from mininet.net import Containernet
+    vm, _, _ = guest
+    vm.inNamespace = vm.privatePids = True
+    vm.pid = 1
+    errors, xauth = [], Mock( return_value=( '', '', 0 ) )
+    monkeypatch.setenv( 'DISPLAY', 'localhost:10' )
+    monkeypatch.setattr( 'mininet.term.errRun', xauth )
+    for module in 'cli', 'term':
+        monkeypatch.setattr( 'mininet.%s.error' % module, errors.append )
+    net = Containernet( controller=None )
+    net.nameToNode[ 'vm1' ] = vm
+    try:
+        with open( '/dev/null' ) as stdin:
+            cli = CLI( net, stdin=stdin, script='/dev/null' )
+            assert not cli.onecmd( line )
+    finally:
+        del net.nameToNode[ 'vm1' ]
+        net.stop()
+    assert text in ''.join( errors )
+    xauth.assert_not_called()
+
+
 def testSourceGuestStatus( guest, tmp_path ):
     "A host's status marker must not overwrite the next guest's output or exit code."
     from mininet.cli import CLI

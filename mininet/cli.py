@@ -145,6 +145,17 @@ class CLI( Cmd ):
                     pass
                 # pylint: enable=broad-except
 
+    def onecmd( self, line ):
+        "At the prompt, an exception ends the command and not the CLI."
+        try:
+            return Cmd.onecmd( self, line )
+        except Exception as exc:  # pylint: disable=broad-except
+            # A script ends, and control.run() replies with the error
+            if self.sourcing or self.serving:
+                raise
+            error( '%s: %s\n' % ( type( exc ).__name__, exc ) )
+            return None
+
     def emptyline( self ):
         "Don't repeat last command when you hit return."
         pass
@@ -443,6 +454,8 @@ class CLI( Cmd ):
         args = line.split()
         if not args:
             error( 'usage: x node [cmd args]...\n' )
+        elif args[ 0 ] not in self.mn:
+            error( "node '%s' not in network\n" % args[ 0 ] )
         else:
             node = self.mn[ args[ 0 ] ]
             cmd = args[ 1: ]

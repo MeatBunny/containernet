@@ -31,6 +31,12 @@ def tunnelX11( node, display=None):
     """Create an X11 tunnel from node:6000 to the root host
        display: display on root host (optional)
        returns: node $DISPLAY, Popen object for tunnel"""
+    # pylint: disable=import-outside-toplevel,cyclic-import
+    from mininet.vm import VM
+    if isinstance( node, VM ):
+        error( 'X11 is unavailable in the VM %s. Use console %s\n' %
+               ( node.name, node.name ) )
+        return None, None
     if display is None and 'DISPLAY' in environ:
         display = environ[ 'DISPLAY' ]
     if display is None:
@@ -173,13 +179,12 @@ def makeTerm( node, title='Node', term='xterm', display=None, cmd=None ):
                         [ 'env TERM=ansi docker exec -it %s.%s %s' % (
                             node.dnameprefix, node.name, cmd or node.dshell ) ],
                         stdout=PIPE, stdin=PIPE, stderr=PIPE ) ]
-    env = x11Env( node, display )
-    display, tunnel = tunnelX11( node, display )
-    if display is None:
+    nodeDisplay, tunnel = tunnelX11( node, display )
+    if nodeDisplay is None:
         return []
-    term = node.popen( cmds[ term ] + [ display, '-e',
+    term = node.popen( cmds[ term ] + [ nodeDisplay, '-e',
                        'env TERM=ansi %s' % ( cmd or 'bash' ) ],
-                       env=env )
+                       env=x11Env( node, display ) )
     return [ tunnel, term ] if tunnel else [ term ]
 
 def runX11( node, cmd ):
