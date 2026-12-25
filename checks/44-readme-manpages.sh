@@ -1,5 +1,5 @@
 #!/bin/bash
-# The man page step of the README install section, as written and with a space in PATH, installs mn.1 and mnexec.1 from the venv with the mode 644; the mnexec rule takes its version from mininet/net.py and stops without one; mn.1 is never a traceback and names mn, not mn.py
+# The man page step of the README install section, as written and with a space in PATH, installs mn.1 and mnexec.1 from the venv with the mode 644; the mnexec rule takes its version from mininet/net.py and stops without one; mn.1 is never a traceback, names mn, not mn.py, and follows the version of mininet/net.py
 . "$CHECKS/lib.sh"
 
 copy() { mkdir -p "$1" && tar -C "$D" --exclude=./venv --exclude=./build --exclude='./*.egg-info' --exclude=./mnexec \
@@ -25,7 +25,11 @@ done
 grep -q 'switch' $M/mn.1 && grep -q 'controller' $M/mn.1 || fail "mn.1 does not list the options of mn"
 grep -q '^\.TH MN "1"' $M/mn.1 && ! grep -qi 'mn\.py' $M/mn.1 || fail "mn.1 names mn.py, not mn: $(grep -i -m 2 'mn\.py' $M/mn.1)"
 grep -q "$v" $M/mnexec.1 || fail "mnexec.1 does not name version $v"
+grep -q "$v" $M/mn.1 || fail "mn.1 does not name version $v"
 if command -v man > /dev/null; then w=$(man -w mn 2>&1); echo "man -w mn: $w"; [ "$w" = $M/mn.1 ] || fail "man does not find mn.1"; fi
+sed -i 's/^VERSION = .*/VERSION = "0.0.new"/' mininet/net.py
+sudo make mn.1 PYTHON=venv/bin/python3 > "$CHECK_DIR/new.log" 2>&1 || { cat "$CHECK_DIR/new.log"; fail "make mn.1 failed"; }
+grep -q '0\.0\.new' mn.1 || fail "a new version in net.py does not rebuild mn.1: $(grep -m 1 '^\.TH' mn.1)"
 
 echo "== Makefile rule of mnexec (as the user, in a second copy)"
 copy "$CHECK_DIR/c2"; cd "$CHECK_DIR/c2" || fail "no copy"

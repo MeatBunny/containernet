@@ -81,7 +81,7 @@ install-mnexec: $(MNEXEC)
 install-manpages: $(MANPAGES)
 	install -D -m 644 -t $(MANDIR) $(MANPAGES)
 
-mn.1: $(MN)
+mn.1: $(MN) mininet/net.py
 #	help2man accepts the traceback of a failed mn as help text. Stop first.
 	PYTHONPATH=. $(PYMN) --version > /dev/null
 	PYTHONPATH=. help2man -N -n "create a Mininet network." \
