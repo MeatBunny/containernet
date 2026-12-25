@@ -21,7 +21,8 @@ from mininet.log import output, info, error, warn, debug
 # pylint: disable=too-many-arguments
 
 
-getincrementaldecoder = codecs.getincrementaldecoder( 'utf-8' )
+getincrementaldecoder = partial( codecs.getincrementaldecoder( 'utf-8' ),
+                                 errors='replace' )
 
 
 # Command execution support

@@ -677,9 +677,9 @@ class Node:
             raise
         exitcode = popen.wait()
         if isinstance( out, bytes ):
-            out = out.decode()
+            out = out.decode( errors='replace' )
         if isinstance( err, bytes ):
-            err = err.decode()
+            err = err.decode( errors='replace' )
         return out or '', err or '', exitcode
 
     def netCmd( self, *args, **kwargs ):

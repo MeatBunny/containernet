@@ -74,6 +74,25 @@ def testPrivateDirs( tmp_path, monkeypatch ):
         net.stop()
 
 
+@pytest.fixture
+def host():
+    net = Containernet( controller=None )
+    try:
+        yield net.addHost( 'h1' )
+    finally:
+        net.stop()
+
+
+def testBinaryOutput( host ):
+    "Bytes that are not UTF-8 neither raise nor leave the node busy."
+    assert host.cmd( r"printf 'a\377b\n'" ) == 'a\ufffdb\r\n'
+    # An incomplete character comes before the prompt.
+    assert host.cmd( r"printf 'a\351'" ) == 'a\ufffd'
+    assert host.cmd( 'echo ok' ) == 'ok\r\n'
+    printf = [ 'sh', '-c', r"printf '\377'; printf '\377' >&2" ]
+    assert host.pexec( printf ) == errRun( printf ) == ( '\ufffd', '\ufffd', 0 )
+
+
 def testNodeRegistration():
     net = Containernet( controller=None, ipBase='192.0.2.0/30' )
     try:
