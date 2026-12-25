@@ -2,11 +2,13 @@
 
 """Test the imports of the core modules."""
 
+import logging
 import subprocess
 import sys
 import unittest
 
 import mininet.link
+import mininet.log
 import mininet.node
 
 
@@ -36,6 +38,14 @@ class testImports( unittest.TestCase ):
                                % ( module, name, use ), str( e.exception ) )
                 self.assertIn( 'See "Removed parts and their replacements" '
                                'in README-beta.md.', str( e.exception ) )
+
+    def testOtherLogger( self ):
+        "The loggers of a script and of its libraries stay plain loggers"
+        self.assertIsInstance( mininet.log.lg, mininet.log.MininetLogger )
+        other = logging.getLogger( 'cn-test-other' )
+        self.assertNotIsInstance( other, mininet.log.MininetLogger )
+        self.assertEqual( ( other.level, other.handlers ),
+                          ( logging.NOTSET, [] ) )
 
     def testUnknownName( self ):
         "A name that never existed stays a plain AttributeError"

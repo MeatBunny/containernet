@@ -158,8 +158,11 @@ def makeListCompatible( fn ):
 
 # Initialize logger and logging functions
 
+_loggerClass = logging.getLoggerClass()
 logging.setLoggerClass( MininetLogger )
 lg = logging.getLogger( "mininet" )
+# The other loggers of the process are not ours
+logging.setLoggerClass( _loggerClass )
 _loggers = lg.info, lg.output, lg.warning, lg.error, lg.debug
 _loggers = tuple( makeListCompatible( logger ) for logger in _loggers )
 lg.info, lg.output, lg.warning, lg.error, lg.debug = _loggers
