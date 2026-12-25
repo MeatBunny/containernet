@@ -39,7 +39,7 @@ def container():
 
 
 def testDiscovery( tmp_path, monkeypatch ):
-    monkeypatch.setenv( 'DOCKER_HOST', 'unix://' + str( tmp_path / 'missing' ) )
+    block( tmp_path, monkeypatch, 'docker', '*' )
     with pytest.raises( RuntimeError, match='docker' ):
         clean.labs()
     with pytest.raises( RuntimeError, match='docker' ):
@@ -499,6 +499,19 @@ def testMissingDeviceRemoval( tmp_path, monkeypatch ):
         clean.cleanup()
 
 
+def testSharedNamespace():
+    "Podman refuses to remove a container before the one that shares its IPC."
+    ipc = 'shareable'
+    for _ in range( 2 ):
+        cid = subprocess.check_output(
+            [ 'docker', 'run', '-d', '--network=none', '--label=com.containernet',
+              '--label=com.containernet.lab=ab', '--ipc=' + ipc,
+              'containernet_example:debian13', 'sleep', 'infinity' ], text=True ).strip()
+        ipc = 'container:' + cid
+    clean.cleanup( 'ab' )
+    assert not clean.containers()
+
+
 def testFailedPairRollback( tmp_path, monkeypatch ):
     from mininet import util
     ip = shutil.which( 'ip' )
@@ -555,3 +568,20 @@ def testDisappearingPeer( monkeypatch ):
     assert util.ifindex( 'gone-eth0' ) is None
     with pytest.raises( OSError, match='device unregistering' ):
         util.ifindex( 'lo' )
+
+
+def testForeignCookie( monkeypatch ):
+    "A name in /tmp that another user made, or that is gone, is no lab"
+    path = '/tmp/ab.mn-xauth-test'
+    os.mkdir( path )
+    try:
+        assert clean.labs() == [ 'ab' ]
+        os.chown( path, 65534, 65534 )
+        assert clean.labs() == []
+        for args in ( '--lab', 'ab' ), ( '--all', ):
+            subprocess.run( [ 'mn', '-c', *args ], check=True, timeout=60 )
+        assert os.path.isdir( path )
+    finally:
+        os.rmdir( path )
+    monkeypatch.setattr( clean, 'glob', lambda pattern: [ path ] )
+    assert clean.labs() == []

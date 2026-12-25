@@ -147,7 +147,11 @@ def _labs( errors, verify=False, lab=None ):
     found.update( owner for _id, owner in attempt( errors, containers ) )
     found.update( args[ 9:11 ] for _pid, args in
                   attempt( errors, procs, r'^socat -lp[a-z0-9]{2}\.mnx11 ' ) )
-    found.update( nameLab( os.path.basename( f ) ) for f in glob( '/tmp/??.mn-xauth-*' ) )
+    for f in glob( '/tmp/??.mn-xauth-*' ):
+        with suppress( FileNotFoundError ):
+            # Each user can make such a name in /tmp
+            if os.lstat( f ).st_uid == os.geteuid():
+                found.add( nameLab( os.path.basename( f ) ) )
     if verify:
         for owner in sorted( found ):
             if lab is None or lab == owner:
@@ -255,7 +259,21 @@ class Cleanup:
                 co( [ 'docker', 'stop', '-t', '0' ] + ids, text=True, stderr=PIPE )
             except CalledProcessError as exc:
                 warn( 'Docker stop failed, trying forced removal: %s\n' % ( exc.stderr or exc ) )
-            attempt( errors, co, [ 'docker', 'rm', '-f', '-v' ] + ids, text=True, stderr=PIPE )
+            attempt( errors, cls.removeContainers, ids )
+
+    @staticmethod
+    def removeContainers( ids ):
+        "Podman refuses a container while another one shares its namespace."
+        while ids:
+            try:
+                co( [ 'docker', 'rm', '-f', '-v' ] + ids, text=True, stderr=PIPE )
+                return
+            except CalledProcessError:
+                present = { cid for cid, _ in containers() }
+                left = [ cid for cid in ids if cid in present ]
+                if left == ids:
+                    raise
+                ids = left
 
     @staticmethod
     def cleanNames( errors=None ):
