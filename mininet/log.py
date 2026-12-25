@@ -49,45 +49,14 @@ class StreamHandlerNoNewline( logging.StreamHandler ):
             self.handleError( record )
 
 
-class Singleton( type ):
-    """Singleton pattern from Wikipedia
-       See http://en.wikipedia.org/wiki/Singleton_Pattern
-
-       Intended to be used as a __metaclass_ param, as shown for the class
-       below."""
-
-    def __init__( cls, name, bases, dict_ ):
-        super( Singleton, cls ).__init__( name, bases, dict_ )
-        cls.instance = None
-
-    def __call__( cls, *args, **kw ):
-        if cls.instance is None:
-            cls.instance = super( Singleton, cls ).__call__( *args, **kw )
-        return cls.instance
-
-
-class MininetLogger( Logger, object ):
+class MininetLogger( Logger ):
     """Mininet-specific logger
        Enable each mininet .py file to with one import:
 
        from mininet.log import [lg, info, error]
 
        ...get a default logger that doesn't require one newline per logging
-       call.
-
-       Inherit from object to ensure that we have at least one new-style base
-       class, and can then use the __metaclass__ directive, to prevent this
-       error:
-
-       TypeError: Error when calling the metaclass bases
-       a new-style class can't have only classic bases
-
-       If Python2.5/logging/__init__.py defined Filterer as a new-style class,
-       via Filterer( object ): rather than Filterer, we wouldn't need this.
-
-       Use singleton pattern to ensure only one logger is ever created."""
-
-    __metaclass__ = Singleton
+       call."""
 
     def __init__( self, name="mininet" ):
 
@@ -123,8 +92,6 @@ class MininetLogger( Logger, object ):
 
            logger.warning("Houston, we have a %s", "cli output", exc_info=1)
         """
-        if getattr( self.manager, 'disabled', 0 ) >= OUTPUT:
-            return
         if self.isEnabledFor( OUTPUT ):
             kwargs['stacklevel'] = kwargs.get('stacklevel', 1) + 1
             self._log( OUTPUT, msg, args, **kwargs )
