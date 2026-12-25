@@ -819,7 +819,7 @@ class testDockerPosixShell( unittest.TestCase ):
                     [ m, d.name ], input='echo "$0"\n', timeout=60,
                     stdout=subprocess.PIPE, universal_newlines=True ).stdout,
                     'sh\n' )
-                with mock.patch( 'subprocess.Popen' ) as popen:
+                with mock.patch( 'mininet.term.Popen' ) as popen:
                     makeTerm( d )
                 self.assertEqual( popen.call_args[ 0 ][ 0 ][ -1 ],
                                   'env TERM=ansi docker exec -it mn.%s sh'

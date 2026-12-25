@@ -169,25 +169,10 @@ def makeTerm( node, title='Node', term='xterm', display=None, cmd=None ):
         else:
             cmds[ term ].append(display)
         cmds[term].append('-e')
-        from subprocess import Popen, PIPE
-        term = Popen( cmds[ term ] +
-                      [ 'env TERM=ansi docker exec -it %s.%s %s' % (
-                          node.dnameprefix, node.name, cmd or node.dshell ) ],
-                      stdout=PIPE, stdin=PIPE, stderr=PIPE )
-        if term:
-            return [ term ]
-        # Failover alternative for Docker
-        # host = None --> Needs docker interface
-        # port = 6000
-        # from mininet.log import warn
-        # warn('Warning: Docker Exec Failed. Trying TCP Connection for Terminal\n')
-        # pipe = node.popen( [ 'socat', 'TCP-LISTEN:%d,fork,reuseaddr' % port,
-        #     'EXEC:\'%s\',pty,stderr,setsid,sigint,sane' % cmd ] );
-        # term = Popen( cmds[ term ] +
-        #     [ 'socat FILE:`tty`,raw,echo=0 TCP:%s:%s' % (
-        #      host, port ) ], stdout=PIPE, stdin=PIPE, stderr=PIPE )
-        # return [ pipe, term ] if pipe else [ term ]
-        return []
+        return [ Popen( cmds[ term ] +
+                        [ 'env TERM=ansi docker exec -it %s.%s %s' % (
+                            node.dnameprefix, node.name, cmd or node.dshell ) ],
+                        stdout=PIPE, stdin=PIPE, stderr=PIPE ) ]
     env = x11Env( node, display )
     display, tunnel = tunnelX11( node, display )
     if display is None:
