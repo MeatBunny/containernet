@@ -472,7 +472,8 @@ def ipAdd( i, prefixLen=8, ipBaseNum=0x0a000000 ):
        ipBaseNum: option base IP address as int
        returns IP address as string"""
     imax = 0xffffffff >> prefixLen
-    assert i <= imax, 'Not enough IP addresses in the subnet'
+    # The last address is the broadcast address, but not in a /31 or a /32.
+    assert i <= imax - ( prefixLen < 31 ), 'Not enough IP addresses in the subnet'
     mask = 0xffffffff ^ imax
     ipnum = ( ipBaseNum & mask ) + i
     return ipStr( ipnum )

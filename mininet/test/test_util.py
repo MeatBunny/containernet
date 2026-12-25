@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from mininet.term import makeTerm
-from mininet.util import fixLimits, mountCgroups, pmonitor, retry
+from mininet.util import fixLimits, ipAdd, mountCgroups, pmonitor, retry
 
 
 class testCgroupCompatibility( unittest.TestCase ):
@@ -54,6 +54,19 @@ class testLimits( unittest.TestCase ):
                     path.write_text( before )
                     fixLimits()
                     self.assertEqual( path.read_text().split(), after.split() )
+
+
+class testIpAdd( unittest.TestCase ):
+    "Test ipAdd()"
+
+    def testBroadcast( self ):
+        "The broadcast address of a subnet is not an address of a host"
+        self.assertEqual( ipAdd( 6, 29, 0xc6120000 ), '198.18.0.6' )
+        for i in 7, 8:
+            with self.assertRaises( AssertionError ):
+                ipAdd( i, 29, 0xc6120000 )
+        # RFC 3021: a /31 has two hosts and no broadcast address
+        self.assertEqual( ipAdd( 1, 31, 0xc6120000 ), '198.18.0.1' )
 
 
 class testPmonitor( unittest.TestCase ):
