@@ -207,6 +207,10 @@ class testPrompt( unittest.TestCase ):
         self.assertIn( "node 'h9' not in network", self.line( 'x h9' ) )
         self.assertIn( 'ok-10.0.0.1', self.line( 'h1 printf ok-%s h1' ) )
 
+    def testNodeWithoutInterface( self ):
+        "The name of a node without an interface stays in a command"
+        self.assertIn( 'ok-c0', self.line( 'h1 printf ok-%s c0' ) )
+
 
 if __name__ == '__main__':
     unittest.main()

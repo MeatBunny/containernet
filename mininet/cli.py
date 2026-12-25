@@ -570,9 +570,9 @@ class CLI( Cmd ):
             node = self.mn[ first ]
             rest = args.split( ' ' )
             # Substitute IP addresses for node names in command
-            # If updateIP() returns None, then use node name
+            # Without an interface or an address, use node name
             rest = [ self.mn[ arg ].defaultIntf().updateIP() or arg
-                     if arg in self.mn else arg
+                     if arg in self.mn and self.mn[ arg ].intfs else arg
                      for arg in rest ]
             rest = ' '.join( rest )
             if isinstance( node, VM ):
