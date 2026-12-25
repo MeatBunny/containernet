@@ -67,6 +67,7 @@ The exit code:
 | Each other line, such as `pingall`, `py` or `link` | 1 if the line logged an error, else 0 |
 | A command in a node that did not run to its end, such as a syntax error | 2 |
 | A line that did not end within its time limit | 124 |
+| `mn --cmd` interrupted with Ctrl-C | 130. The lab still runs the line |
 | No detached lab with this id, or a bad request | 125 |
 
 So `sudo venv/bin/mn --lab ab --cmd 'h1 false'` ends with 1, as `false` does.

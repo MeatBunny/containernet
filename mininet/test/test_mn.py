@@ -11,11 +11,13 @@ import subprocess
 import tempfile
 import unittest
 from importlib.metadata import version
+from unittest.mock import Mock, patch
 
 import pexpect
 
 import mininet.cli
-from mininet.clean import cleanup
+import mininet.mn
+from mininet.clean import CleanupError, cleanup
 
 # The choices of each option of mn
 CHOICES = {
@@ -163,6 +165,31 @@ class testMn( unittest.TestCase ):
         out = mn( '--detach', '--test', 'pingall', status=1 )
         self.assertIn( '--detach runs the CLI, not --test', out )
         self.assertIn( 'Usage: mn', mn( 'extra' ) )
+
+    def testInterrupt( self ):
+        "Ctrl-C during the start ends mn with 130, not with 0"
+        p = pexpect.spawn( 'mn', [ '--controller', 'remote,port=1', '--wait' ],
+                           encoding='utf-8', timeout=60 )
+        self.addCleanup( p.close, force=True )
+        p.expect_exact( 'Waiting for switches' )
+        p.sendintr()
+        p.expect( pexpect.EOF )
+        p.close()
+        self.assertEqual( p.exitstatus, 130, p.before )
+
+    def testCleanupFailure( self ):
+        "mn reports a cleanup that fails after an interrupt or an exception"
+        for exc, status in ( ( KeyboardInterrupt, 130 ), ( ValueError, 1 ) ):
+            with self.subTest( exc=exc.__name__ ):
+                with patch( 'mininet.mn.MininetRunner',
+                            Mock( side_effect=exc, lock=True, lab='' ) ), \
+                     patch( 'mininet.mn.cleanup',
+                            side_effect=CleanupError( [ 'no ovs' ], [] ) ), \
+                     self.assertLogs( 'mininet', level='ERROR' ) as logs, \
+                     self.assertRaises( SystemExit ) as end:
+                    mininet.mn.main()
+                self.assertEqual( end.exception.code, status )
+                self.assertIn( 'no ovs', ''.join( logs.output ) )
 
     def testForeignCookie( self ):
         "mn -c leaves a name of another user that looks like a cookie file"

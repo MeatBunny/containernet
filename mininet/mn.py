@@ -459,6 +459,7 @@ class MininetRunner:
 def main():
     try:
         MininetRunner()
+        return
     except LabInUse as e:
         # The lab of the run belongs to another process: no cleanup
         error( '%s%s\n' % ( e, '' if MininetRunner.lab else
@@ -466,8 +467,7 @@ def main():
         exit( 1 )
     except KeyboardInterrupt:
         info( "\n\nKeyboard Interrupt. Shutting down and cleaning up...\n\n")
-        if MininetRunner.lock:
-            cleanup( MininetRunner.lab )
+        status = 130
     except Exception:  # pylint: disable=broad-except
         # Print exception
         type_, val_, trace_ = sys.exc_info()
@@ -480,9 +480,13 @@ def main():
         import traceback
         stackTrace = traceback.format_exc()
         debug( stackTrace + "\n" )
-        if MininetRunner.lock:
+        status = 1
+    if MininetRunner.lock:
+        try:
             cleanup( MininetRunner.lab )
-        exit( 1 )
+        except CleanupError as exc:
+            error( '%s\n' % exc )
+    exit( status )
 
 
 if __name__ == "__main__":
