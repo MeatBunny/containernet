@@ -130,6 +130,7 @@ class Node:
 
     portBase = 0  # Nodes always start with eth0/port0, even in OF 1.0
     _managed = True
+    auto = {}  # the ip= and mac= that addHost() chose
 
     def __init_subclass__( cls, **kwargs ):
         super().__init_subclass__( **kwargs )
@@ -973,10 +974,12 @@ class Node:
         return results
 
     def config( self, mac=None, ip=None,
-                defaultRoute=None, lo='up', cpu=None, cores=None, **_params ):
+                defaultRoute=None, lo='up', cpu=None, cores=None, keepIP=False,
+                **_params ):
         """Configure Node according to (optional) parameters:
            mac: MAC address for default interface
            ip: IP address for default interface
+           keepIP: the interface already has ip, do not set it again
            Subclasses should override this method and call
            the parent class's config(**params)"""
         # If we were overriding this method, we would call
@@ -984,16 +987,30 @@ class Node:
         # r = Parent.config( **_params )
         r = self._configureCPU( cpu, cores )
         self.setParam( r, 'setMAC', mac=mac )
-        self.setParam( r, 'setIP', ip=ip )
+        self.setParam( r, 'setIP', ip=None if keepIP else ip )
         self.setParam( r, 'setDefaultRoute', defaultRoute=defaultRoute )
         # This should be examined
         self.netCmd( 'ip link set lo ' + lo )
         return r
 
     def configDefault( self, **moreParams ):
-        "Configure with default parameters"
+        """Configure with default parameters. The default interface keeps
+           an address that the script gave it, in place of an automatic one"""
         self.params.update( moreParams )
-        self.config( **self.params )
+        params = dict( self.params )
+        auto = [ k for k, v in self.auto.items() if params.get( k ) == v ]
+        intf = self.defaultIntf() if auto and self.intfs else None
+        if intf and 'ip' in auto and intf.IP():
+            found = re.search( r'inet ([\d.]+)/(\d+)', intf.ipAddr() )
+            if found:
+                if ':' in intf.IP():
+                    # As with an automatic address, IP() gives the IPv4 one
+                    intf.ip, intf.prefixLen = found.group( 1 ), int( found.group( 2 ) )
+                # The config() of a subclass can need the address
+                params.update( ip='%s/%s' % ( intf.ip, intf.prefixLen ), keepIP=True )
+        if intf and 'mac' in auto and intf.MAC() not in ( None, intf.randMAC ):
+            params[ 'mac' ] = None
+        self.config( **params )
 
     # This is here for backward compatibility
     def linkTo( self, node, link=Link ):

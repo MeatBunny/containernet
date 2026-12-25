@@ -4,6 +4,7 @@ import os
 import re
 from shutil import which
 import socket
+from unittest.mock import patch
 
 import pytest
 
@@ -78,6 +79,53 @@ def testLinkLocal( net ):
     assert '2001:db8::1/64' not in port.ipAddr()
     port.setIP( 'fe80::1/64' )
     assert local not in port.ipAddr() and 'fe80::1/64' in port.ipAddr()
+
+
+def testGivenAddress():
+    """A given address stays in place of the automatic one. An interface
+       without one and the lowest port of a host get the automatic one"""
+    net = Mininet( controller=None, autoSetMacs=True )
+    try:
+        h1, h2, h3 = ( net.addHost( 'h%d' % i ) for i in ( 1, 2, 3 ) )
+        net.addLink( h1, h2, params1={ 'ip': '192.0.2.5/24' }, addr1='02:00:00:00:00:05' )
+        h1.setIP( '2001:db8::5/64' )
+        net.addLink( h3, h1, port1=5, params1={ 'ip': '198.51.100.3/24' } )
+        net.addLink( h3, h2, port1=0 )
+        net.start()
+        for host in h1, h2, h3:
+            host.configDefault()
+        for name, port, ip, mac in ( ( 'h1', 0, '192.0.2.5/24', '02:00:00:00:00:05' ),
+                                     ( 'h2', 0, '10.0.0.2/8', '00:00:00:00:00:02' ),
+                                     ( 'h3', 0, '10.0.0.3/8', '00:00:00:00:00:03' ),
+                                     ( 'h3', 5, '198.51.100.3/24', None ) ):
+            out = net[ name ].intfs[ port ].ipAddr()
+            assert re.findall( r'inet (\S+)', out ) == [ ip ]
+            assert mac is None or 'link/ether ' + mac in out
+        assert '2001:db8::5/64' in h1.intf().ipAddr()
+        h1.configDefault( ip='192.0.2.6/24', mac='02:00:00:00:00:06' )
+        out = h1.intf().ipAddr()
+        assert '192.0.2.6/24' in out and '02:00:00:00:00:06' in out
+    finally:
+        net.stop()
+
+
+def testGivenAddresses( net ):
+    "The start keeps each address and route that the script gave a link"
+    h1, h2 = net.addHost( 'h1' ), net.addHost( 'h2' )
+    port = net.addLink( h1, h2, params1={ 'ip': '192.0.2.5/24' },
+                        params2={ 'ip': '192.0.2.7/24' } ).intf1
+    h1.setIP( '192.0.2.6/24', overwrite=False )
+    h1.setHostRoute( '198.51.100.0/24', port.name )
+    h2.setIP( '2001:db8::7/64' )
+    with patch.object( h1, 'config', wraps=h1.config ) as config:
+        net.start()
+    # The config() of a subclass still gets an address
+    assert config.call_args.kwargs[ 'ip' ] == '192.0.2.6/24'
+    assert re.findall( r'inet (\S+)', port.ipAddr() ) == [ '192.0.2.5/24', '192.0.2.6/24' ]
+    assert '198.51.100.0/24' in h1.cmd( 'ip route' )
+    assert ( h1.IP(), h2.IP() ) == ( '192.0.2.6', '192.0.2.7' )
+    assert '2001:db8::7/64' in h2.intf().ipAddr()
+    assert net.ping() == 0
 
 
 def testAddressReady( net ):

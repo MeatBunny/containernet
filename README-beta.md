@@ -862,6 +862,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - `pip install .` installs only `docker` as a run-time dependency.
 - `examples/containernet_topology_example.py` builds a tree of 4 Docker hosts. Version 3 built a tree of 10,000 Docker hosts.
 - A node with a long name gets a short default interface name, see [Interface names](#interface-names). Version 3 failed with an error of `ip link`.
+- An address that a script gives an interface wins over the automatic address of the host. This applies to `ip` in `params1=` and `params2=` of `addLink()` and to `setIP()` when the host has no `ip=`, and to `addr1=` and `addr2=` with `autoSetMacs=True` or `mn --mac`. Version 3 replaced such an address with the automatic one at the start.
 - The bandwidth `bw` of a `TCLink` has no upper limit. Version 3 ignored a value above 1000 Mbit/s and left the link without a limit. The machine must be fast enough for the rate.
 - `addSwitch()` refuses a switch name of more than 15 characters. Version 3 created a switch without its network device.
 - Two switches of a network never get the same datapath id, see [Datapath ids](#datapath-ids). Version 3 gave `sw-lan10` and `sw-dmz10` the same id and raised an exception for a name without a number.

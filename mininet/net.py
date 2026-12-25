@@ -223,6 +223,7 @@ class Mininet:
         return not remaining
 
     def getNextIp( self ):
+        "Take the next address of ipBase, with its prefix length"
         ip = ipAdd( self.nextIP,
                     ipBaseNum=self.ipBaseNum,
                     prefixLen=self.prefixLen ) + '/%s' % self.prefixLen
@@ -255,15 +256,17 @@ class Mininet:
            returns: added host"""
         self._nodeParams( name, params )
         # Default IP and MAC addresses
-        defaults = { 'ip': ipAdd( self.nextIP,
-                                  ipBaseNum=self.ipBaseNum,
-                                  prefixLen=self.prefixLen ) +
-                                  '/%s' % self.prefixLen }
-        if self.autoSetMacs:
-            defaults[ 'mac' ] = macColonHex( self.nextIP )
         # A factory may register another host before it returns.
         address = self.nextIP
-        self.nextIP += 1
+        defaults = {}
+        if 'ip' in params:
+            # Its place stays free, so that the other hosts keep their addresses
+            self.nextIP += 1
+        else:
+            defaults[ 'ip' ] = self.getNextIp()
+        if self.autoSetMacs:
+            defaults[ 'mac' ] = macColonHex( address )
+        auto = { k: v for k, v in defaults.items() if k not in params }
         defaults.update( params )
         if not cls:
             cls = self.host
@@ -276,6 +279,7 @@ class Mininet:
             raise
         if isinstance( h, VM ):
             h.autoIP = 'ip' not in params
+        h.auto = auto
         self.hosts.append( h )
         self.nameToNode[ name ] = h
         return h
@@ -512,11 +516,12 @@ class Mininet:
                 mac = options.setdefault( 'addr' + side, node.guestMac( port ) )
                 node._checkMac( mac )
         # Set default MAC - this should probably be in Link
-        options.setdefault( 'addr1', self.randMac() )
-        options.setdefault( 'addr2', self.randMac() )
+        macs = self.randMac(), self.randMac()
+        options.setdefault( 'addr1', macs[ 0 ] )
+        options.setdefault( 'addr2', macs[ 1 ] )
         cls = self.link if cls is None else cls
         link = cls( node1, node2, **options )
-
+        link.intf1.randMAC, link.intf2.randMAC = macs
         self.links.append( link )
         try:
             # A running switch needs its port before the guest sees the NIC.

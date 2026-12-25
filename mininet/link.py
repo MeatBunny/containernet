@@ -43,6 +43,7 @@ class Intf:
     external = False
     _deviceDeleted = False
     onRename = None
+    randMAC = None  # the MAC address that addLink() proposed
 
     def __init__( self, name, node=None, port=None, link=None,
                   mac=None, **params ):

@@ -151,6 +151,19 @@ def testNodeRegistration():
         net.stop()
 
 
+def testGivenAddresses():
+    "A host with ip= needs no free address in ipBase, but it still counts"
+    net = Containernet( controller=None, ipBase='192.0.2.0/30' )
+    try:
+        for i in range( 1, 4 ):
+            net.addHost( 'h%d' % i, ip='198.51.100.%d/24' % i )
+            assert net[ 'h%d' % i ].params[ 'ip' ] == '198.51.100.%d/24' % i
+        with pytest.raises( AssertionError, match='Not enough' ):
+            net.addHost( 'h4' )
+    finally:
+        net.stop()
+
+
 def testPingFraction():
     host = Mock( name='host' )
     host.cmd.return_value = '101 packets transmitted, 100 received'
