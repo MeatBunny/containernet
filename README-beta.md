@@ -886,6 +886,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - A forced stop of an integrated VM prints a warning with the reason. An integrated VM is stopped by force when its guest does not power off.
 - A plain interface that was down before `addExternal()` goes down again when it leaves the lab. Before, it stayed up.
 - The OpenFlow port of a switch, from 6654 on with `mn` or from `listenPort=` on in a script, listens only on `127.0.0.1`. Version 3 opened it on all addresses of the machine.
+- The default controller listens only on `127.0.0.1`. Give it another address with `ip=`, for example `net.addController( 'c0', ip='192.0.2.1' )`, and it listens on all addresses, as in version 3.
 - The stop of a switch deletes the interfaces of its links and leaves a device that a script added with `Intf()`. Version 3 chose by name, so it also deleted a device whose name held the name of the switch.
 - `dockerNetMode` of `Containernet` applies to each Docker host that sets no `network_mode` itself, also from a topology. Earlier betas applied it only to `addDocker()`.
 - `py` and `px` in the CLI report an exception at the log level `error`, so that `mn --cmd` ends with exit code 1. Version 3 reported it at the level `output`. With `mn -v warning` or `-v error`, the text now shows.

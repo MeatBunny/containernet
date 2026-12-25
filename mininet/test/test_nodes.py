@@ -5,6 +5,7 @@
    control shell of a node: cleanup() of a running node, the fds of
    the shells, and services that outlive the script."""
 
+import errno
 import os
 import re
 import shutil
@@ -20,10 +21,10 @@ from unittest import mock
 
 import docker
 from mininet.clean import cleanup
-from mininet.link import TCLink
+from mininet.link import Link, TCLink
 from mininet.net import Containernet, Mininet
 from mininet.node import ( CPULimitedHost, Controller, Docker, Node, OVSBridge,
-                           OVSSwitch, RemoteController )
+                           OVSController, OVSSwitch, RemoteController )
 from mininet.nodelib import LinuxBridge, LinuxRouter
 from mininet.term import makeTerm, runX11, tunnelX11
 from mininet.topo import LinearTopo
@@ -231,9 +232,65 @@ class testNodes( unittest.TestCase ):
             self.assertTrue( waitListening( server='127.0.0.1', port=16699,
                                             timeout=10 ) )
             self.assertEqual( subprocess.call( [
-                'pgrep', '-x', '-f', 'ovs-testcontroller -v ptcp:16699' ] ), 0 )
+                'pgrep', '-x', '-f',
+                'ovs-testcontroller -v ptcp:16699:127.0.0.1' ] ), 0 )
         finally:
             c0.terminate()
+
+    def testControllerAddress( self ):
+        """A controller listens only on the loopback address, with
+           another ip= also on that one, and the switches reach it"""
+        self.addCleanup( subprocess.call, 'ip link del cnaddr'.split() )
+        for cmd in ( 'link add cnaddr type dummy',
+                     'address add 192.0.2.1/24 dev cnaddr' ):
+            subprocess.check_call( [ 'ip' ] + cmd.split() )
+        for cls, params, outside in (
+                ( Controller, {}, False ), ( OVSController, {}, False ),
+                ( Controller, dict( ip='127.0.0.1:6633' ), False ),
+                ( Controller, dict( ip='192.0.2.1' ), True ) ):
+            with self.subTest( cls=cls, **params ):
+                net = Mininet( topo=LinearTopo( 2 ), build=False )
+                try:
+                    c0 = net.addController( 'c0', controller=cls, **params )
+                    net.start()
+                    self.assertTrue( net.waitConnected( timeout=10 ) )
+                    self.assertEqual( net.pingAll(), 0 )
+                    with socket.create_connection( ( '127.0.0.1', c0.port ), 5 ):
+                        pass
+                    with socket.socket() as s:
+                        s.settimeout( 5 )
+                        code = s.connect_ex( ( '192.0.2.1', c0.port ) )
+                    self.assertEqual( code, 0 if outside else errno.ECONNREFUSED )
+                finally:
+                    net.stop()
+
+    def testControllerCommand( self ):
+        "A controller program of the script gets its arguments unchanged"
+        with tempfile.TemporaryDirectory() as tmp:
+            program = os.path.join( tmp, 'controller' )
+            with open( program, 'w' ) as f:
+                f.write( '#!/bin/sh\necho "$@"\n' )
+            os.chmod( program, 0o755 )
+            c0 = Controller( 'c0', port=16699, command=program )
+            self.addCleanup( c0.terminate )
+            c0.start()
+            c0.cmd( 'wait' )
+        with open( '/var/log/mininet/c0.log' ) as f:
+            self.assertEqual( f.read(), 'ptcp:16699\n' )
+
+    def testControllerInNamespace( self ):
+        "A controller in a namespace listens on the address of its link"
+        c0 = Controller( 'c0', inNamespace=True )
+        self.addCleanup( c0.terminate )
+        n0 = Node( 'n0', inNamespace=False )
+        self.addCleanup( n0.terminate )
+        link = Link( c0, n0 )
+        self.addCleanup( link.delete )
+        c0.setIP( '192.0.2.1/24' )
+        n0.setIP( '192.0.2.2/24' )
+        c0.start()
+        self.assertTrue( waitListening( server=c0.IP(), port=c0.port,
+                                        timeout=10 ) )
 
     def testConnectedAtOnce( self ):
         """waitConnected() returns as soon as ovs-vswitchd has the TCP

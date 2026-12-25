@@ -2337,7 +2337,10 @@ class Controller( Node ):
     def __init__( self, name, inNamespace=False, command='ovs-testcontroller',
                   cargs='ptcp:%d', cdir=None, ip="127.0.0.1",
                   port=None, protocol='tcp', verbose=False, **params ):
-        """port: the listen port, by default defaultPort()"""
+        """ip: the address for the switches. With the default, the port of
+             an Open vSwitch controller is only on the loopback address,
+             else on all addresses. Another command= gets cargs unchanged
+           port: the listen port, by default defaultPort()"""
         self.command = command
         self.cargs = '-v ' + cargs if verbose else cargs
         self.cdir = cdir
@@ -2381,7 +2384,13 @@ class Controller( Node ):
         self.cmd( 'mkdir -p ' + LOGDIR )
         if self.cdir is not None:
             self.cmd( 'cd ' + self.cdir )
-        self.cmd( self.command + ' ' + self.cargs % self.port +
+        cargs = self.cargs % self.port
+        # Another program may not know ptcp:port:address
+        if ( os.path.basename( self.command ) in
+             ( 'ovs-testcontroller', 'ovs-controller', 'test-controller' ) and
+             self.cargs.endswith( 'ptcp:%d' ) and self.IP() == '127.0.0.1' ):
+            cargs += ':127.0.0.1'
+        self.cmd( self.command + ' ' + cargs +
                   ' 1>' + cout + ' 2>' + cout + ' &' )
 
     def IP( self, intf=None ):
