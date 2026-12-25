@@ -24,11 +24,13 @@ from mininet.node import OVSBridge
 if __name__ == '__main__':
     setLogLevel( 'info' )
     net = Containernet( controller=None )
-    s1 = net.addSwitch( 's1', cls=OVSBridge )
-    d1 = net.addDocker( 'd1', dimage='containernet_example:debian13',
-                        ip='172.30.0.129/24', network_mode='none' )
-    net.addLink( d1, s1 )
-    net.addExternal( 'cnet-app0', s1 )
-    net.start()
-    CLI( net )
-    net.stop()
+    try:
+        s1 = net.addSwitch( 's1', cls=OVSBridge )
+        d1 = net.addDocker( 'd1', dimage='containernet_example:debian13',
+                            ip='172.30.0.129/24', network_mode='none' )
+        net.addLink( d1, s1 )
+        net.addExternal( 'cnet-app0', s1 )
+        net.start()
+        CLI( net )
+    finally:
+        net.stop()

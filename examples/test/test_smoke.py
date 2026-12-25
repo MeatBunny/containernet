@@ -11,15 +11,20 @@ import io
 import os
 import re
 import shutil
+import subprocess
+import sys
 
 import pytest
 import pexpect
+from mininet.util import quietRun
 
 PROMPT = 'containernet>'
 PINGALL = [ ( 'pingall', r'Results: 0% dropped' ) ]
 EXAMPLES = [
     ( 'python -m mininet.examples.containernet_example', PINGALL ),
     ( 'python -m mininet.examples.containernet_example_ipc', PINGALL ),
+    ( 'env CONTAINERNET_LAB=ab python -m '
+      'mininet.examples.containernet_example_ipc', PINGALL ),
     ( 'python -m mininet.examples.containernet_volume_example', PINGALL ),
     ( 'python -m mininet.examples.containernet_topology_example', PINGALL ),
     # The CMD of the httpd image must run httpd, and httpd must answer d1
@@ -32,8 +37,8 @@ EXAMPLES = [
 
 
 @pytest.mark.parametrize( 'cmd, dialogue', EXAMPLES,
-                          ids=[ 'example', 'ipc', 'volume', 'topology',
-                                'cmd_field', 'dockerhosts' ] )
+                          ids=[ 'example', 'ipc', 'ipc_lab', 'volume',
+                                'topology', 'cmd_field', 'dockerhosts' ] )
 def testSmoke( cmd, dialogue ):
     # The volume example mounts /home/user/vol1 of the host
     hadHomeUser = os.path.exists( '/home/user' )
@@ -54,3 +59,15 @@ def testSmoke( cmd, dialogue ):
     finally:
         if not hadHomeUser:
             shutil.rmtree( '/home/user', ignore_errors=True )
+
+
+def testComposeLabWithoutProject():
+    "lab.py without its Compose project ends with an error and leaves nothing"
+    lab = os.path.join( os.path.dirname( os.path.abspath( __file__ ) ), '..',
+                        'compose_network', 'lab.py' )
+    p = subprocess.run( [ sys.executable, lab ], stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                        text=True, timeout=120 )
+    assert p.returncode == 1 and 'addExternal: no device' in p.stdout
+    assert 'mn.d1' not in quietRun( 'docker ps -a --format {{.Names}}' ).split()
+    assert not os.path.exists( '/sys/class/net/s1-eth1' )

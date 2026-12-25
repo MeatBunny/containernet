@@ -27,7 +27,7 @@ from mininet.net import Mininet
 from mininet.node import OVSKernelSwitch, Controller
 from mininet.topo import Topo
 from mininet.log import lg, info
-from mininet.util import irange, quietRun
+from mininet.util import irange
 from mininet.link import TCLink
 
 flush = sys.stdout.flush
@@ -69,10 +69,6 @@ def linearBandwidthTest( lengths ):
 
     topo = LinearTestTopo( hostCount )
 
-    # Select TCP Reno
-    output = quietRun( 'sysctl -w net.ipv4.tcp_congestion_control=reno' )
-    assert 'reno' in output
-
     for datapath in switches:
         info( "*** testing", datapath, "datapath\n" )
         Switch = switches[ datapath ]
@@ -81,6 +77,10 @@ def linearBandwidthTest( lengths ):
         net = Mininet( topo=topo, switch=Switch,
                        controller=Controller, link=link,
                        waitConnected=True )
+        # Select TCP Reno in the hosts, not on this machine
+        for host in net.hosts:
+            output = host.cmd( 'sysctl -w net.ipv4.tcp_congestion_control=reno' )
+            assert 'reno' in output
         net.start()
         info( "*** testing basic connectivity\n" )
         for n in lengths:

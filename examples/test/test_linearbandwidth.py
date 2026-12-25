@@ -13,6 +13,9 @@ class testLinearBandwidth( unittest.TestCase ):
     @pytest.mark.slow
     def testLinearBandwidth( self ):
         "Verify that bandwidth is monotonically decreasing as # of hops increases"
+        # The example sets TCP Reno in its hosts only
+        with open( '/proc/sys/net/ipv4/tcp_congestion_control' ) as f:
+            before = f.read()
         p = pexpect.spawn( 'python -m mininet.examples.linearbandwidth',
                            encoding='utf-8' )
         count = 0
@@ -45,6 +48,8 @@ class testLinearBandwidth( unittest.TestCase ):
 
         # verify that we received results from at least one switch
         self.assertTrue( count > 0 )
+        with open( '/proc/sys/net/ipv4/tcp_congestion_control' ) as f:
+            self.assertEqual( f.read(), before )
 
 if __name__ == '__main__':
     unittest.main()
