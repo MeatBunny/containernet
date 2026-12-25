@@ -339,6 +339,26 @@ class testServe( unittest.TestCase ):
             with self.subTest( line=line ):
                 self.assertEqual( send( 'ab', line ), reply )
 
+    def testComments( self ):
+        "A # starts a comment only where it starts a word outside quotes"
+        self.start()
+        for line, reply in (
+                ( "h1 echo 'a #b' # c", 'a #b\n' ),
+                ( 'h1 echo "a\\" #b"', 'a" #b\n' ),
+                ( 'h1 echo a#b', 'a#b\n' ),
+                ( 'h1 echo $#', '1\n' ),  # the name of the shell
+                ( 'h1 echo a \\#b', 'a #b\n' ),
+                ( 'h1 echo a;# b', 'a\n' ),
+                ( '# nodes', '' ),
+                ( "py '#'.join( 'ab' )", 'a#b\n' ) ):
+            with self.subTest( line=line ):
+                self.assertEqual( send( 'ab', line, timeout=3 ), ( reply, 0 ) )
+        with tempfile.NamedTemporaryFile( 'w' ) as script:
+            script.write( "# a comment\npy '#' # another\n" )
+            script.flush()
+            self.assertEqual( send( 'ab', 'source ' + script.name ),
+                              ( '#\n', 0 ) )
+
     def testShellEnd( self ):
         "A line that ends the shell of a node returns, and the lab goes on"
         self.start()

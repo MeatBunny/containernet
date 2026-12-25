@@ -34,6 +34,7 @@ import signal
 import sys
 import time
 import os
+import re
 import shlex
 import termios
 import tty
@@ -50,6 +51,10 @@ from mininet.vm import VM
 
 # CLI() serves the socket of the lab (mininet.control). No node inherits it.
 SERVE = os.environ.pop( 'CONTAINERNET_SERVE', None )
+
+# A comment: a # that starts a word outside quotes, as in a shell
+COMMENT = re.compile(
+    r'''((?:[^'"#\\]|\\.|'[^']*'|"(?:[^"\\]|\\.)*"|(?<=[^\s;&|()])#)*+)#.*''' )
 
 class CLI( Cmd ):
     "Simple command-line interface to talk to nodes."
@@ -495,7 +500,7 @@ class CLI( Cmd ):
         try:
             with open( args[ 0 ] ) as script:
                 for line in script:
-                    self.onecmd( line )
+                    self.onecmd( self.precmd( line ) )
         except IOError as exc:
             error( 'error reading file %s: %s\n' % ( args[ 0 ], exc ) )
         finally:
@@ -655,6 +660,5 @@ class CLI( Cmd ):
 
     def precmd( self, line ):
         "allow for comments in the cli"
-        if '#' in line:
-            line = line.split( '#' )[ 0 ]
-        return line
+        match = COMMENT.match( line )
+        return match[ 1 ] if match else line
