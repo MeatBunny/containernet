@@ -1363,8 +1363,9 @@ class Containernet( Mininet ):
            with the bridge driver. A bridge gets a veth pair cnxv<n>a
            (in the bridge) and cnxv<n>b (the switch port), with the id of
            the lab in front: lab.cnxv<n>a. stop() removes
-           the pair, the device and the bridge stay. A device that went
-           away and came back can be attached again.
+           the pair, the device and the bridge stay. A plain interface
+           that was down goes down again. A device that went away and
+           came back can be attached again.
            switch: OVSSwitch or its name
            returns: the switch port (Intf)"""
         self._checkActive()
@@ -1454,6 +1455,8 @@ class Containernet( Mininet ):
         try:
             if bridge:
                 errFail( 'ip link set %s master %s up' % ( end, bridge ) )
+            with open( '/sys/class/net/%s/flags' % dev ) as f:
+                up = int( f.read(), 16 ) & 1
             intf = Intf( dev, node=switch )
         except BaseException:
             if bridge:
@@ -1462,6 +1465,7 @@ class Containernet( Mininet ):
         # The switch must not delete it, see Node.deleteIntfs()
         intf.external = True
         intf.pairIndex = ifindex( dev ) if bridge else None
+        intf.downIndex = None if bridge or up else index
         if not bridge:
             def renamed( before, after ):
                 self.externals[ after ] = self.externals.pop( before )
@@ -1499,6 +1503,8 @@ class Containernet( Mininet ):
             if ext is intf or ( name and ext.name == name ):
                 if ext.pairIndex:
                     deleteLink( ext.name, index=ext.pairIndex )
+                elif ext.downIndex and ifindex( ext.name ) == ext.downIndex:
+                    errFail( [ 'ip', 'link', 'set', ext.name, 'down' ] )
                 del self.externals[ dev ]
                 ext.onRename = None
                 for alias, key in list( self._externalNames.items() ):

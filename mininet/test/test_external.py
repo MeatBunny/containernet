@@ -46,6 +46,12 @@ def exists( dev ):
     return os.path.exists( '/sys/class/net/' + dev )
 
 
+def isUp( dev ):
+    "Is the administrative state of dev up?"
+    with open( '/sys/class/net/%s/flags' % dev ) as f:
+        return bool( int( f.read(), 16 ) & 1 )
+
+
 def veths():
     "Return the veth ends of addExternal() on the host"
     out = subprocess.check_output( [ 'ip', '-o', 'link', 'show' ],
@@ -151,6 +157,21 @@ class testAddExternal( unittest.TestCase ):
         self.assertEqual( self.pingFar(), 0.0 )
         self.stop()
         self.assertTrue( exists( 'cnxt0' ) )
+
+    def testDeviceState( self ):
+        "A plain interface gets back its state of before the lab"
+        for dev, state in ( 'cnxt1', 'down' ), ( 'cnxt2', 'down' ), ( 'cnxt3', 'up' ):
+            sh( 'ip link add %s type dummy' % dev )
+            sh( 'ip link set %s %s' % ( dev, state ) )
+            self.net.addExternal( dev, self.s1 )
+        self.net.start()
+        self.assertTrue( isUp( 'cnxt1' ) )
+        self.net.removeExternal( 'cnxt1' )
+        self.assertFalse( isUp( 'cnxt1' ) )
+        self.assertTrue( isUp( 'cnxt2' ) )
+        self.stop()
+        self.assertEqual( [ isUp( 'cnxt%d' % n ) for n in ( 1, 2, 3 ) ],
+                          [ False, False, True ] )
 
     def testSwitchNameInDevice( self ):
         """A device whose name holds the switch name, ens33 on s3, is
