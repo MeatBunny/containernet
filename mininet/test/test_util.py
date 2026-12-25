@@ -5,10 +5,11 @@
 
 import subprocess
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 from mininet.term import makeTerm
-from mininet.util import mountCgroups, pmonitor, retry
+from mininet.util import fixLimits, mountCgroups, pmonitor, retry
 
 
 class testCgroupCompatibility( unittest.TestCase ):
@@ -37,6 +38,22 @@ class testRetry( unittest.TestCase ):
 
         retry( 2, 0, fn )
         self.assertEqual( len( calls ), 3 )
+
+
+class testLimits( unittest.TestCase ):
+    "Test the limits of the machine"
+
+    def testTCPBuffers( self ):
+        "fixLimits() raises each field of the TCP buffer sizes and lowers none"
+        for name in 'tcp_rmem', 'tcp_wmem':
+            path = Path( '/proc/sys/net/ipv4', name )
+            self.addCleanup( path.write_text, path.read_text() )
+            for before, after in ( ( '4096 131072 6291456', '10240 131072 16777216' ),
+                                   ( '20480 200000 33554432', '20480 200000 33554432' ) ):
+                with self.subTest( name=name, before=before ):
+                    path.write_text( before )
+                    fixLimits()
+                    self.assertEqual( path.read_text().split(), after.split() )
 
 
 class testPmonitor( unittest.TestCase ):

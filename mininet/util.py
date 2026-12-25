@@ -570,22 +570,23 @@ def pmonitor(popens, timeoutms=500, readline=True,
 
 # Other stuff we use
 def sysctlTestAndSet( name, limit ):
-    "Helper function to set sysctl limits"
+    """Helper function to set sysctl limits
+       limit: an int or a tuple of ints raises each lower field, and a
+              string replaces the value"""
     # convert non-directory names into directory names
     if '/' not in name:
         name = '/proc/sys/' + name.replace( '.', '/' )
     # read limit
     with open( name, 'r' ) as readFile:
         oldLimit = readFile.readline()
-        if isinstance( limit, int ):
-            # compare integer limits before overriding
-            if int( oldLimit ) < limit:
-                with open( name, 'w' ) as writeFile:
-                    writeFile.write( "%d" % limit )
-        else:
-            # overwrite non-integer limits
-            with open( name, 'w' ) as writeFile:
-                writeFile.write( limit )
+    if not isinstance( limit, str ):
+        old = tuple( map( int, oldLimit.split() ) )
+        new = tuple( map( max, old, limit if isinstance( limit, tuple ) else ( limit, ) ) )
+        if new == old:
+            return
+        limit = ' '.join( map( str, new ) )
+    with open( name, 'w' ) as writeFile:
+        writeFile.write( limit )
 
 def rlimitTestAndSet( name, limit ):
     "Helper function to set rlimits"
@@ -605,8 +606,8 @@ def fixLimits():
         # Increase network buffer space
         sysctlTestAndSet( 'net.core.wmem_max', 16777216 )
         sysctlTestAndSet( 'net.core.rmem_max', 16777216 )
-        sysctlTestAndSet( 'net.ipv4.tcp_rmem', '10240 87380 16777216' )
-        sysctlTestAndSet( 'net.ipv4.tcp_wmem', '10240 87380 16777216' )
+        sysctlTestAndSet( 'net.ipv4.tcp_rmem', ( 10240, 87380, 16777216 ) )
+        sysctlTestAndSet( 'net.ipv4.tcp_wmem', ( 10240, 87380, 16777216 ) )
         sysctlTestAndSet( 'net.core.netdev_max_backlog', 5000 )
         # Increase arp cache size
         sysctlTestAndSet( 'net.ipv4.neigh.default.gc_thresh1', 4096 )
