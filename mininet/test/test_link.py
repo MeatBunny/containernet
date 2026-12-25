@@ -12,7 +12,7 @@ from mininet.examples.mobility import MobilitySwitch
 from mininet.link import OVSLink, TCLink
 from mininet.net import Mininet
 from mininet.node import Docker, OVSBridge, OVSSwitch
-from mininet.util import errFail, quietRun
+from mininet.util import errFail, errRun, quietRun
 
 
 @pytest.fixture
@@ -234,3 +234,27 @@ def testBatchAddress( net ):
     switch.batchStartup( [ switch ] )
     assert switch.started
     assert '192.0.2.1/24' in errFail( 'ip -4 address show dev s1' )[ 0 ]
+
+
+@pytest.fixture
+def device():
+    "A device of the machine whose name holds the name of the switch s1"
+    errFail( 'ip link add cns1 type dummy' )
+    try:
+        yield 'cns1'
+    finally:
+        quietRun( 'ip link del cns1' )
+
+
+def testListenPort( device ):
+    "The OpenFlow port of a switch answers only on the loopback address"
+    errFail( 'ip address add 192.0.2.1/24 dev ' + device )
+    net = Mininet( controller=None, switch=OVSBridge, listenPort=6654 )
+    try:
+        net.addSwitch( 's1' )
+        net.start()
+        show = 'ovs-ofctl --timeout=5 show tcp:%s:6654'
+        assert 'dpid:0000000000000001' in errFail( show % '127.0.0.1' )[ 0 ]
+        assert errRun( show % '192.0.2.1' )[ 2 ]
+    finally:
+        net.stop()

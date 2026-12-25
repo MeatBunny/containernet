@@ -2169,7 +2169,7 @@ class OVSSwitch( Switch ):
                   for c in controllers ]
         if self.listenPort:
             clist.append( ( self.deployed_name + '-listen',
-                            'ptcp:%s' % self.listenPort ) )
+                            'ptcp:%s:127.0.0.1' % self.listenPort ) )
         ccmd = '-- --id=@%s create Controller target=\\"%s\\"'
         if self.reconnectms:
             ccmd += ' max_backoff=%d' % self.reconnectms
