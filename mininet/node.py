@@ -1274,6 +1274,10 @@ class Docker ( Host ):
             device_requests=self.device_requests,
             runtime=self.runtime
         )
+        ports = defaults['ports'] or []
+        # Docker before version 29 publishes only the exposed ports
+        if isinstance(ports, list):
+            ports = ports + [tuple(p.split('/', 1)) for p in hc.get('PortBindings', {})]
 
         if kwargs.get("rm", False):
             cname = "%s.%s" % (self.dnameprefix, name)
@@ -1302,7 +1306,7 @@ class Docker ( Host ):
             environment=self.environment,
             # network_disabled=True,  # docker stats breaks if we disable the default network
             host_config=hc,
-            ports=defaults['ports'],
+            ports=ports,
             labels=({'com.containernet': '', 'com.containernet.lab': lab}
                     if lab else ['com.containernet']),
             volumes=[self._get_volume_mount_name(v) for v in self.volumes if self._get_volume_mount_name(v) is not None],

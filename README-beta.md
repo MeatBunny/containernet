@@ -618,7 +618,7 @@ Containernet keeps a control shell in each node. For a Docker host, version 3 ra
 
 ### New options of addDocker()
 
-A container publishes no port on the machine by default. Before version 4, Docker published each exposed port of a container on all addresses of the machine. To get this behavior back, give `publish_all_ports=True` to `addDocker()`. To publish one port, give `ports` and `port_bindings`. For example, `ports=[80], port_bindings={80: 8080}` makes port 80 of the container available on port 8080 of the machine.
+A container publishes no port on the machine by default. Before version 4, Docker published each exposed port of a container on all addresses of the machine. To get this behavior back, give `publish_all_ports=True` to `addDocker()`. To publish one port, give `port_bindings`. For example, `port_bindings={80: 8080}` makes port 80 of the container available on port 8080 of the machine.
 
 `extra_hosts` adds names to the file `/etc/hosts` of a container. It also works with `network_mode='none'`. An example is `extra_hosts={'server.lab': '10.0.0.2'}`.
 

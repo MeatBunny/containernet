@@ -822,6 +822,8 @@ class testNodes( unittest.TestCase ):
             self.assertNotIn( 'mn.d1', [ c.name for c in docker.from_env()
                                          .containers.list( all=True ) ] )
             d1 = net.addDocker( 'd1', dimage=IMAGE, port_bindings=port )
+            # Docker before version 29 publishes no other port
+            self.assertEqual( d1.dcinfo[ 'Config' ].get( 'ExposedPorts' ), { '80/tcp': {} } )
             net.start()
             self.assertEqual( d1.cmd( 'echo hi' ), 'hi\r\n' )
         finally:
