@@ -264,8 +264,10 @@ def exercise(backend, second):
         net.removeLink(net.addLink(vm, spare))
         guestLinks(net, vm, spare, host)
         # The guest must power itself off: no forced stop.
+        start = time.monotonic()
         with patch.object(other.process, 'terminate', side_effect=AssertionError('forced stop')):
             assert net.removeVM(other) and 'vm2' not in net
+        print('Removal of vm2 with its power-off took %.1f s' % (time.monotonic() - start))
         assert not Path(other.cgroupPath).exists() and Path(vm.cgroupPath).exists()
         vm.process.kill()
         vm.process.wait(timeout=5)

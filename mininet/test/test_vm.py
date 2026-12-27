@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 
 import pytest
 
@@ -304,6 +305,26 @@ def testShutdownRetry( tmp_path ):
     assert not tmp_path.exists()
 
 
+def testSlowPowerOff():
+    "The hypervisor of a slow guest is not terminated while the guest powers off."
+    from unittest.mock import Mock
+    vm = object.__new__( CloudHypervisor )
+    vm.name, vm.directory, vm.disk, vm.process = 'vm1', None, None, Mock()
+    process, vm._powerButton = vm.process, Mock()
+    process.poll.return_value = None
+
+    def wait( timeout ):
+        if timeout < 20:
+            raise subprocess.TimeoutExpired( 'VMM', timeout )
+        process.poll.return_value = 0
+
+    process.wait.side_effect = wait
+    vm.shutdown()
+    vm._powerButton.assert_called_once()
+    process.terminate.assert_not_called()
+    assert vm.process is None and vm.state == 'stopped'
+
+
 @pytest.mark.parametrize( 'remove', [ False, True ] )
 def testExternalCleanup( tmp_path, monkeypatch, remove ):
     "The manager can still release a VM after mn -c removed its workspace."
@@ -363,6 +384,49 @@ def testRestart( tmp_path, monkeypatch ):
             vm.removing.add( intf )
             vm.shutdown( graceful=False )
         net.delLink( net.links[ 0 ] )
+        assert not vm.taps and 'tap0' not in vm.netCmd( 'ip link' )
+    finally:
+        net.stop()
+
+
+_SLOW_EXIT = """
+import ctypes, fcntl, os, signal, struct, time
+signal.pthread_sigmask( signal.SIG_BLOCK, [ signal.SIGTERM ] )
+ctypes.CDLL( None ).prctl( 1, signal.SIGTERM )  # PR_SET_PDEATHSIG, the launcher ended
+os.setsid()
+tun = open( '/dev/net/tun', 'r+b', buffering=0 )
+fcntl.ioctl( tun, 0x400454ca, struct.pack( '16sH22x', b'tap0', 0x1002 ) )  # TUNSETIFF, a tap without a header
+print( 'ready', flush=True )
+signal.sigwait( [ signal.SIGTERM ] )
+if not os.fork():  # As io_uring does, keep only the tap after the exit.
+    os.closerange( 3, tun.fileno() )
+    os.closerange( tun.fileno() + 1, 256 )
+    time.sleep( .5 )
+time.sleep( .5 )
+"""
+
+
+@pytest.mark.parametrize( 'persistent', [ False, True ] )
+def testRestartAfterKill( tmp_path, monkeypatch, persistent ):
+    "A hypervisor that ends after its launcher still holds the disk and the tap."
+    from mininet.net import Containernet
+    image = tmp_path / 'base'
+    image.write_bytes( bytes( 512 ) )
+    net = Containernet( controller=None )
+    try:
+        net.start()
+        vm = net.addVM( 'vm1', image, firmware=image, executable='/bin/sleep', seed=False,
+                        bootTimeout=10, persistent=persistent )
+        net.addLink( vm, net.addHost( 'h1' ) )
+        monkeypatch.setattr( Path, 'is_char_device', lambda path: True )
+        monkeypatch.setattr( 'mininet.vm.os.access', lambda path, mode: True )
+        monkeypatch.setattr( vm, '_launch', lambda *_: [ sys.executable, '-c', _SLOW_EXIT ] )
+        monkeypatch.setattr( vm, '_running', lambda _: 'ready' in ( vm.directory / 'log' ).read_text() )
+        for stop in vm.shutdown, lambda: net.delLink( net.links[ 0 ] ):
+            vm.start()
+            vm.process.kill()
+            vm.process.wait( timeout=5 )
+            stop()
         assert not vm.taps and 'tap0' not in vm.netCmd( 'ip link' )
     finally:
         net.stop()
@@ -506,7 +570,7 @@ def testRemovalRetry():
     vm.process = Mock()
     vm.process.poll.return_value = None
     vm.taps, vm.ports, vm.removing = { 'a': 'tap1' }, { 'a': 1 }, set()
-    vm._api, vm._net = Mock(), Mock()
+    vm._api, vm._net, vm._waitTap = Mock(), Mock(), Mock()
     vm._present = Mock( return_value=True )
     vm._wait = Mock( side_effect=[ TimeoutError(), None ] )
     with pytest.raises( TimeoutError ):

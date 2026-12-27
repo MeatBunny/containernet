@@ -85,7 +85,7 @@ def _cleanVM( path ):
                 if monotonic() >= deadline:
                     raise RuntimeError( 'VM still running: %s' % path ) from None
                 sleep( .05 )
-        _removeWorkspace( path )
+    _removeWorkspace( path )
 
 
 def _removeWorkspace( path ):
@@ -441,7 +441,7 @@ class VM( Node ):
 
     def __init__( self, name, image, cpus=2, memory=1024, persistent=False,
                   firmware=None, executable=None, seed=True,
-                  username=None, sshKeys=(), bootTimeout=120, windows=False,
+                  username=None, sshKeys=(), bootTimeout=240, windows=False,
                   agent=None, commandTimeout=30, inNamespace=True, privatePids=True,
                   gui=False, reflink=False, **params ):
         Disk.checkMode( persistent, reflink )
@@ -711,6 +711,8 @@ class VM( Node ):
         if intf not in self.taps:
             self._net( 'ip', 'tuntap', 'add', tap, 'mode', 'tap' )
             self.taps[ intf ] = tap
+        else:
+            self._waitTap( tap )
         self._net( 'ip', 'link', 'set', tap, 'mtu', str( mtu ), 'up' )
         for src, dst in ( ( dev, tap ), ( tap, dev ) ):
             self._net( 'tc', 'qdisc', 'replace', 'dev', src, 'clsact' )
@@ -718,6 +720,14 @@ class VM( Node ):
             self._net( 'tc', 'filter', 'add', 'dev', src, 'ingress', 'matchall',
                        'action', 'mirred', 'egress', 'redirect', 'dev', dst )
         return dict( id='nic%d' % port, tap=tap, mac=intf.mac, mtu=mtu )
+
+    def _waitTap( self, tap ):
+        "The kernel can close the tap of QEMU with io_uring only after the exit."
+        deadline = monotonic() + 10
+        while 'LOWER_UP' in json.loads( self._net( 'ip', '-j', 'link', 'show', tap ) )[ 0 ][ 'flags' ]:
+            if monotonic() >= deadline:
+                raise RuntimeError( '%s: a hypervisor still holds %s' % ( self.name, tap ) )
+            sleep( .05 )
 
     def attachNIC( self, intf ):
         "Wire the tap before exposing it to the running guest."
@@ -744,6 +754,7 @@ class VM( Node ):
             self._releaseNIC( device )
         # External cleanup may already have ended the private namespace.
         if self.shell and self.shell.poll() is None:
+            self._waitTap( self.taps[ intf ] )
             self._net( 'ip', 'tuntap', 'del', self.taps[ intf ], 'mode', 'tap' )
         self.removing.discard( intf )
         del self.taps[ intf ]
@@ -1109,16 +1120,16 @@ class VM( Node ):
             self._cancel.set()
 
     def shutdown( self, graceful=True ):
-        "Release disks only after the namespace-aware launcher exits."
+        "Release disks only after the launcher and the hypervisor exit."
         process = self.process
         if process and process.poll() is None:
             reason = None
             if graceful:
                 try:
                     self._powerButton()
-                    process.wait( timeout=8 )
+                    process.wait( timeout=30 )
                 except subprocess.TimeoutExpired:
-                    reason = 'no power-off within 8 seconds'
+                    reason = 'no power-off within 30 seconds'
                 except ( OSError, RuntimeError, http.client.HTTPException ) as exc:
                     reason = exc
             if process.poll() is None:
@@ -1130,13 +1141,14 @@ class VM( Node ):
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait( timeout=3 )
+        if self.directory:
+            # A killed launcher does not wait for the hypervisor.
+            _cleanVM( self.directory )
+            self.directory = None
         self.process = None
         if self.disk:
             self.disk.close()
             self.disk = None
-        if self.directory:
-            _removeWorkspace( self.directory )
-            self.directory = None
         self.state = 'stopped'
 
     def terminate( self ):

@@ -142,7 +142,7 @@ The CLI command `state` prints the state of the lab as JSON. In a script, `net.s
 
 ## Stop a lab
 
-- `sudo systemctl stop containernet-lab-ab` is the usual stop. The lab interrupts a line that runs, the script stops its lab with `net.stop()`, and systemd ends what is left. The command returns when the lab is gone. It also stops a lab that hangs.
+- `sudo systemctl stop containernet-lab-ab` is the usual stop. The lab interrupts a line that runs, the script stops its lab with `net.stop()`, and systemd ends what is left. The command returns when the lab is gone. The lab has 10 minutes for its stop, because its integrated VMs power off one after another, each in up to 30 seconds. Then systemd kills it, so the command also stops a lab that hangs. `sudo systemctl kill --signal=KILL containernet-lab-ab` ends such a lab at once.
 - `sudo venv/bin/mn --lab ab --cmd exit` ends the CLI. The reply comes at once, then the script stops the lab and the unit ends. `py exit()` does the same.
 - A lab whose process ends without its stop, after a crash, a kill, a failed start or a script that ends without `net.stop()`, gets a cleanup step: the unit removes what is left of the lab, as `mn -c --lab ab` does. It never touches a lab that another process holds. A lab without an id gets the cleanup of `mn -c`, see [Clean up a stopped lab](../README-beta.md#clean-up-a-stopped-lab).
 - `mn -c --lab ab` removes what is left of a lab, but it does not end the process of a detached lab.
@@ -169,7 +169,7 @@ This example puts lab `ab` in `labs.slice` and restricts its processes to CPU 1.
 
 ```bash
 sudo systemd-run --unit=containernet-lab-ab --slice=labs.slice \
-    --collect --service-type=notify -p KillMode=mixed \
+    --collect --service-type=notify -p KillMode=mixed -p TimeoutStopSec=600 \
     -p Delegate=yes -p DelegateSubgroup=manager -p AllowedCPUs=1 \
     --setenv=CONTAINERNET_SERVE=1 \
     "$PWD/venv/bin/mn" --lab ab --topo single,2 --switch ovsbr --controller none

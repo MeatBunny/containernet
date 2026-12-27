@@ -132,7 +132,7 @@ or `vm.shutdown()`, `vm.start()` boots it again on the same links. Use
 | `seed=True` | Generate a NoCloud FAT disk labelled `cidata`. Pass a path for an existing raw seed disk, or `False` for none. |
 | `username`, `sshKeys` | Optional cloud-init user name and list of SSH public key strings. The node name becomes the guest hostname. |
 | `agent` | Defaults to enabled with a generated Linux seed. A supplied seed or prepared guest can opt in with `agent=True` if it starts qemu-ga itself. |
-| `bootTimeout=120` | Overall deadline in seconds per VM. The VMM must report Running. With the agent enabled the guest must also answer guest-ping. |
+| `bootTimeout=240` | Overall deadline in seconds per VM. The VMM must report Running. With the agent enabled the guest must also answer guest-ping. |
 | `commandTimeout=30` | Default command deadline in seconds. Override per call with `timeout=`. |
 | `windows=True` | Enable Hyper-V CPU features. Use `seed=False` with a prepared UEFI guest with virtio drivers. COM1 defaults to console access. Set `agent=True` to dedicate it to qemu-ga. Installation and TPM management are outside this API. |
 
@@ -340,8 +340,8 @@ address detection before reporting a new address as usable.
 An MTU request without an IP address applies to IPv4
 on Windows. Without an agent, configure these guests yourself.
 For slow Windows guests under nested KVM, allow time for PowerShell
-and adapter setup. The Windows checks used `bootTimeout=150` for startup
-and `commandTimeout=60` for live changes.
+and adapter setup. The Windows checks started within 150 seconds and used
+`commandTimeout=60` for live changes.
 
 Use `vm.guestInterfaces()` to read the guest's current interface names,
 MACs and addresses, including DHCP leases. Each call asks the agent.
@@ -516,7 +516,8 @@ disk. Disposable boots discard the new device settings.
   `qemu-ga -m vsock-listen -p 3:9000`. A guest waiting for DHCP can
   delay cloud-init.
 - Always call `net.stop()` in a finally block. It requests ACPI power
-  off, then terminates a guest that fails to exit and prints the reason.
+  off, then terminates a guest that fails to exit within 30 seconds and
+  prints the reason.
   A forced stop may require filesystem recovery on a persistent image.
   After interruption run `sudo env PATH="$PATH" mn -c`, adding `--lab`
   and the id for a named lab. Cleanup uses node namespaces and private ownership markers.

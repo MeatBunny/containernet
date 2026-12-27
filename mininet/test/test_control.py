@@ -548,6 +548,8 @@ class testServe( unittest.TestCase ):
                                 'os.getcwd() )' ),
                           ( repr( ( os.environ.get( 'HOME' ),
                                     os.getcwd() ) ) + '\n', 0 ) )
+        self.assertEqual( subprocess.check_output(
+            [ 'systemctl', 'show', '-P', 'TimeoutStopUSec', unit ] ), b'10min\n' )
         self.assertEqual( subprocess.call( [ 'systemctl', 'stop', unit ] ),
                           0 )
         self.assertFalse( os.path.exists( sockPath( 'ab' ) ) )

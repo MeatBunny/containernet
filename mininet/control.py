@@ -346,6 +346,8 @@ def detach( lab, argv, timeout=600 ):
             '-p', 'Delegate=yes', '-p', 'DelegateSubgroup=manager',
             '-p', 'EnvironmentFile=-' + f.name,
             '-p', 'KillMode=mixed', '-p', 'TimeoutStartSec=%g' % timeout,
+            # Each VM of the lab can need 30 seconds, one after another
+            '-p', 'TimeoutStopSec=600',
             '-p', 'TasksMax=infinity', '-p', 'ExecStopPost="%s" -P -c '
             '"from mininet.control import stopPost; stopPost(\'%s\', \'%s\')"' %
             ( sys.executable, lab, f.name ) ] + argv
