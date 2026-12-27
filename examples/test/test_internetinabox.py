@@ -725,7 +725,8 @@ def testOpenwrtSeeds( tmp_path ):
             seed = tmp_path / ( name + '.img' )
             writeFatDisk( seed, files )
             net.addMicroVM( name, **base, seed=seed, memory=80, ip=None,
-                            cmdline='console=ttyS0,115200 root=/dev/vda rootwait rw' )
+                            cmdline='console=ttyS0,115200 earlyprintk=ttyS0,115200 '
+                                    'root=/dev/vda rootwait rw' )
         net.start()
         for name in ( 'east', 'west' ):
             box.checkOpenwrtSeed( net[ name ] )

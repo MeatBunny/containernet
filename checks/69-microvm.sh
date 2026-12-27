@@ -21,12 +21,14 @@ echo "== Boot two guests, exchange traffic and check private writes"
 root python3 -u - "$image" <<'PY' || fail "converted microVM"
 import hashlib
 from pathlib import Path
+import shutil
 import sys
 from time import monotonic
 from unittest.mock import patch
 
 from mininet.net import Containernet
 from mininet.node import OVSBridge
+from mininet.vm import MicroVM
 
 image = Path(sys.argv[1])
 
@@ -83,5 +85,27 @@ finally:
     net.stop()
 assert all(not folder.exists() for folder in folders)
 assert before == digest()
+
+# A damaged kernel halts the CPU before its console starts: the boot timeout shows the reason
+assets = image.parent / 'assets'
+shutil.copytree(MicroVM.assets, assets)
+with (assets / 'kernel').open('r+b') as kernel:
+    kernel.seek(kernel.seek(0, 2) // 2)
+    kernel.write(bytes(4096))
+net = Containernet(controller=None)
+with patch.object(MicroVM, 'assets', assets), patch('mininet.vm.error') as error:
+    try:
+        net.addMicroVM('m3', rootfs=image, bootTimeout=20)
+        net.start()
+        raise AssertionError('the damaged kernel started')
+    except TimeoutError:
+        shown = ''.join(call.args[0] for call in error.mock_calls)
+    finally:
+        net.stop()
+print(shown)
+assert 'System halted' in shown and 'KVM halt_exits' in shown
+# The size and the hash tell a damaged file from damaged memory of the guest
+data = (assets / 'kernel').read_bytes()
+assert '%d bytes, SHA-256 %s' % (len(data), hashlib.sha256(data).hexdigest()) in shown
 PY
 pass "ext4 conversion, microVM boot, traffic, hotplug, files and disk isolation"

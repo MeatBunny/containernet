@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import socket
 import subprocess
 import sys
 
@@ -389,6 +390,131 @@ def testRestart( tmp_path, monkeypatch ):
         net.stop()
 
 
+def testTimeoutLog( tmp_path, monkeypatch ):
+    "QEMU stays alive after a KVM error: the timeout must show its output."
+    from time import monotonic
+    from mininet.net import Containernet
+    image = tmp_path / 'base'
+    image.write_bytes( bytes( 512 ) )
+    net = Containernet( controller=None )
+    try:
+        net.start()
+        vm = net.addVM( 'vm1', image, firmware=image, executable='/bin/sleep', seed=False, bootTimeout=10 )
+        monkeypatch.setattr( Path, 'is_char_device', lambda path: True )
+        monkeypatch.setattr( 'mininet.vm.os.access', lambda path, mode: True )
+        monkeypatch.setattr( vm, '_launch', lambda *_: [ 'sh', '-c', 'echo hypervisor error >&2; exec sleep 120' ] )
+        monkeypatch.setattr( vm, '_running', lambda _: 'error' in ( vm.directory / 'log' ).read_text() )
+        vm.start()
+        with pytest.raises( TimeoutError, match='(?s)waiting for the guest.*hypervisor error' ):
+            vm._wait( lambda _: False, monotonic(), 'the guest' )
+    finally:
+        net.stop()
+
+
+def testCounters( tmp_path, monkeypatch ):
+    "A boot timeout on Cloud Hypervisor shows its threads, what its devices did, the kernel file and the serial output."
+    from mininet.net import Containernet
+    image = tmp_path / 'base'
+    image.write_bytes( bytes( 512 ) )
+    shown, reads, seconds, readText = [], iter( ( 5, 12 ) ), iter( ( 1, 4 ) ), Path.read_text
+
+    def read( path, *args, **kwargs ):
+        if path.name == 'cgroup.threads':
+            return '7\n'
+        if path == Path( '/proc/7/task/7/stat' ):
+            return '7 (vcpu (0)) R%s %d 0 0\n' % ( ' 0' * 10, next( seconds ) * os.sysconf( 'SC_CLK_TCK' ) )
+        if path.parent == Path( '/proc/7' ):
+            return dict( comm='vcpu (0)\n', wchan='kvm_vcpu_halt' )[ path.name ]
+        return readText( path, *args, **kwargs )
+
+    def wait( *_args ):
+        raise TimeoutError( 'guest boot' )
+
+    def api( operation, **_kwargs ):
+        assert operation == 'counters'
+        return { '_disk0': { 'read_ops': next( reads ), 'write_ops': 3, 'name': 'disk' } }
+
+    port, guest = socket.socketpair()
+    guest.sendall( b'early line\r\n' * 70 + b'\x1b[2JKernel panic\r\n' )
+    guest.close()
+    net = Containernet( controller=None )
+    try:
+        net.start()
+        vm = net.addVM( 'vm1', image, firmware=image, executable='/bin/sleep', seed=False )
+        monkeypatch.setattr( vm, 'serial', lambda **_: port )
+        monkeypatch.setattr( Path, 'is_char_device', lambda path: True )
+        monkeypatch.setattr( 'mininet.vm.os.access', lambda path, mode: True )
+        monkeypatch.setattr( 'mininet.vm.error', shown.append )
+        monkeypatch.setattr( vm, '_launch', lambda *_: [ 'sh', '-c', 'exec sleep 120', '--kernel', str( image ) ] )
+        monkeypatch.setattr( vm, '_wait', wait )
+        monkeypatch.setattr( vm, '_api', api )
+        monkeypatch.setattr( Path, 'read_text', read )
+        with pytest.raises( TimeoutError, match='guest boot' ):
+            vm.start()
+        assert vm.process is vm.directory is None
+    finally:
+        net.stop()
+    waits, text, kernel, serial = shown
+    assert '%s: 512 bytes, SHA-256 %s\n' % ( image, hashlib.sha256( bytes( 512 ) ).hexdigest() ) in kernel
+    changes, total = text.splitlines()
+    assert 'CPU time of vcpu (0) 7 (ms) +3000' in changes
+    assert '_disk0 read_ops +7' in changes and 'write_ops' not in changes
+    assert '_disk0 read_ops 12, _disk0 write_ops 3' in total and waits.endswith( ': vcpu (0) kvm_vcpu_halt\n' )
+    assert serial.count( 'early line\n' ) == 69 and serial.endswith( '\n[2JKernel panic\n' )
+
+
+@pytest.mark.parametrize( 'refused', [ None, 'screendump', 'human-monitor-command', 'no file' ] )
+def testTimeoutState( tmp_path, monkeypatch, refused ):
+    "A boot timeout on QEMU shows the CPUs and the screen, and it stays a timeout without them."
+    from mininet.net import Containernet
+    image = tmp_path / 'base'
+    image.write_bytes( bytes( 512 ) )
+    shown = []
+
+    def qmp( operation, timeout=3, **arguments ):
+        if operation == refused:
+            raise ConnectionError( 'QMP disconnected' )
+        if operation == 'screendump' and not refused:
+            Path( arguments[ 'filename' ] ).write_bytes( b'picture' )
+        return '\r\nCPU#0\r\nRAX=1\r\nRIP=%d HLT=0\r\nCR0=1\r\n' % ( len( shown ) - 2 )
+
+    net = Containernet( controller=None )
+    try:
+        net.start()
+        vm = net.addVM( 'vm1', image, backend='qemu', gui=True, firmware=image, executable='/bin/sleep',
+                        seed=False, bootTimeout=1 )
+        monkeypatch.setattr( Path, 'is_char_device', lambda path: True )
+        monkeypatch.setattr( 'mininet.vm.os.access', lambda path, mode: True )
+        monkeypatch.setattr( 'mininet.vm.error', shown.append )
+        monkeypatch.setattr( 'tempfile.tempdir', str( tmp_path ) )
+        monkeypatch.setattr( vm, '_launch', lambda *_: [ 'sleep', '120' ] )
+        monkeypatch.setattr( vm, '_running', lambda _: False )
+        monkeypatch.setattr( vm, '_qmp', qmp )
+        with pytest.raises( TimeoutError, match='guest boot' ):
+            vm.start()
+        assert vm.process is vm.directory is None
+    finally:
+        net.stop()
+    _threads, counters, *states, last = shown
+    assert counters.startswith( '*** vm1 has used ' ) and '. In 3 s: ' in counters
+    pictures = list( tmp_path.glob( 'vm1-*' ) )
+    if refused:
+        assert not pictures
+        if refused == 'no file':
+            assert last.startswith( '*** Cannot show the state of vm1: ' ) and 'screen.png' in last
+        else:
+            assert last == '*** Cannot show the state of vm1: QMP disconnected\n'
+    else:
+        path, = pictures
+        assert path.read_bytes() == b'picture' and str( path ) in last
+    if refused == 'human-monitor-command':
+        assert not states
+    else:
+        first, second = states
+        assert 'CPU time' in first and first.endswith( ':\nCPU#0\nRIP=0 HLT=0\n' )
+        assert second.endswith( ':\nCPU#0\nRIP=1 HLT=0\n' )
+
+
 _SLOW_EXIT = """
 import ctypes, fcntl, os, signal, struct, time
 signal.pthread_sigmask( signal.SIG_BLOCK, [ signal.SIGTERM ] )
@@ -502,14 +628,15 @@ def testMonitorDescriptor():
 
 
 @pytest.mark.parametrize( 'backend', [ CloudHypervisor, QEMU ] )
-def testWindowsAgent( monkeypatch, backend ):
+def testWindowsAgent( tmp_path, monkeypatch, backend ):
     import base64
     from contextlib import nullcontext
     from threading import Lock
     from time import monotonic
     from unittest.mock import Mock
     vm = object.__new__( backend )
-    vm.name = 'vm1'
+    vm.name, vm.directory = 'vm1', tmp_path
+    ( tmp_path / 'log' ).touch()
     vm.windows = vm.agent = True
     vm._serialLock = Lock()
     vm.process, vm.state, vm.commandTimeout = Mock(), 'booted', 3

@@ -832,7 +832,8 @@ def addNodes( net, bridges, root, sealed, gateway ):
     for name in ROUTERS:
         if name == 'homegw':
             net.addMicroVM( name, memory=80, ip=None,
-                            cmdline='console=ttyS0,115200 root=/dev/vda rootwait rw',
+                            cmdline='console=ttyS0,115200 earlyprintk=ttyS0,115200 '
+                                    'root=/dev/vda rootwait rw',
                             **gateway )
         elif name == 'cgnhomegw':
             net.addHost( name, cls=LinuxRouter, privatePids=True, ip=None )

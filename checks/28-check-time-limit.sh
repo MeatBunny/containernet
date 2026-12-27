@@ -1,5 +1,5 @@
 #!/bin/bash
-# A check that hits its time limit shows the end of each text file in its work directory and loses each process that lives on: run() of test_checks.py returns exit code 124 and the known line of build.txt, and kills and names a root process in another session, also when the trap of the check outlasts the grace time and timeout kills itself; a process that keeps the output of a finished check open is killed and named too
+# A check that hits its time limit shows the end of each text file in its work directory and loses each process that lives on: run() of test_checks.py returns exit code 124 and the known line of build.txt, copies a picture to the results directory, and kills and names a root process in another session, also when the trap of the check outlasts the grace time and timeout kills itself; a process that keeps the output of a finished check open is killed and named too
 . "$CHECKS/lib.sh"
 
 # The mark of the root process: "sleep 328.328". The pattern [.] does not
@@ -8,6 +8,7 @@ trap "sudo pkill -KILL -f 'sleep 328[.]32[89]'" EXIT
 cat > "$CHECK_DIR/slow.sh" <<'EOS'
 echo "known line 28 of the build" > "$CHECK_DIR/build.txt"
 printf 'binary line 28\n\0\377' > "$CHECK_DIR/disk"
+echo "picture 28" > "$CHECK_DIR/screen.png"
 sudo setsid -w bash -c 'trap "" TERM HUP; exec sleep 328.328' > /dev/null 2>&1 &
 sleep 60
 EOS
@@ -16,7 +17,7 @@ run() {
     python3 -c 'import os, sys
 sys.path.insert( 0, os.environ[ "CHECKS" ] )
 import test_checks
-out, rc = test_checks.run( sys.argv[ 1 ], int( sys.argv[ 2 ] ), os.environ )
+out, rc = test_checks.run( sys.argv[ 1 ], int( sys.argv[ 2 ] ), os.environ, os.environ[ "CHECK_DIR" ] + "/results" )
 print( out )
 print( "exit code %d" % rc )' "$@"
 }
@@ -29,6 +30,8 @@ echo "the processes with the mark after run(): ${left:-none}"
 grep -q '^==> .*/build.txt <==$' <<< "$out" || fail "the output has no header for build.txt"
 grep -q '^known line 28 of the build$' <<< "$out" || fail "the output has not the known line of build.txt"
 ! grep -aq '^binary line 28$' <<< "$out" || fail "the output has the content of a binary file"
+grep -q '^picture 28$' "$CHECK_DIR/results/screen.png" || fail "the picture is not in the results directory"
+[ -w "$CHECK_DIR/results" ] || fail "the user cannot write the new results directory"
 [ -z "$left" ] || fail "a root process of the script lives on after run()"
 grep -q -E '^[0-9]+ sleep 328\.328$' <<< "$out" || fail "the output does not name the killed root process"
 # timeout sends KILL 30 seconds after TERM, also to itself

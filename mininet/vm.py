@@ -501,9 +501,12 @@ class VM( Node ):
             raise RuntimeError( 'VM is not running' )
         if self.process.poll() is not None:
             self.state = 'exited'
-            log = ( self.directory / 'log' ).read_text( errors='replace' )
             raise RuntimeError( '%s exited (%s): %s' %
-                                ( self.backend, self.process.returncode, log[ -1500: ] ) )
+                                ( self.backend, self.process.returncode, self._logTail() ) )
+
+    def _logTail( self ):
+        "The end of the hypervisor's output, with room for a KVM error and register dump of QEMU."
+        return ( self.directory / 'log' ).read_text( errors='replace' )[ -3000: ]
 
     def _wait( self, ready, deadline, description ):
         reason = ''
@@ -515,7 +518,8 @@ class VM( Node ):
             except ( OSError, http.client.HTTPException ) as exc:
                 reason = str( exc )
             sleep( min( .1, max( 0, deadline - monotonic() ) ) )
-        raise TimeoutError( '%s timed out waiting for %s. %s' % ( self.name, description, reason ) )
+        raise TimeoutError( ( '%s timed out waiting for %s. %s\n%s' %
+                              ( self.name, description, reason, self._logTail() ) ).rstrip() )
 
     def config( self, defaultRoute=None, **params ):
         "Guest addresses and the default route are applied at boot."
@@ -831,9 +835,60 @@ class VM( Node ):
                 if self.gateway:
                     self._checkedGuest( [ 'ip', 'route', 'replace', 'default', 'via', str( self.gateway ) ],
                                         deadline )
-        except BaseException:
-            self.shutdown( graceful=False )
+        except BaseException as exc:
+            try:
+                if self.process and isinstance( exc, TimeoutError ):
+                    self._showGuest()
+            finally:
+                self.shutdown( graceful=False )
             raise
+
+    def _showGuest( self ):
+        "Show if the guest hangs or is only slow, before the cleanup removes it."
+        try:
+            waits = []
+            for tid in ( Path( self.cgroupPath ) / 'cgroup.threads' ).read_text().split():
+                with suppress( OSError ):  # The thread can end meanwhile.
+                    waits.append( '%s %s' % ( Path( '/proc', tid, 'comm' ).read_text().strip(),
+                                              Path( '/proc', tid, 'wchan' ).read_text() ) )
+            # First, because a deadlock of the hypervisor also stops its API, which has some counters.
+            error( '*** The threads of %s wait in: %s\n' % ( self.name, ', '.join( waits ) ) )
+            before = self._counters()
+            sleep( 3 )
+            total = self._counters()
+            changes = { key: value - before.get( key, 0 ) for key, value in total.items() }
+            error( '*** %s has used %.1f s of CPU time. In 3 s: %s\nSince the start: %s\n' %
+                   ( self.name, self.cpuStat()[ 'usage_usec' ] / 1e6,
+                     ', '.join( '%s %+d' % change for change in changes.items() if change[ 1 ] ) or 'nothing',
+                     ', '.join( '%s %d' % count for count in total.items() if count[ 1 ] ) ) )
+        except ( OSError, RuntimeError, ValueError, http.client.HTTPException ) as exc:
+            error( '*** Cannot show the counters of %s: %s\n' % ( self.name, exc ) )
+        # With an intact file, the memory of a guest with a corrupt kernel is wrong.
+        for option, path in zip( self.process.args, self.process.args[ 1: ] ):
+            if option in ( '--kernel', '--initramfs', '-kernel', '-initrd' ):
+                try:
+                    with open( path, 'rb' ) as boot:
+                        digest = hashlib.file_digest( boot, 'sha256' ).hexdigest()
+                        error( '*** %s booted %s: %d bytes, SHA-256 %s\n' % ( self.name, path, boot.tell(), digest ) )
+                except OSError as exc:
+                    error( '*** Cannot read the boot file of %s: %s\n' % ( self.name, exc ) )
+
+    def _counters( self ):
+        "The CPU time of each thread of the hypervisor and the counters of KVM for the guest."
+        counters = {}
+        for tid in ( Path( self.cgroupPath ) / 'cgroup.threads' ).read_text().split():
+            with suppress( OSError ):  # The thread can end meanwhile.
+                # Without task/, the time is the one of the whole process.
+                text = Path( '/proc', tid, 'task', tid, 'stat' ).read_text()
+                name, state = text.split( ' (', 1 )[ 1 ].rsplit( ') ', 1 )
+                ticks = sum( map( int, state.split()[ 11:13 ] ) )
+                counters[ 'CPU time of %s %s (ms)' % ( name, tid ) ] = ticks * 1000 // os.sysconf( 'SC_CLK_TCK' )
+            # The name has the thread that made the VM.
+            for path in Path( '/sys/kernel/debug/kvm' ).glob( tid + '-*/*' ):
+                # Not the directories of the CPUs and the histograms
+                with suppress( OSError, ValueError ):
+                    counters[ 'KVM ' + path.name ] = int( path.read_text() )
+        return counters
 
     def serial( self, timeout=None ):
         "Connect to the serial port even when no guest agent is available."
@@ -1169,7 +1224,7 @@ class CloudHypervisor( VM ):
         client = http.client.HTTPConnection( 'localhost' )
         try:
             client.sock = _connect( self.apiSocket, timeout )
-            client.request( 'GET' if operation == 'info' else 'PUT',
+            client.request( 'GET' if operation in ( 'info', 'counters' ) else 'PUT',
                             '/api/v1/vm.' + operation,
                             None if body is None else json.dumps( body ),
                             { 'Content-Type': 'application/json' } )
@@ -1183,6 +1238,28 @@ class CloudHypervisor( VM ):
 
     def _running( self, timeout ):
         return self._api( 'info', timeout=timeout )[ 'state' ] == 'Running'
+
+    def _counters( self ):
+        counters = super()._counters()
+        for device, values in self._api( 'counters' ).items():
+            counters.update( ( '%s %s' % ( device, key ), value ) for key, value in values.items()
+                             if isinstance( value, int ) )
+        return counters
+
+    def _showGuest( self ):
+        super()._showGuest()
+        output, end = b'', monotonic() + 3
+        try:
+            # The first connection gets the output since the start, up to 1 MiB.
+            with self.serial( timeout=3 ) as port, suppress( TimeoutError ):
+                while data := port.recv( 65536 ):
+                    output += data
+                    port.settimeout( _remaining( end ) )
+            lines = [ line.decode() for line in re.findall( rb'[\t -~]+', output ) ]
+            error( '*** The end of the serial output of %s:\n%s\n' %
+                   ( self.name, '\n'.join( lines[ -70: ] ) or 'nothing' ) )
+        except ( OSError, RuntimeError ) as exc:
+            error( '*** Cannot show the serial output of %s: %s\n' % ( self.name, exc ) )
 
     def _powerButton( self ):
         self._api( 'power-button', timeout=2 )
@@ -1254,7 +1331,8 @@ class MicroVM( CloudHypervisor ):
                 disk.seek( 1024 + 56 )  # ext superblock magic
                 if disk.read( 2 ) != b'\x53\xef':
                     raise ValueError( 'Expected a raw ext4 disk from util/prepare-microvm' )
-            cmdline = 'console=ttyS0 panic=1'
+            # earlyprintk: a stop before the start of the console leaves its reason on the port too.
+            cmdline = 'console=ttyS0 earlyprintk=ttyS0 panic=1'
             self.guestTimeout, self.guestShell = '/run/cnet/bin/timeout', '/run/cnet/bin/sh'
         elif not isinstance( seed, bool ):
             if not isinstance( seed, ( str, os.PathLike ) ):
@@ -1325,6 +1403,26 @@ class QEMU( VM ):
 
     def _running( self, timeout ):
         return self._qmp( 'query-status', timeout )[ 'running' ]
+
+    def _showGuest( self ):
+        super()._showGuest()
+        try:
+            for pause in 3, 0:
+                registers = self._qmp( 'human-monitor-command', timeout=10,
+                                       **{ 'command-line': 'info registers -a' } )
+                error( '*** %s has used %.1f s of CPU time. Its CPUs:\n%s\n' %
+                       ( self.name, self.cpuStat()[ 'usage_usec' ] / 1e6,
+                         '\n'.join( re.findall( r'^(?:CPU#|[ER]IP=).*\S', registers, re.M ) ) ) )
+                sleep( pause )
+            if self.gui:
+                picture = self.directory / 'screen.png'
+                self._qmp( 'screendump', timeout=10, filename=str( picture ), format='png' )
+                image = picture.read_bytes()
+                with NamedTemporaryFile( prefix=self.name + '-', suffix='.png', delete=False ) as screen:
+                    screen.write( image )
+                error( '*** The screen of %s: %s\n' % ( self.name, screen.name ) )
+        except ( OSError, RuntimeError, ValueError ) as exc:
+            error( '*** Cannot show the state of %s: %s\n' % ( self.name, exc ) )
 
     def _powerButton( self ):
         self._qmp( 'system_powerdown', timeout=2 )

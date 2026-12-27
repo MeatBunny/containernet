@@ -30,6 +30,7 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from unittest.mock import patch
 
@@ -42,6 +43,8 @@ from mininet.vm import seedFiles, vmLabs, writeFatDisk
 work = Path(__file__).parent
 image = work / 'base'
 mac = '02:00:00:00:00:01'
+# test_checks.py keeps the picture of the screen after a boot timeout.
+tempfile.tempdir = str(work)
 
 
 def checksum():

@@ -105,8 +105,9 @@ def killLeft( known ):
     return list( killed.values() )
 
 
-def run( script, limit, env ):
-    "Run a check in a new work directory CHECK_DIR: ( output, exit code )"
+def run( script, limit, env, results='/tmp' ):
+    """Run a check in a new work directory CHECK_DIR: ( output, exit code ).
+       Its pictures go to the directory results."""
     work = tempfile.mkdtemp( prefix='check-' )
     env = dict( env, CHECK_DIR=work )
     try:
@@ -154,6 +155,13 @@ def run( script, limit, env ):
                                     universal_newlines=True, errors='replace',
                                     check=False )
             out += '\n== the work files at the time limit\n' + tails.stdout
+        # pytest creates the directory of its junit file only at its end.
+        os.makedirs( results, exist_ok=True )
+        # Not at the end, which has the reason of a failure
+        out = subprocess.run( [ 'sudo', 'find', work, '-maxdepth', '1', '-name', '*.png',
+                                '-exec', 'install', '-v', '-m', '644', '-t', results, '{}', '+' ],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              universal_newlines=True, errors='replace', check=False ).stdout + out
     finally:
         # A check can leave root-owned files in its work directory
         subprocess.run( [ 'sudo', 'rm', '-rf', work ], check=False )
@@ -161,7 +169,7 @@ def run( script, limit, env ):
 
 
 @pytest.mark.parametrize( 'script', list( params() ) )
-def testCheck( script ):
+def testCheck( script, pytestconfig ):
     name = os.path.basename( script )[ :-3 ]
     limit = LONG.get( name[ :2 ], LIMIT )
     env = dict( os.environ, D=PROJECT, CHECKS=CHECKS, CHECK_LIMIT=str( limit - MARGIN ),
@@ -176,7 +184,9 @@ def testCheck( script ):
     path = env.get( 'PATH', '' ).split( os.pathsep )
     env[ 'PATH' ] = os.pathsep.join(
         path + [ d for d in ( '/usr/local/sbin', '/usr/sbin', '/sbin' ) if d not in path ] )
-    out, rc = run( script, limit, env )
+    # The junit file is in the directory that a test runner keeps
+    junit = pytestconfig.option.xmlpath
+    out, rc = run( script, limit, env, os.path.dirname( os.path.abspath( junit ) ) if junit else '/tmp' )
     print( out )
     if rc == 0:
         return

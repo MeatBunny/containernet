@@ -508,6 +508,21 @@ disk. Disposable boots discard the new device settings.
 
 - For KVM errors check `/dev/kvm` on the lab machine. For a missing
   binary or firmware, rerun the beta playbook.
+- If a guest times out at startup, Containernet prints the function of the
+  host kernel in which each thread of the hypervisor waits. Then it prints
+  what changed in 3 seconds, and the totals: the CPU time of each thread, the
+  counters of KVM and, on Cloud Hypervisor, the counters of the devices.
+  With a direct kernel boot, it also prints the size and the SHA-256 of the
+  kernel and of the initramfs. If the guest reports a corrupt kernel and the
+  file is intact, the memory of the guest was wrong. On
+  Cloud Hypervisor, the end of the serial output follows, unless another
+  connection has read it. With `earlyprintk=ttyS0` in `cmdline`, an x86
+  Linux kernel that stops before its console starts leaves its reason there
+  too. On QEMU, Containernet also prints the CPU time and the instruction
+  pointer (`RIP`) of each CPU, twice. In a guest that is only slow, both
+  change. If not, it hangs or waits.
+  With `gui=True`, it also saves a picture of the screen in `/tmp` and
+  prints the path. The file belongs to root and stays until you remove it.
 - If a Linux guest times out at startup, retry with `agent=False` and inspect the
   serial console. Check the NoCloud datasource and assigned MACs.
   In QEMU check `systemctl status qemu-guest-agent.service` and
