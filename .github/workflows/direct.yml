@@ -1,13 +1,25 @@
 name: Direct installation
 
 # Install Containernet on the GitHub machine itself and run the tests.
-# tests.yml calls this workflow.
+# tests.yml and full.yml call this workflow.
 on:
   workflow_call:
     inputs:
       os:
         type: string
         required: true
+      opt:
+        description: Install as root in /opt/containernet, not as the user in the checkout
+        type: boolean
+        default: false
+      podman:
+        description: Install with Podman in place of Docker
+        type: boolean
+        default: false
+      fast:
+        description: Leave out the slow tests and the microVM guest assets
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,7 +31,9 @@ jobs:
     # each step has a limit, where it fails, and their sum is below this one.
     timeout-minutes: 240
     env:
+      TREE: ${{ inputs.opt && '/opt/containernet' || github.workspace }}
       RESULTS: /tmp/results
+      MARK: ${{ inputs.fast && '-m "not slow"' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
@@ -52,6 +66,31 @@ jobs:
             exit 75
           }
 
+      - name: Copy the project to /opt as root
+        timeout-minutes: 2
+        if: ${{ inputs.opt }}
+        run: sudo cp -r . "$TREE"
+
+      # The playbook installs no Podman beside Docker. The firewall rules, the
+      # bridge, the socket and GitHub's own tmpfiles rule for the socket stay
+      # after the packages are gone. The image also sets the firewall driver of
+      # Podman to iptables, which is not the default of Ubuntu 26.04.
+      - name: Remove Docker
+        timeout-minutes: 5
+        if: ${{ inputs.podman }}
+        run: |
+          sudo apt-get purge -y docker-ce docker-ce-cli containerd.io
+          sudo rm -f /etc/tmpfiles.d/docker.conf /run/docker.sock
+          sudo rm -f /etc/containers/containers.conf.d/99-fix-firewall.conf
+          sudo ip link delete docker0
+          for ipt in iptables ip6tables; do
+            sudo $ipt -P FORWARD ACCEPT
+            for table in filter nat; do
+              sudo $ipt -t $table -F
+              sudo $ipt -t $table -X
+            done
+          done
+
       # apt leaves a mirror that sends nothing, but not one that sends 100 kB/s.
       - name: Use the Azure mirror of Ubuntu last
         timeout-minutes: 1
@@ -67,30 +106,40 @@ jobs:
       - name: Install
         id: install
         timeout-minutes: 30
+        env:
+          OPTIONS: ${{ inputs.podman && '-e containernet_engine=podman' || !inputs.fast && '-e microvm=true' || '' }}
         run: |
           mkdir "$RESULTS"
           sudo apt-get update
           sudo apt-get install -y ansible git
-          sudo ansible-playbook -i "localhost," -c local ansible/install.yml
-          python3 -m venv venv
-          source venv/bin/activate
-          pip install ".[test]"
+          sudo ansible-playbook -i "localhost," -c local "$TREE/ansible/install.yml" $OPTIONS
+          if [ "$TREE" = /opt/containernet ]; then
+            sudo python3 -m venv /opt/containernet/venv
+            sudo /opt/containernet/venv/bin/pip install "/opt/containernet[test]"
+          else
+            python3 -m venv venv
+            source venv/bin/activate
+            pip install ".[test]"
+          fi
 
       # One step for each part: a junit file holds one part. Each part also
-      # runs after a failure of the one before it.
+      # runs after a failure of the one before it. With /opt, the unit tests and
+      # the example tests run in a login shell of root, the checks as the user.
       - name: Unit tests
         timeout-minutes: 30
         env:
           PART: unit
+          RUN_IN: &shell ${{ inputs.opt && 'sudo bash -lc' || 'bash -c' }}
         run: &part |
-          source venv/bin/activate
-          make testall SUITE="$PART" PYTEST_ARGS="-m 'not slow' --junitxml=$RESULTS/$PART.xml -o junit_logging=all"
+          $RUN_IN '. "$0/venv/bin/activate" && cd "$0" && make testall SUITE="$1" PYTEST_ARGS="$2"' \
+            "$TREE" "$PART" "$MARK --junitxml=$RESULTS/$PART.xml -o junit_logging=all"
 
       - name: Example tests
         if: &installed ${{ !cancelled() && steps.install.outcome == 'success' }}
         timeout-minutes: 60
         env:
           PART: examples
+          RUN_IN: *shell
         run: *part
 
       - name: Checks
@@ -98,6 +147,7 @@ jobs:
         timeout-minutes: 90
         env:
           PART: checks
+          RUN_IN: bash -c
         run: *part
 
       # The junit files hold the output of each test, also of a passed one.
@@ -111,18 +161,22 @@ jobs:
         if: *always
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ inputs.os }}-${{ github.run_attempt }}
+          name: ${{ inputs.os }}-${{ inputs.opt && 'opt' || 'home' }}-${{ inputs.podman && 'podman' || 'docker' }}-${{ github.run_attempt }}
           path: ${{ env.RESULTS }}
           retention-days: 14
 
       # Name each failed test and each test that must start a guest and did not.
       # Exit code 75: each failure has a line that matches a regular expression
       # of platform-failures.txt, so the machine failed.
+      # Check 69 skips with Podman, because its image converter uses Docker.
       - name: Judge the results
         timeout-minutes: 2
         if: *installed
         env:
-          GUESTS: 68-vm-node
+          GUESTS: >-
+            68-vm-node
+            ${{ !inputs.fast && !inputs.podman && '69-microvm' || '' }}
+            ${{ !inputs.fast && 'testOpenwrtSeeds testLab testScript testSealed testLibvirt' || '' }}
         shell: python3 {0}
         run: |
           import os

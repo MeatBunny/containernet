@@ -1,0 +1,53 @@
+name: Full tests
+
+# The whole suite with the slow tests, each night. A schedule runs only on the
+# default branch. A branch test/full/... runs this workflow and tests.yml.
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  push:
+    branches: ["test/full/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push makes the run of the older commit useless. The event keeps the
+# nightly run and a manual run of the same branch apart.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  direct:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+        podman: [false]
+        # At night, the installs in /opt wait for the second batch.
+        opt: ${{ fromJSON(github.event_name == 'schedule' && '[false]' || '[false, true]') }}
+        include:
+          # Ubuntu 24.04 has no Podman 5.7.0 or later.
+          - os: ubuntu-26.04
+            podman: true
+            opt: false
+    uses: ./.github/workflows/direct.yml
+    with:
+      os: ${{ matrix.os }}
+      podman: ${{ matrix.podman }}
+      opt: ${{ matrix.opt }}
+
+  # The second batch of the night starts when each job of the first has ended,
+  # also after a failure there, but not after a cancel.
+  direct-opt:
+    needs: direct
+    if: ${{ !cancelled() && github.event_name == 'schedule' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    uses: ./.github/workflows/direct.yml
+    with:
+      os: ${{ matrix.os }}
+      opt: true
