@@ -1,5 +1,5 @@
 #!/bin/bash
-# Check the installed binary and firmware, repeated installation and checksum rejection.
+# Check the installed binary and firmware, repeated installation, checksum rejection and the retries of both downloads.
 . "$CHECKS/lib.sh"
 [ "$(uname -m)" = x86_64 ] || skip "Cloud Hypervisor needs x86-64"
 play=("${PLAY[@]}" ansible/install.yml --tags qemu,cloud-hypervisor)
@@ -20,6 +20,7 @@ grep -E 'changed=0\b' "$CHECK_DIR/repeat" || fail "repeat install changed files"
 for key in cloud_hypervisor_sha256 cloudhv_sha256; do
     download "$CHECK_DIR/bad" "${play[@]}" -e "$key=$(printf '%064d' 1)" && fail "accepted wrong $key"
     grep -i 'checksum.*match' "$CHECK_DIR/bad" || { cat "$CHECK_DIR/bad"; fail "no checksum diagnostic"; }
+    grep 'Download.*(1 retries left)' "$CHECK_DIR/bad" || { cat "$CHECK_DIR/bad"; fail "no retry of the download"; }
     verify
 done
 pass "both VM assets verified and unchanged"

@@ -305,12 +305,15 @@
           ansible.builtin.debug:
             msg: "The Docker apt repository is in {{ docker_lists | join(', ') }}. The playbook keeps it and writes no /etc/apt/sources.list.d/docker.sources."
 
+        # retries works without until since ansible-core 2.16, an older one tries once
         - name: Download the Docker apt key
           when: docker_lists | length == 0
           ansible.builtin.get_url:
             url: "https://download.docker.com/linux/{{ docker_repo_os }}/gpg"
             dest: /etc/apt/keyrings/docker.asc
             mode: "0644"
+          retries: 2
+          delay: 10
 
         - name: Get the dpkg architecture
           ansible.builtin.command:
@@ -507,6 +510,8 @@
                 dest: "{{ ovs_build.path }}/openvswitch.tar.gz"
                 checksum: "sha256:{{ ovs_source_sha256 }}"
                 mode: "0644"
+              retries: 2
+              delay: 10
 
             - name: Unpack the source
               ansible.builtin.unarchive:
@@ -620,6 +625,8 @@
                 checksum: "sha256:{{ cloud_hypervisor_sha256 }}"
                 mode: "0755"
                 timeout: 60
+              retries: 2
+              delay: 10
 
             - name: Download the firmware tested by this release
               ansible.builtin.get_url:
@@ -628,6 +635,8 @@
                 checksum: "sha256:{{ cloudhv_sha256 }}"
                 mode: "0644"
                 timeout: 60
+              retries: 2
+              delay: 10
 
             - name: Install the verified files
               ansible.builtin.copy:
@@ -661,6 +670,8 @@
             cmd: docker build --output type=local,dest={{ microvm_build.path }} util/microvm
             chdir: "{{ playbook_dir | dirname }}"
           changed_when: true
+          retries: 2
+          delay: 10
         - name: Verify the microVM manifest before trusting its checksums
           ansible.builtin.command:
             cmd: sha256sum -c -
@@ -697,6 +708,8 @@
         cmd: docker build -t containernet_example:debian13 -f Dockerfile.debian13 .
         chdir: "{{ playbook_dir | dirname }}/examples/example-containers"
       changed_when: true
+      retries: 2
+      delay: 10
       tags:
         - notindocker
         - nopull
