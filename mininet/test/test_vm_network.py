@@ -2,11 +2,13 @@
 
 from contextlib import nullcontext
 import base64
+import ipaddress
 import json
+import re
 import socket
 import subprocess
 from time import monotonic
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -87,27 +89,39 @@ def testDefaultRoute( guest ):
     files = seedFiles( vm.name, nics, gateway=vm.gateway )
     nic = json.loads( files[ 'network-config' ] )[ 'ethernets' ][ 'nic0' ]
     assert nic[ 'routes' ] == [ dict( to='0.0.0.0/0', via='192.0.2.1' ) ]
-    nics[ 0 ][ 'managed' ] = False
-    with pytest.raises( ValueError, match='No managed' ):
-        seedFiles( vm.name, nics, gateway=vm.gateway )
     vm.seed = False
     with pytest.raises( NotImplementedError ):
         vm.setDefaultRoute( 'via 192.0.2.1' )
 
 
-def testUnsupportedNAT( guest ):
-    from mininet.net import Containernet
+@pytest.mark.parametrize( 'nic', [ dict( ip='192.0.2.2/32' ), dict( ip='198.51.100.2/24' ),
+                                   dict( ip='192.0.2.2/24', managed=False ), {} ] )
+def testUnreachableGateway( guest, nic ):
+    "The seed leaves out a gateway that no static address reaches, and the guest still boots."
     vm, _, _ = guest
-    vm.agent, vm.seed = False, True
-    net = Containernet( controller=None )
-    net.hosts.append( vm )
-    try:
-        with pytest.raises( NotImplementedError ):
-            net.addNAT()
-        assert 'nat0' not in net
-    finally:
-        net.hosts.remove( vm )
-        net.stop()
+    nics = [ dict( id='nic0', mac='02:00:00:00:00:01', mtu=1500, **nic ) ]
+    with patch( 'mininet.vm.error' ) as log:
+        files = seedFiles( vm.name, nics, gateway=ipaddress.ip_address( '192.0.2.1' ) )
+    assert b'routes' not in files[ 'network-config' ]
+    assert log.call_args.args[ 0 ].startswith( 'vm1: no default route via 192.0.2.1' )
+
+
+def testRefusedRoute( guest ):
+    "A route that the guest refuses is an error message. A failure of the agent stays an exception."
+    vm, _, _ = guest
+    vm.agent = True
+    vm.pexec = Mock( return_value=( '', 'Nexthop has invalid gateway', 2 ) )
+    del vm._checkedGuest
+    for route, text in ( ( 'via 198.51.100.1', 'invalid gateway' ), ( 'dev eth0', 'dev eth0' ),
+                         ( 'via 2001:db8::1', '2001:db8::1' ) ):
+        with patch( 'mininet.vm.error' ) as log:
+            vm.setDefaultRoute( route )
+        message, = log.call_args.args
+        assert message.startswith( 'vm1: ' ) and text in message
+    vm.pexec.assert_called_once()
+    vm.pexec.side_effect = RuntimeError( 'agent failure' )
+    with pytest.raises( RuntimeError, match='agent failure' ):
+        vm.setDefaultRoute( 'via 198.51.100.1' )
 
 
 @pytest.mark.parametrize( 'windows', [ False, True ] )
@@ -248,13 +262,74 @@ def testFailedReplacement( guest ):
                                  capture_output=True, text=True, check=False )
         assert result.returncode and result.stdout.splitlines() == [
             'link set dev lo up', 'address del 192.0.2.1/24 dev lo',
-            'address add 192.0.2.2/24 dev lo' ]
+            'address replace 192.0.2.2/24 dev lo' ]
         raise RuntimeError( 'refused' )
 
     vm._checkedGuest.side_effect = refuse
     with pytest.raises( RuntimeError, match='refused.*Observed.*192.0.2.1/24' ):
         intf.setIP( '192.0.2.2/24' )
     assert vm.IP() == '192.0.2.1'
+
+
+@pytest.mark.parametrize( 'taken', [ False, True ] )
+def testAddressReady( guest, taken ):
+    "Run the guest script in a host: it ends with a usable IPv6 address, also when another host has it."
+    from mininet.net import Containernet
+    vm, _, _ = guest
+    old, other, new = [ '2001:db8::%d/64' % i for i in ( 1, 2, 3 ) ]
+    net = Containernet( controller=None )
+    try:
+        host = net.addHost( 'h1', ip=old )
+        port = net.addLink( host, net.addHost( 'h2', ip=other ) ).intf1
+        net.start()
+
+        def run( cmd, _deadline ):
+            _, err, code = host.pexec( cmd )
+            if code:
+                raise RuntimeError( err )
+
+        vm._checkedGuest = run
+        address = other if taken else new
+        vm._linuxNIC( dict( name=port.name, mac=port.mac ), address, old, None, None )
+        state, = re.findall( 'inet6 2001:db8::.*', port.ipAddr() )
+        assert address in state and 'tentative' not in state
+    finally:
+        net.stop()
+
+
+@pytest.mark.parametrize( 'promote', [ 0, 1 ] )
+@pytest.mark.parametrize( 'new', [ '192.0.2.2', '192.0.2.3' ] )
+def testReplacePrimary( guest, promote, new ):
+    """setIP() replaces the primary address of a subnet, also with one that the guest has.
+       The kernel, here that of a host, keeps or removes the other addresses."""
+    from mininet.net import Containernet
+    vm, intf, rpc = guest
+    net = Containernet( controller=None )
+    try:
+        host = net.addHost( 'h1', ip='192.0.2.1/24', mac=intf.mac )
+        port = net.addLink( host, net.addHost( 'h2' ) ).intf1
+        net.start()
+        for name, value in ( 'all', 0 ), ( port.name, promote ):
+            host.cmd( 'sysctl -qw net/ipv4/conf/%s/promote_secondaries=%d' % ( name, value ) )
+        port.setIP( '192.0.2.3/24', overwrite=False )
+
+        def addresses():
+            return re.findall( r'inet ([\d.]+)/24', port.ipAddr() )
+
+        def run( cmd, _deadline ):
+            _, err, code = host.pexec( cmd )
+            if code:
+                raise RuntimeError( err )
+
+        vm._checkedGuest = run
+        rpc.side_effect = lambda *_: [ _nic( *( ( addr, 24 ) for addr in addresses() ), name=port.name ) ]
+        intf.assignedIP = '192.0.2.1/24'
+        assert addresses() == [ '192.0.2.1', '192.0.2.3' ]
+        intf.setIP( new + '/24' )
+        assert set( addresses() ) == ( { '192.0.2.3', new } if promote else { new } )
+        assert vm.IP() == new
+    finally:
+        net.stop()
 
 
 def testHotplugRename( guest ):

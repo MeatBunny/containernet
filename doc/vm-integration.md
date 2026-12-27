@@ -322,9 +322,14 @@ is second. Set `mtu` in the same dictionary. Use `addr1` or `addr2`
 to specify a fixed MAC. Cloud-init matches NICs by MAC.
 
 For a Linux guest, `net.addNAT()` and `defaultRoute='via 10.0.0.254'`
-set an IPv4 default route. A generated seed needs a managed static address
-on the gateway's subnet. Other seeds and live changes require the guest
-agent. Configure Windows routes inside the guest.
+set an IPv4 default route. A generated seed contains the route only with
+a managed static address on the gateway's subnet. Otherwise, Containernet
+prints an error and starts the VM without the route, so a guest with DHCP
+uses the route of its DHCP server. Other seeds and live changes require
+the guest agent. If the guest refuses the route, Containernet prints its
+message and goes on. If a required agent is missing or the guest runs
+Windows, `net.addNAT()` prints an error with the name of the VM and sets
+the route of the other hosts. Set the route of such a VM inside the guest.
 
 Each veth redirects ingress to its tap and vice versa. The namespace
 veth never needs the guest IP. Root queue disciplines remain available
@@ -336,7 +341,12 @@ only the static addresses and MTUs you specify at boot. Containernet
 matches adapters by MAC and keeps their native names. It uses `ip` on
 Linux and PowerShell on Windows. Setting a static address on Windows
 can disable DHCP. Containernet waits for Windows to finish duplicate
-address detection before reporting a new address as usable.
+address detection before reporting a new address as usable. On Linux,
+it turns this check off with `accept_dad=0` for an interface that gets an
+IPv6 address, so the guest uses the address at once, even if another host
+has it. The setting stays and also covers later addresses of the interface.
+With a generated seed, the guest sets its boot addresses itself and keeps
+the check.
 An MTU request without an IP address applies to IPv4
 on Windows. Without an agent, configure these guests yourself.
 For slow Windows guests under nested KVM, allow time for PowerShell
@@ -361,10 +371,12 @@ net.removeLink(link)
 Live IP or MTU configuration needs an agent. Choose the MAC before
 boot or when adding a link. Containernet verifies the requested address
 before updating the topology. It replaces the address it previously
-assigned. Use `overwrite=False` to keep it. On Linux, replacement is
-refused if removing the old IPv4 address could drop others on the
-same subnet. Guest network services can
-change these settings again. Leave DHCP on new links to the guest.
+assigned. Use `overwrite=False` to keep it. If the old IPv4 address is the
+primary one of its subnet, a Linux guest also drops the other addresses
+of that subnet, unless its setting `promote_secondaries` is 1 (the default
+of systemd), and only `vm.guestInterfaces()` shows this.
+Guest network services can change these settings again. Leave DHCP on new
+links to the guest.
 If removal times out, let the guest release the device and retry the call.
 
 For an appliance that manages its own networking, pass

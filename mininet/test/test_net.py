@@ -5,6 +5,7 @@
 
 from abc import ABCMeta
 from inspect import signature
+import json
 from pathlib import Path
 import signal
 import subprocess
@@ -20,6 +21,7 @@ from mininet.net import Containernet, Mininet
 from mininet.node import Host, OVSBridge, RemoteController
 from mininet.topo import SingleSwitchTopo
 from mininet.util import errFail, numCores, quietRun, waitListening
+from mininet.vm import seedFiles
 
 # A TCP reset from argv[1] to port 80 of argv[2], for a connection that
 # nobody knows. conntrack marks it INVALID.
@@ -112,9 +114,9 @@ class testNet( unittest.TestCase ):
 
     @staticmethod
     def vmLab( net, image ):
-        "Add vm1 in the range of the NAT and vm2 outside of it, both on s1"
+        "Add vm1 in the range of the NAT, vm2 outside of it and vm3 with DHCP, all on s1"
         s1 = net.addSwitch( 's1' )
-        for name, ip in ( 'vm1', '10.0.0.1/24' ), ( 'vm2', '192.0.2.1/24' ):
+        for name, ip in ( 'vm1', '10.0.0.1/24' ), ( 'vm2', '192.0.2.1/24' ), ( 'vm3', None ):
             net.addLink( net.addVM( name, image, firmware=image,
                                     executable='/bin/false', ip=ip ), s1 )
 
@@ -131,17 +133,56 @@ class testNet( unittest.TestCase ):
         self.assertEqual( ( intf[ 'ip' ], intf[ 'prefixLen' ] ), ( '10.0.0.1', 24 ) )
 
     def testNatUnreachableVM( self ):
-        "A VM outside the range of the NAT does not get a gateway that stops its boot"
+        """A VM outside the range of the NAT and a VM with DHCP boot without
+           the NAT as gateway, and a message names them"""
         net = Containernet( switch=OVSBridge, controller=None )
         with tempfile.NamedTemporaryFile() as image:
             try:
                 self.vmLab( net, image.name )
                 natIP = net.addNAT( inNamespace=True ).params[ 'ip' ].split( '/' )[ 0 ]
-                net.build()
-                gateways = [ net[ name ].gateway for name in ( 'vm1', 'vm2' ) ]
+                with self.assertLogs( 'mininet', 'WARNING' ) as logs:
+                    net.build()
+                    # As start() does it
+                    seeds = [ seedFiles( vm.name, vm._interfaces(), gateway=vm.gateway )
+                              for vm in net.get( 'vm1', 'vm2', 'vm3' ) ]
             finally:
                 net.stop()
-        self.assertEqual( [ g and str( g ) for g in gateways ], [ natIP, None ] )
+        nics = [ json.loads( seed[ 'network-config' ] )[ 'ethernets' ][ 'nic0' ] for seed in seeds ]
+        self.assertEqual( [ nic.get( 'routes' ) for nic in nics ],
+                          [ [ { 'to': '0.0.0.0/0', 'via': natIP } ], None, None ] )
+        self.assertTrue( nics[ 2 ][ 'dhcp4' ] )
+        for name in 'vm2', 'vm3':
+            self.assertIn( name, ''.join( logs.output ) )
+
+    def testNatUnsupportedVM( self ):
+        """addNAT() before and after build() names each VM whose route
+           Containernet cannot set, and the other hosts get their route"""
+        for early in True, False:
+            with self.subTest( early=early ), tempfile.NamedTemporaryFile() as image:
+                net = Containernet( switch=OVSBridge, controller=None )
+                try:
+                    s1 = net.addSwitch( 's1' )
+                    for name, params in ( ( 'win', dict( windows=True, seed=False, agent=True ) ),
+                                          ( 'plain', dict( seed=False ) ) ):
+                        net.addLink( net.addVM( name, image.name, firmware=image.name,
+                                                executable='/bin/false', **params ), s1 )
+                    h1 = net.addHost( 'h1' )
+                    net.addLink( h1, s1 )
+                    if not early:
+                        net.build()
+                    with self.assertLogs( 'mininet', 'ERROR' ) as logs:
+                        nat = net.addNAT( inNamespace=True )
+                        if early:
+                            net.build()
+                    for name in 'win', 'plain':
+                        net[ name ].configDefault()
+                    route = h1.cmd( 'ip -color=never route show default' )
+                finally:
+                    net.stop()
+                self.assertIn( 'default via %s ' % nat.params[ 'ip' ].split( '/' )[ 0 ], route )
+                self.assertEqual( len( logs.output ), 2, logs.output )
+                for name, line in zip( ( 'win', 'plain' ), logs.output ):
+                    self.assertIn( name + ': cannot set the default route', line )
 
     def testForeignRemoval( self ):
         "A node or link of another lab stays intact, even with the same names."

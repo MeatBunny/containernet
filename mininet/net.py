@@ -401,10 +401,6 @@ class Mininet:
            params: other NAT node params, notably:
                ip: used as default gateway address
            A host with its own defaultRoute keeps it"""
-        if connect:
-            for host in self.hosts:
-                if isinstance( host, VM ):
-                    host.checkDefaultRoute()
         nat = self.addHost( name, cls=NAT, inNamespace=inNamespace,
                             subnet=self.ipBase, **params )
         # find first switch and create link
@@ -429,8 +425,12 @@ class Mininet:
 
     def _setNatRoute( self, host ):
         "Set the route to the NAT now and in each later configDefault()"
-        host.params[ 'defaultRoute' ] = self._natRoutes[ host ]
-        host.setDefaultRoute( self._natRoutes[ host ] )
+        try:
+            host.setDefaultRoute( self._natRoutes[ host ] )
+        except NotImplementedError as exc:  # a VM, see VM.setDefaultRoute()
+            error( '%s: cannot set the default route: %s\n' % ( host.name, exc ) )
+        else:
+            host.params[ 'defaultRoute' ] = self._natRoutes[ host ]
 
     # BL: We now have four ways to look up nodes
     # This may (should?) be cleaned up in the future.

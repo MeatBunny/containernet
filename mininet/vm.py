@@ -26,7 +26,7 @@ from time import monotonic, monotonic_ns, sleep
 import uuid
 
 from mininet.teardown import attempt, raiseFailures
-from mininet.log import warn
+from mininet.log import error, warn
 from mininet.node import Node
 from mininet.link import TCIntf
 
@@ -269,14 +269,15 @@ _LINUX_NIC = """
 dev=$1 mac=$2 mtu=$3 old=$4 new=$5
 read -r actual < "/sys/class/net/$dev/address"
 [ "$actual" = "$mac" ] || { echo "Guest MAC changed to $actual" >&2; exit 1; }
-if [ -n "$mtu" ]; then
-    ip link set dev "$dev" mtu "$mtu"
-    read -r actual < "/sys/class/net/$dev/mtu"
-    [ "$actual" = "$mtu" ] || { echo "Expected MTU $mtu, observed $actual" >&2; exit 1; }
-fi
+if [ -n "$mtu" ]; then ip link set dev "$dev" mtu "$mtu"; fi
 if [ -n "$new" ]; then ip link set dev "$dev" up; fi
 if [ -n "$old" ]; then ip address del "$old" dev "$dev"; fi
-if [ -n "$new" ]; then ip address add "$new" dev "$dev"; fi
+dad=/proc/sys/net/ipv6/conf/$dev/accept_dad
+# No duplicate check, which takes the kernel 1 to 2 seconds. BusyBox ip has no nodad.
+# The value stays, because the kernel can read it after ip has ended.
+case $new in *:*) if [ -e "$dad" ]; then echo 0 > "$dad"; fi;; esac
+# replace: the new address can be there already
+if [ -n "$new" ]; then ip address replace "$new" dev "$dev"; fi
 """
 
 
@@ -359,7 +360,8 @@ def seedFiles( hostname, interfaces, username=None, sshKeys=(), agent=True,
             config[ 'optional' ] = True
         ethernets[ nic[ 'id' ] ] = config
     if gateway:
-        raise ValueError( 'No managed VM address on the subnet of %s' % gateway )
+        error( '%s: no default route via %s: the seed has no static address on its subnet\n' %
+               ( hostname, gateway ) )
     return { 'meta-data': json.dumps( meta ).encode(),
              'user-data': b'#cloud-config\n' + json.dumps( user ).encode(),
              'network-config': json.dumps( dict( version=2, ethernets=ethernets ) ).encode() }
@@ -387,6 +389,10 @@ def _connect( path, timeout ):
     except BaseException:
         sock.close()
         raise
+
+
+class GuestCommandError( RuntimeError ):
+    "The guest ran a command, and the command failed."
 
 
 class VMIntf( TCIntf ):
@@ -528,21 +534,19 @@ class VM( Node ):
             self.setDefaultRoute( defaultRoute )
         return {}
 
-    def checkDefaultRoute( self ):
-        "Check guest support before adding a NAT or changing other hosts."
+    def setDefaultRoute( self, intf=None, _deadline=None ):
+        "Route via an IPv4 gateway in the guest, never in its namespace holder."
         if self.windows or not ( self.agent or ( not self.process and self.seed is True ) ):
             raise NotImplementedError( 'VM default routes require Linux with a generated seed or guest agent' )
-
-    def setDefaultRoute( self, intf=None ):
-        "Route via an IPv4 gateway in the guest, never in its namespace holder."
-        self.checkDefaultRoute()
-        if not isinstance( intf, str ) or not intf.startswith( 'via ' ):
-            raise ValueError( 'Expected a VM default route of the form via <IPv4 address>' )
-        gateway = ipaddress.IPv4Address( intf[ 4: ] )
-        if self.process:
-            self._checkedGuest( [ 'ip', 'route', 'replace', 'default', 'via', str( gateway ) ],
-                                monotonic() + self.commandTimeout )
-        self.gateway = gateway
+        try:
+            if not isinstance( intf, str ) or not intf.startswith( 'via ' ):
+                raise ValueError( 'Expected via <IPv4 address>, not %s' % intf )
+            self.gateway = ipaddress.IPv4Address( intf[ 4: ] )
+            if self.process:
+                self._checkedGuest( [ 'ip', 'route', 'replace', 'default', 'via', str( self.gateway ) ],
+                                    _deadline or monotonic() + self.commandTimeout )
+        except ( ValueError, GuestCommandError ) as exc:
+            error( '%s: cannot set the default route: %s\n' % ( self.name, exc ) )
 
     def _net( self, *cmd ):
         timeout = 10
@@ -633,7 +637,8 @@ class VM( Node ):
                 family = 'IPv6' if ip and ':' in ip else 'IPv4'
                 self._windowsNIC( nic[ 'mac' ], add, old, mtu, family, deadline )
             else:
-                self._linuxNIC( nic, add, old, mtu, deadline )
+                # The removal of old can take ip away too, if the guest had it
+                self._linuxNIC( nic, ip if old else add, old, mtu, deadline )
         except RuntimeError as exc:
             observed = self._observed( [ intf ], deadline )
             # udev can rename a hotplugged NIC between discovery and the first write.
@@ -653,12 +658,6 @@ class VM( Node ):
         dev = nic[ 'name' ]
         if not dev or '/' in dev or dev in ( '.', '..' ):
             raise RuntimeError( 'Invalid guest interface name' )
-        if old:
-            # Removing a Linux primary can also remove its secondary addresses.
-            network = ipaddress.ip_interface( old ).network
-            if network.version == 4 and any( ipaddress.ip_interface( addr ).ip in network
-                                             for addr in nic[ 'addresses' ] if addr != old ):
-                raise RuntimeError( 'Cannot safely remove %s with other addresses on its subnet' % old )
         self._checkedGuest( [ 'sh', '-ec', _LINUX_NIC, 'nic', dev, nic[ 'mac' ],
                               str( mtu ) if mtu is not None else '', old or '', add or '' ], deadline )
 
@@ -833,8 +832,7 @@ class VM( Node ):
                 for intf in self.intfList():
                     self._configureNIC( intf, deadline )
                 if self.gateway:
-                    self._checkedGuest( [ 'ip', 'route', 'replace', 'default', 'via', str( self.gateway ) ],
-                                        deadline )
+                    self.setDefaultRoute( 'via %s' % self.gateway, deadline )
         except BaseException as exc:
             try:
                 if self.process and isinstance( exc, TimeoutError ):
@@ -938,7 +936,7 @@ class VM( Node ):
     def _checkedGuest( self, command, deadline ):
         out, err, code = self.pexec( command, timeout=_remaining( deadline ) )
         if code:
-            raise RuntimeError( 'Guest command failed (%s): %s' % ( code, err.strip() or out.strip() ) )
+            raise GuestCommandError( 'Guest command failed (%s): %s' % ( code, err.strip() or out.strip() ) )
         return out
 
     def _powershell( self, script, deadline ):

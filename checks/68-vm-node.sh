@@ -143,6 +143,16 @@ def guestLinks(net, vm, spare, host):
         assert host.pexec('ping -c1 -W2 10.1.0.3')[2] == 0
         net.removeLink(extra)
         assert intf.name not in vm.guestInterfaces()
+    print('== IPv6 addresses ready at once', vm.backend)
+    peer.intf1.setIP('2001:db8::2/64', overwrite=False)
+    extra = net.addLink(spare, vm, params2={'ip': '2001:db8::1/64'})
+    # The host has the last address too
+    for address in '2001:db8::1', '2001:db8::3', '2001:db8::2':
+        vm.setIP(address + '/64', intf=extra.intf2)
+        result = vm.pexec(f'ping -n -I {address} -c1 -W2 2001:db8::2')
+        print(address, result)
+        assert result[2] == 0
+    net.removeLink(extra)
     net.removeLink(peer)
     first = vm.guestInterfaces(vm.defaultIntf())
     assert first['mac'] == mac and '10.0.0.1/24' in first['addresses']

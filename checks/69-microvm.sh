@@ -43,13 +43,20 @@ net = Containernet(controller=None, switch=OVSBridge, dockerNetMode='none')
 try:
     switch = net.addSwitch('s1')
     first = net.addMicroVM('m1', rootfs=image)
-    other = net.addMicroVM('m2', rootfs=image)
+    # No link reaches this gateway: the guest refuses the route and still starts
+    other = net.addMicroVM('m2', rootfs=image, defaultRoute='via 192.0.2.1')
     peer = net.addDocker('d1', dimage='containernet_example:debian13')
     net.addLink(first, switch, params1={'mtu': 1400})
     net.addLink(other, switch)
     net.addLink(peer, switch)
+    net.addLink(other, net.addHost('h6', ip='2001:db8::2/64'), params1={'ip': '2001:db8::1/64'})
     start = monotonic()
     net.start()
+    # The last guest just got its IPv6 address
+    result = other.pexec('ping -n -c1 -W2 2001:db8::2')
+    print('IPv6', result)
+    assert result[2] == 0
+    assert not other.cmd('ip route show default').strip()
     folders = [node.directory for node in (first, other)]
     for node in (first, other):
         print(node.name, node.guestInterfaces(), node.cmd('cat /etc/os-release'))
