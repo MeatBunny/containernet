@@ -143,6 +143,14 @@ class LinuxRouter( Node ):
         self.forwardState = { k: v for k, v in state if v }
         self._forwarding = False
 
+    def addIntf( self, intf, *args, **kwargs ):
+        """The router looks for its neighbors from its link-local addresses.
+           Turn off their duplicate check, which takes 1 to 2 seconds"""
+        super().addIntf( intf, *args, **kwargs )
+        if self.inNamespace or intf.link:  # not a device of the machine
+            checked( [ 'sysctl', '-e', '-qw', 'net/ipv6/conf/%s/accept_dad=0' % intf ],
+                     self.netRun )
+
     # pylint: disable=arguments-differ
     def config( self, **params ):
         super( LinuxRouter, self ).config( **params )

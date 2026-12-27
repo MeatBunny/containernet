@@ -28,7 +28,7 @@ from mininet.node import ( CPULimitedHost, Controller, Docker, Node, OVSBridge,
 from mininet.nodelib import LinuxBridge, LinuxRouter
 from mininet.term import makeTerm, runX11, tunnelX11
 from mininet.topo import LinearTopo
-from mininet.util import errRun, waitListening
+from mininet.util import errRun, quietRun, waitListening
 
 IMAGE = 'containernet_example:debian13'
 
@@ -367,6 +367,8 @@ class testNodes( unittest.TestCase ):
         ns = os.open( '/proc/%d/ns/net' % r0.pid, os.O_RDONLY )
         try:
             net.start()
+            # The router needs them to find its neighbors
+            ready = r0.cmd( 'ip -6 -o address show scope link -tentative' )
             for node, intf, addr, gw in (
                     ( h1, 'h1-eth0', '2001:db8:1::2/64', '2001:db8:1::1' ),
                     ( h2, 'h2-eth0', '2001:db8:2::2/64', '2001:db8:2::1' ),
@@ -377,9 +379,10 @@ class testNodes( unittest.TestCase ):
                     node.cmd( 'ip -6 route add default via ' + gw )
             during = r0.cmd( 'sysctl -n', *LinuxRouter.keys ).split()
             loss4 = net.ping( [ h1, h2 ] )
-            # The first packet can wait seconds for neighbor discovery: a
-            # ping each second, until one reply or 5 seconds
+            # A ping each second, until one reply or 5 seconds
             out6 = h1.cmd( 'ping -6 -c 1 -w 5 2001:db8:2::2' )
+            state = ''.join( node.cmd( 'ip -6 address show; ip -6 neigh show' )
+                             for node in ( h1, r0, h2 ) )
             net.stop()
             after = subprocess.check_output(
                 [ 'nsenter', '--net=/proc/self/fd/%d' % ns, 'sysctl', '-n',
@@ -390,9 +393,34 @@ class testNodes( unittest.TestCase ):
             net.stop()
         self.assertEqual( during, [ '1', '1' ] )
         self.assertEqual( loss4, 0.0 )
+        for intf in 'r0-eth0', 'r0-eth1':
+            self.assertIn( intf, ready )
         # A reply through the router: one hop less
-        self.assertIn( 'ttl=63', out6 )
+        self.assertIn( 'ttl=63', out6, state )
         self.assertEqual( after, before )
+
+    def testLinuxRouterNewLink( self ):
+        """LinuxRouter can use the link-local address of a new link at once.
+           In the root namespace, the setting of the machine stays"""
+        key = 'net.ipv6.conf.default.accept_dad'
+        for inNamespace in True, False:
+            with self.subTest( inNamespace=inNamespace ):
+                net = Mininet( controller=None )
+                before = quietRun( 'sysctl -n ' + key )
+                try:
+                    r0 = net.addHost( 'r0', cls=LinuxRouter, ip=None,
+                                      inNamespace=inNamespace )
+                    net.start()
+                    port = net.addLink( r0, net.addHost( 'h1' ) ).intf1
+                    # The duplicate check of the kernel takes at least 1 s
+                    time.sleep( .5 )
+                    state = port.ipAddr()
+                    during = quietRun( 'sysctl -n ' + key )
+                finally:
+                    net.stop()
+                self.assertIn( 'inet6 fe80:', state )
+                self.assertNotIn( 'tentative', state )
+                self.assertEqual( during, before )
 
     def testCleanupLiveNodes( self ):
         """cleanup() closes the control shell of a running container and

@@ -614,7 +614,7 @@ Containernet keeps a control shell in each node. For a Docker host, version 3 ra
 
 ### LinuxRouter for IPv4 and IPv6
 
-`LinuxRouter` of `mininet.nodelib` is a node that forwards IPv4 and IPv6 packets between its links. When it stops, it restores the forwarding settings of the machine. `examples/linuxrouter.py` uses it.
+`LinuxRouter` of `mininet.nodelib` is a node that forwards IPv4 and IPv6 packets between its links. When it stops, it restores the forwarding settings of the machine. It turns off the duplicate check of Linux for the IPv6 addresses of its links, because it cannot forward IPv6 before its link-local addresses are ready. `examples/linuxrouter.py` uses it.
 
 ### New options of addDocker()
 
