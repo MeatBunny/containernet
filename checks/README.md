@@ -91,7 +91,7 @@ For CPU limits and cgroup placement, run `make testall SUITE=checks PYTEST_ARGS=
 - The check runs as the user of pytest, with the venv of pytest first on `PATH`.
 - These variables are set: `D` (the project directory), `CHECKS` (this directory), `CHECK_DIR` (an empty work directory), `CHECK_LIMIT` (the end of the downloads of the check, in seconds from its start: 30 seconds before its time limit) and `OWNER`. When the user can write the project directory, `OWNER` is `user`. When root owns the project directory, for example a clone in `/opt`, it is `root`. Then `root` runs its command in a login shell of root.
 - Each check has a time limit of 600 seconds. `LONG` in `test_checks.py` gives a longer limit to some checks. After a time-out, `test_checks.py` will kill each process of the check that lives on, also behind `sudo`, and name it in the output.
-- After the check, `test_checks.py` removes `CHECK_DIR`. The `*.png` files in it, for example the screen of a guest that did not boot, first go to the directory of the junit file of pytest (`--junitxml`), or to `/tmp` without one. The output begins with their paths. After a time-out, the output first gets the last 30 lines of each text file in `CHECK_DIR` that is not empty.
+- After the check, `test_checks.py` removes `CHECK_DIR`. The `*.png` and `*.console` files in it, the screen and the kernel log of a guest that did not boot, first go to the directory of the junit file of pytest (`--junitxml`), or to `/tmp` without one. The output begins with their paths. After a time-out, the output first gets the last 30 lines of each text file in `CHECK_DIR` that is not empty.
 
 The exit code of the check gives the result:
 
@@ -152,6 +152,13 @@ the guest offline. Allow several GiB of free disk and RAM for two
 1 GiB guests. It runs QEMU and Cloud Hypervisor together and checks
 agent commands, binary file transfer, the QEMU VNC socket, disk isolation,
 network traffic, shaping, hotplug, live IP changes, shutdown and recovery.
+For each start of a guest, it prints the time, the uptime of the guest,
+the CPU time that other VMs took from the machine and the time of one
+access to an emulated device. The first start measures the machine: when
+three times its time, but not more than 1000 seconds, is longer than the
+usual boot limit of a later guest, that guest gets this limit.
+If a guest on QEMU does not start in time,
+it also prints the timer of each CPU of the guest.
 A skip for missing
 KVM provides no evidence of guest functionality. The Internet in a Box
 tests that boot OpenWrt also skip without x86-64 and accessible KVM.

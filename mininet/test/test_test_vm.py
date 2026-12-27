@@ -1,7 +1,11 @@
 """The reasons that util/test-vm gives for a failed run, and the verdict on GitHub."""
 
 from contextlib import ExitStack
+import ctypes
+import hashlib
 from hashlib import sha256
+from itertools import count
+import mmap
 import os
 from pathlib import Path
 import random
@@ -12,8 +16,9 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 from threading import Thread
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 
@@ -305,3 +310,104 @@ util/test-vm:458: Error</failure>''' % error )
 def testQuotedValue( tmp_path, text, code ):
     "The message of an assertion and the values that pytest shows for it are no sign of a failure of the platform."
     assert judge( tmp_path, '<failure message="wrong">%s</failure>' % text )[ 0 ] == code
+
+
+def testGuestLog( tmp_path, capsys ):
+    "Check 68 finds the whole kernel log in the memory of a guest, wherever it lies."
+    source = ( ROOT / 'checks/68-vm-node.sh' ).read_text()
+    names = dict( Path=Path, re=re, work=tmp_path )
+    exec( source[ source.index( 'def showKernel' ):source.index( 'def withEvidence' ) ], names )
+    # A small process stands in for the hypervisor: pytest can have an area larger than the memory of the guest.
+    hold = 'import mmap, sys; memory = mmap.mmap( int( sys.argv[ 1 ] ), 0 ); print( flush=True ); sys.stdin.read()'
+    vm = Mock( cgroupPath=tmp_path, memory=64 )
+    vm.name = 'vm1'
+    # As long as the buffer of the kernel, with the binary start of a record after each line
+    log = b'Linux version 6.12\0' + bytes( range( 8 ) ) + b'Command line: quiet\0' + \
+          b'usual line\0\1\2' * 9000 + b'Kernel panic - not syncing: NMI\0'
+    fd = os.memfd_create( 'guest' )
+    os.truncate( fd, 64 << 20 )
+    with open( fd, 'r+b' ), mmap.mmap( fd, 0 ) as memory, \
+         subprocess.Popen( [ sys.executable, '-c', hold, str( fd ) ], pass_fds=[ fd ],
+                           stdin=subprocess.PIPE, stdout=subprocess.PIPE ) as hypervisor:
+        assert hypervisor.stdout.readline() == b'\n'
+        ( tmp_path / 'cgroup.procs' ).write_text( str( hypervisor.pid ) )
+        names[ 'showKernel' ]( vm )
+        assert capsys.readouterr().out.startswith( 'No ' )
+        # The function reads 16 MiB and a bit more at a time.
+        for place in 0, ( 16 << 20 ) - 9, ( 16 << 20 ) + ( 200 << 10 ), ( 64 << 20 ) - len( log ):
+            memory[ place:place + len( log ) ] = log
+            names[ 'showKernel' ]( vm )
+            memory[ place:place + len( log ) ] = bytes( len( log ) )
+            assert capsys.readouterr().out.endswith( 'Kernel panic - not syncing: NMI\n' ), place
+            assert ( tmp_path / 'vm1-memory.console' ).read_text().count( 'usual line' ) == 9000
+
+
+def testChecksum():
+    "Check 68 gets the right checksum of a disk with holes and leaves no page of it in the page cache."
+    source = ( ROOT / 'checks/68-vm-node.sh' ).read_text()
+    data = bytearray( 40 << 20 )
+    # /tmp can be in memory: its files are always in the page cache.
+    with tempfile.NamedTemporaryFile( dir='/var/tmp' ) as disk:
+        disk.truncate( len( data ) )
+        for place in 0, ( 16 << 20 ) - 4096, 30 << 20:
+            data[ place:place + 8192 ] = random.Random( place ).randbytes( 8192 )
+            disk.seek( place )
+            disk.write( data[ place:place + 8192 ] )
+        disk.flush()
+        os.fsync( disk.fileno() )
+        names = dict( hashlib=hashlib, image=Path( disk.name ), os=os )
+        exec( source[ source.index( 'def checksum' ):source.index( 'def lab' ) ], names )
+        assert names[ 'checksum' ]() == sha256( data ).hexdigest()
+        pages = ctypes.create_string_buffer( len( data ) // mmap.PAGESIZE )
+        with mmap.mmap( disk.fileno(), 0, access=mmap.ACCESS_COPY ) as memory:
+            start = ctypes.c_char.from_buffer( memory )
+            assert ctypes.CDLL( None ).mincore( ctypes.byref( start ), ctypes.c_size_t( len( data ) ), pages ) == 0
+            del start  # The mapping cannot end before it.
+        assert sum( page & 1 for page in pages.raw ) == 0
+
+
+def testMemoryRecord( capsys ):
+    "A failed record of the memory in check 68 does not replace the reason of a failed start."
+    source = ( ROOT / 'checks/68-vm-node.sh' ).read_text()
+    names = dict( VM=Mock( **{ 'start.side_effect': TimeoutError( 'boot' ) } ), stolen=lambda: 0, access=lambda: '-',
+                  time=Mock( **{ 'monotonic.return_value': 0 } ) )
+    exec( source[ source.index( 'def showMemory' ):source.index( 'def showMachine' ) ], names )
+    names[ 'showMemory' ] = Mock( __name__='showMemory', side_effect=ProcessLookupError( 'ended' ) )
+    with pytest.raises( TimeoutError, match='boot' ):
+        names[ 'timedStart' ]( Mock() )
+    assert capsys.readouterr().out.count( 'showMemory failed: ' ) == 2
+
+
+def testSilentGuest( capsys ):
+    "After a command without an answer, check 68 shows each guest that runs, also when its agent stays silent."
+    class Guest:
+        def __init__( self, state ):
+            self.name, self.backend, self.state = 'vm1', 'qemu', state
+            self.cmd = Mock( side_effect=TimeoutError( 'silent' ) )
+
+    source = ( ROOT / 'checks/68-vm-node.sh' ).read_text()
+    steps = { step: Mock( __name__=step ) for step in re.findall( r'^def (show\w+)\(vm\b', source, re.M ) }
+    names = dict( steps, VM=Guest )
+    for start, end in ( 'def tryShow', 'starts = []' ), ( 'def withEvidence', 'VM.start = timedStart' ):
+        exec( source[ source.index( start ):source.index( end ) ], names )
+    Guest._showGuest = names[ 'withEvidence' ]( Mock( __name__='show', side_effect=KeyError( 'counters' ) ) )
+    guests = [ Guest( state ) for state in ( 'ready', 'stopped', 'ready' ) ]
+    names[ 'showSilent' ]( Mock( hosts=[ Mock(), *guests ] ) )
+    assert steps[ 'showKernel' ].mock_calls == [ call( guests[ 0 ] ), call( guests[ 2 ] ) ]
+    out = capsys.readouterr().out
+    assert out.count( "showProcesses failed: TimeoutError('silent')" ) == out.count( "show failed: KeyError('counters')" ) == 2
+
+
+@pytest.mark.parametrize( 'first, later', [ ( 30, [ 400, 240 ] ), ( 100, [ 400, 300 ] ), ( 197, [ 591, 591 ] ),
+                                            ( 390, [ 1000, 1000 ] ) ] )
+def testBootLimit( capsys, first, later ):
+    "In check 68, the time of the first start sets the boot limit of the later guests on a slow machine."
+    source = ( ROOT / 'checks/68-vm-node.sh' ).read_text()
+    names = dict( VM=Mock(), stolen=lambda: 0, access=lambda: '-', time=Mock( monotonic=Mock( side_effect=count( 0, first ) ) ) )
+    exec( source[ source.index( 'def showMemory' ):source.index( 'def showMachine' ) ], names )
+    names[ 'showMemory' ] = Mock( __name__='showMemory' )
+    guests = [ Mock( bootTimeout=limit ) for limit in ( 400, 400, 240 ) ]
+    for vm in guests:
+        names[ 'timedStart' ]( vm )
+    assert [ vm.bootTimeout for vm in guests ] == [ 400 ] + later
+    assert re.findall( r'^Boot limit of .*: (\d+) s$', capsys.readouterr().out, re.M ) == [ '400', *map( str, later ) ]

@@ -22,11 +22,13 @@ fetch https://snapshot.debian.org/file/fae9bf7300dda2f58f7b7e59941f20bfb25d324f 
     7d7d6be6a52d6ea21eabdb78f686e4bb886f933171d33f5f3cf3cf2390343abd sha256sum
 
 cat > "$CHECK_DIR/guest.py" <<'PY'
+from collections import Counter
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import sys
@@ -38,18 +40,199 @@ from mininet.cli import CLI
 from mininet.control import run
 from mininet.link import TCLink
 from mininet.net import Containernet
-from mininet.vm import seedFiles, vmLabs, writeFatDisk
+from mininet.vm import QEMU, VM, CloudHypervisor, seedFiles, vmLabs, writeFatDisk
 
 work = Path(__file__).parent
 image = work / 'base'
 mac = '02:00:00:00:00:01'
-# test_checks.py keeps the picture of the screen after a boot timeout.
+# In a VM of a VM, a boot with the firmware of QEMU took up to 315 s.
+qemu = dict(backend='qemu', bootTimeout=400)
+# test_checks.py keeps the picture of the screen and the kernel log after a timeout.
 tempfile.tempdir = str(work)
 
 
+def stolen():
+    "The seconds that other VMs took from the CPUs of this machine."
+    with open('/proc/stat') as stat:
+        return int(stat.readline().split()[8]) / os.sysconf('SC_CLK_TCK')
+
+
+def access(device=Path('/sys/bus/pci/devices/0000:00:00.0/config')):
+    "The time of one access to an emulated device. Not each machine has this one."
+    if not device.exists():
+        return 'unknown'
+    with device.open('rb') as config:
+        begin = time.monotonic()
+        for _ in range(100):
+            os.pread(config.fileno(), 4, 0)
+        return '%.2f ms' % ((time.monotonic() - begin) * 10)
+
+
+def showMemory(vm, when='at the timeout of'):
+    # Which pages the guest got: those of 2 MiB need free memory in one piece. Sizes in KiB.
+    def show(numbers, names):
+        return ' '.join('%s %s' % (name, numbers.get(name, '-')) for name in names.split())
+
+    def read(path):
+        return dict(re.findall(r'^(\w+):? +(\d+)', Path(path).read_text(), re.M))
+
+    parts = [show(read('/proc/vmstat'), 'thp_fault_alloc thp_fault_fallback thp_collapse_alloc '
+                                        'compact_stall compact_fail pgscan_direct pgsteal_direct'),
+             show(read('/proc/meminfo'), 'MemFree MemAvailable Cached AnonHugePages FileHugePages')]
+    if vm.process:
+        launcher = str(vm.process.pid)
+        for pid in Path('/proc', launcher, 'task', launcher, 'children').read_text().split():
+            parts.append('hypervisor ' + show(read('/proc/%s/smaps_rollup' % pid), 'Rss AnonHugePages'))
+        counters = {name.removeprefix('KVM '): value for name, value in VM._counters(vm).items()}
+        parts.append('KVM ' + show(counters, 'pages_4k pages_2m pages_1g pf_fixed'))
+    print('Memory %s %s:' % (when, vm.name), ' | '.join(parts))
+
+
+def tryShow(step, *args):
+    try:
+        step(*args)
+    except Exception as exc:  # The result of the start is the reason to show at the end.
+        print('%s failed: %r' % (step.__name__, exc))
+
+
+starts = []
+
+
+def timedStart(vm, start=VM.start):
+    # A slow boot can come from the firmware, the guest or the machine. Show the time of each.
+    if starts:
+        # The first start measures the machine. 1000 s and the evidence after them fit in the silence limit of this check.
+        vm.bootTimeout = max(vm.bootTimeout, min(3 * round(starts[0]), 1000))
+    print('Boot limit of %s on %s: %s s' % (vm.name, vm.backend, vm.bootTimeout))
+    tryShow(showMemory, vm, 'before the start of')
+    before, begin, vm.began = stolen(), time.monotonic(), time.time()
+    try:
+        start(vm)
+    finally:
+        took = time.monotonic() - begin
+        starts.append(took)
+        uptime = vm.cmd('cat /proc/uptime').split()[0] if vm.state == 'ready' else 'unknown'
+        print('Start of %s on %s: %.0f s, uptime of the guest: %s, stolen CPU time: %.1f s, access to a device: %s' %
+              (vm.name, vm.backend, took, uptime, stolen() - before, access()))
+        tryShow(showMemory, vm, 'after the start of')
+
+
+def showMachine(vm):
+    for path in '/proc/loadavg', '/proc/pressure/cpu', '/proc/meminfo':
+        try:
+            lines = Path(path).read_text().splitlines()[:3]
+        except OSError:  # Not each kernel has pressure information.
+            lines = '-'
+        print(path, *lines, sep=' | ')
+    log = subprocess.run(['journalctl', '-k', '--utc', '-o', 'short-iso-precise', '--since', '@%d' % vm.began],
+                         stdout=subprocess.PIPE, text=True, check=False).stdout
+    print(*log.splitlines()[-20:], sep='\n')
+
+
+def showTimers(vm):
+    # OVMF before 2024.08 gives the second CPU a timer with a random period. A short one slows the boot or stops it.
+    for cpu in range(vm.cpus) if vm.backend == 'qemu' else ():
+        state = vm._qmp('human-monitor-command', timeout=10, **{'command-line': 'info lapic %d' % cpu})
+        print('Timer of CPU %d:' % cpu, *re.findall(r'^(?:LVTT|Timer)\b.*\S', state, re.M))
+
+
+def showThreads(vm):
+    # Threads of the hypervisor that wait in futex calls and never go on are a deadlock: then its API gets no answer.
+    for tid in (Path(vm.cgroupPath) / 'cgroup.threads').read_text().split():
+        try:
+            print(tid, *[Path('/proc', tid, name).read_text().strip() for name in ('comm', 'wchan', 'syscall')])
+        except OSError:  # The thread can end meanwhile.
+            print(tid, 'ended')
+    print('The end of the log of the hypervisor:', vm._logTail(), sep='\n')
+
+
+def showExits(vm):
+    # Where the guest runs, from the trace of KVM: the same addresses again and again are a loop.
+    trace = Path('/sys/kernel/tracing/instances/check68')
+    trace.mkdir()
+    try:
+        (trace / 'set_event_pid').write_text((Path(vm.cgroupPath) / 'cgroup.threads').read_text())
+        for event in 'exit', 'inj_virq', 'msr', 'pio':
+            (trace / ('events/kvm/kvm_%s/enable' % event)).write_text('1')
+        time.sleep(1)
+        (trace / 'tracing_on').write_text('0')
+        events = re.findall(r': kvm_(\w+): (.*?)(?: info1.*| = .*| size.*)?$', (trace / 'trace').read_text(), re.M)
+    finally:
+        trace.rmdir()
+    print('%d events of KVM in 1 s, the most frequent ones:' % len(events))
+    for event, count in Counter(events).most_common(25):
+        print('%7d' % count, *event)
+
+
+def showStack(vm):
+    # With unknown_nmi_panic, the kernel of the guest answers with its stack, also without interrupts.
+    vm._qmp('inject-nmi') if vm.backend == 'qemu' else vm._api('nmi')
+    time.sleep(5)
+
+
+def showKernel(vm):
+    # The kernel log lies in the memory of the guest, so it needs no console and no answer.
+    for pid in (Path(vm.cgroupPath) / 'cgroup.procs').read_text().split():
+        areas = [[int(end, 16) for end in area.split('-')]
+                 for area in re.findall(r'^(\S+) rw', Path('/proc', pid, 'maps').read_text(), re.M)]
+        start, end = max(areas, key=lambda area: area[1] - area[0], default=(0, 0))
+        if end - start < vm.memory << 19:
+            continue
+        step, size = 1 << 24, 1 << 18  # the size of the log with some room
+        with open('/proc/%s/mem' % pid, 'rb', buffering=0) as memory:
+            for at in range(start, end, step):
+                memory.seek(at)
+                data = memory.read(min(step + size, end - at))
+                found = re.search(rb'Linux version [^\0]+\0.{0,40}Command line: ', data, re.S)
+                if found:
+                    # The log can go on after the end of data.
+                    at += found.start()
+                    memory.seek(at)
+                    log = re.split(rb'\0{64}', memory.read(min(size, end - at)))[0]
+                    log = b'\n'.join(re.findall(rb'[\t -~]{6,}', log)).decode()
+                    (work / (vm.name + '-memory.console')).write_text(log)
+                    print('The end of the kernel log of %s:' % vm.name)
+                    print(*log.splitlines()[-70:], sep='\n')
+                    return
+    print('No start of a kernel log in the memory of %s: its kernel did not start, or the log lost its first lines'
+          % vm.name)
+
+
+def withEvidence(show):
+    def _showGuest(vm):
+        tryShow(show, vm)
+        for step in showMemory, showMachine, showThreads, showTimers, showExits, showStack, showKernel:
+            print('==', step.__name__, vm.name, vm.backend)
+            tryShow(step, vm)
+    return _showGuest
+
+
+def showProcesses(vm):
+    # On a new connection to the agent: the command can still run, or it has ended and its answer is lost.
+    print(vm.cmd('cat /proc/uptime /proc/loadavg; ps -o pid,etimes,time,stat,wchan:20,args --ppid 2 --deselect'))
+
+
+def showSilent(net):
+    "Show each running guest after a command without an answer. At a boot timeout, the start has shown its guest."
+    for vm in net.hosts:
+        if isinstance(vm, VM) and vm.state == 'ready':
+            print('==', showProcesses.__name__, vm.name, vm.backend)
+            tryShow(showProcesses, vm)
+            vm._showGuest()
+
+
+VM.start = timedStart
+QEMU._showGuest, CloudHypervisor._showGuest = withEvidence(QEMU._showGuest), withEvidence(CloudHypervisor._showGuest)
+
+
 def checksum():
+    # The page cache would keep the whole disk, with its holes, and leave the next guests no memory in large pieces.
+    digest = hashlib.sha256()
     with image.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+        while data := stream.read(1 << 24):
+            digest.update(data)
+            os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    return digest.hexdigest()
 
 
 def lab():
@@ -68,12 +251,23 @@ def prepare():
     writeFatDisk(seed, files)
     net = lab()
     try:
-        vm = net.addVM('prep', image, backend='qemu', persistent=True, seed=seed, agent=True, mac=mac)
+        # gui: without a display, GRUB of the image searches the PCI bus for one for a long time.
+        vm = net.addVM('prep', image, gui=True, persistent=True, seed=seed, agent=True, mac=mac, **qemu)
         assert vm.backend == 'qemu'
         net.addLink(vm, net.addHost('h0'))
         net.start()
         print(vm.cmd('uname -a'))
         assert vm.pexec('touch /persistent')[2] == 0
+        # In a VM of a VM, each access to a device is slow. So the later boots leave out that
+        # search and the kernel log on the serial port, which takes an access for each character.
+        # The last two options are for showStack(): an NMI is a panic, whose log does not go to the firmware.
+        assert vm.pexec("sed -i 's/^terminal_output .*/terminal_output console/; "
+                        "s/ console=ttyS0,115200 earlyprintk=ttyS0,115200/ quiet "
+                        "unknown_nmi_panic efi_pstore.pstore_disable=1/' /boot/grub/grub.cfg && "
+                        "! grep 'terminal_output gfxterm\\|=ttyS0' /boot/grub/grub.cfg")[2] == 0
+    except TimeoutError:
+        showSilent(net)
+        raise
     finally:
         net.stop()
 
@@ -162,8 +356,9 @@ def exercise(backend, second):
     before = checksum()
     net = lab()
     try:
-        vm = net.addVM('vm1', image, ip='10.0.0.1/24', mac=mac, backend=backend, gui=backend == 'qemu')
-        options = {} if second == 'cloud-hypervisor' else dict(backend=second)
+        options = dict(qemu, gui=True) if backend == 'qemu' else dict(backend=backend)
+        vm = net.addVM('vm1', image, ip='10.0.0.1/24', mac=mac, **options)
+        options = {} if second == 'cloud-hypervisor' else qemu
         other = net.addVM('vm2', image, ip='10.0.0.2/24', defaultRoute='via 10.0.0.4', **options)
         assert other.backend == second
         peer = net.addDocker('d1', dimage='containernet_example:debian13', ip='10.0.0.3/24')
@@ -294,6 +489,9 @@ def exercise(backend, second):
         vm.start()
         folders.append(vm.directory)
         assert net.ping([vm, host], timeout=2) == 0
+    except TimeoutError:
+        showSilent(net)
+        raise
     finally:
         net.stop()
         net.stop()
@@ -337,6 +535,8 @@ def interrupt(backend):
         assert 'qemu-ga' in str(exc)
     (work / 'group').write_text(vm.cgroupPath)
     (work / 'left').write_text(str(vm.directory))
+    # The exit closes the terminal of the node, which ends the guest and its lock some ms later. A frozen node stays.
+    (Path(vm.cgroupPath) / 'cgroup.freeze').write_text('1')
     os._exit(0)
 
 

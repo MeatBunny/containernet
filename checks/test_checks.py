@@ -18,7 +18,7 @@ CHECKS = os.path.dirname( os.path.abspath( __file__ ) )
 PROJECT = os.path.dirname( CHECKS )
 # Time limit of a check in seconds, and the checks that need more
 LIMIT = 600
-LONG = { '09': 750, '13': 1600, '40': 900, '53': 1920 }
+LONG = { '09': 750, '13': 1600, '40': 900, '53': 1920, '68': 1200 }
 SLOW = { '13', '49', '53' }
 # CHECK_LIMIT is this many seconds shorter: time to report and clean up
 MARGIN = 30
@@ -107,7 +107,7 @@ def killLeft( known ):
 
 def run( script, limit, env, results='/tmp' ):
     """Run a check in a new work directory CHECK_DIR: ( output, exit code ).
-       Its pictures go to the directory results."""
+       Its pictures and the kernel logs of its VMs go to the directory results."""
     work = tempfile.mkdtemp( prefix='check-' )
     env = dict( env, CHECK_DIR=work )
     try:
@@ -158,8 +158,8 @@ def run( script, limit, env, results='/tmp' ):
         # pytest creates the directory of its junit file only at its end.
         os.makedirs( results, exist_ok=True )
         # Not at the end, which has the reason of a failure
-        out = subprocess.run( [ 'sudo', 'find', work, '-maxdepth', '1', '-name', '*.png',
-                                '-exec', 'install', '-v', '-m', '644', '-t', results, '{}', '+' ],
+        out = subprocess.run( [ 'sudo', 'find', work, '-maxdepth', '1', '(', '-name', '*.png',
+                                '-o', '-name', '*.console', ')', '-exec', 'install', '-v', '-m', '644', '-t', results, '{}', '+' ],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               universal_newlines=True, errors='replace', check=False ).stdout + out
     finally:
