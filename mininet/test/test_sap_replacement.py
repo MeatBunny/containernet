@@ -11,6 +11,7 @@ from mininet.clean import cleanup
 from mininet.net import Containernet
 from mininet.node import Node, OVSBridge
 from mininet.util import quietRun
+from test_external import outside
 
 IMAGE = 'containernet_example:debian13'
 
@@ -27,7 +28,7 @@ class testSapReplacement( unittest.TestCase ):
         self.root = None
         # The root node and the NAT give the host an address in ipBase. The
         # test range 198.18.0.0/15 keeps it apart from the networks of the
-        # host, also from its gateway, as the NAT drops each packet to ipBase.
+        # host, as the NAT drops each packet to ipBase.
         self.net = Containernet( controller=None, ipBase='198.18.5.0/24' )
         self.s1 = self.net.addSwitch( 's1', cls=OVSBridge )
         self.d1 = self.net.addDocker( 'd1', dimage=IMAGE, ip='198.18.5.1/24',
@@ -57,16 +58,13 @@ class testSapReplacement( unittest.TestCase ):
                                          manualdestip='198.18.5.254' ), 0.0 )
 
     def testNat( self ):
-        "The lab container reaches the gateway of the host through the NAT"
-        gw = quietRun( 'ip -4 route show default' ).split()
-        if 'via' not in gw:
-            self.skipTest( 'the host has no default gateway' )
-        gw = gw[ gw.index( 'via' ) + 1 ]
+        "The lab container reaches a host outside through the NAT"
+        dest = outside( self )
         # After the start: addNAT() sets the default route of the
         # configured container
         self.net.start()
         self.net.addNAT( ip='198.18.5.253/24' ).configDefault()
-        self.assertEqual( self.net.ping( [ self.d1 ], manualdestip=gw ),
+        self.assertEqual( self.net.ping( [ self.d1 ], manualdestip=dest ),
                           0.0 )
 
     def testDetach( self ):

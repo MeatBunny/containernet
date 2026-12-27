@@ -68,6 +68,18 @@ def farEnd( dev, ip, ns=NS ):
     sh( 'ip link set %s up' % dev )
 
 
+def outside( test ):
+    """Make a host outside of the lab of test, behind this machine, until
+       the end of test. Return its address. It answers only the address of
+       this machine, so an answer shows that the NAT translated the source"""
+    test.addCleanup( quiet, 'ip netns del %s; ip link del cnxt0' % NS )
+    sh( 'ip netns add ' + NS )
+    farEnd( 'cnxt0', '198.18.14.2/30' )
+    sh( 'ip address add 198.18.14.1/30 dev cnxt0' )
+    sh( 'ip netns exec %s iptables -A INPUT ! -s 198.18.14.1 -j DROP' % NS )
+    return '198.18.14.2'
+
+
 class testAddExternal( unittest.TestCase ):
     "Attach host devices to a lab switch"
 

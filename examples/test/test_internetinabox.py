@@ -39,7 +39,7 @@ from mininet.node import Docker
 from mininet.vm import MicroVM, writeFatDisk
 from mininet.nodelib import LinuxRouter
 from mininet.util import numCores, quietRun
-from test_vmnet import DHCP, inVm, sh, vm
+from test_vmnet import DHCP, inVm, outside, sh, vm
 
 SRC = os.path.join( os.path.dirname( os.path.abspath( __file__ ) ), '..' )
 BRIDGES = ( 'cnsh-home0', 'cnsh-cloud0', 'cnsh-cgn0' )  # as LIBVIRT
@@ -1078,17 +1078,11 @@ class testInternetinabox( unittest.TestCase ):
                                     net[ 'dhcpdns' ].pexec(
                                         'curl -s -g ' + url,
                                         timeout=10 )[ 0 ], 10 ) )
-        # The exit: the gateway of this machine, over IPv4 and over NAT64,
-        # and DNS64 for an outside name. It needs a gateway that answers
-        # ping and a DNS answer from the outside for this machine.
-        gw = ( re.findall( r'default via (\S+)',
-                           quietRun( 'ip route show default' ) ) or
-               [ None ] )[ 0 ]
-        if not gw or subprocess.call( [ 'ping', '-c', '1', '-W', '2', gw ],
-                                      stdout=subprocess.DEVNULL ):
-            print( 'exit not tested: no IPv4 gateway that answers ping' )
-        else:
-            self.exit( gw )
+        # The exit: a host outside of the lab, over IPv4 and over NAT64,
+        # and DNS64 for an outside name. DNS64 needs a DNS answer from the
+        # outside for this machine.
+        with outside() as addr:
+            self.exit( addr )
         # DNS64 is not for the names of the lab
         self.assertEqual( until( lambda: dns( 'www.smallshop.example', 28 ),
                                  10, [ WEB[ 1 ] ] ), [ WEB[ 1 ] ] )
@@ -1759,8 +1753,8 @@ class testInternetinabox( unittest.TestCase ):
                     self.assertRegex( net[ name ].netCmd(
                         'ip -4 route show %s' % shared ), '^blackhole ' )
 
-    def exit( self, gw ):
-        "The lab reaches the gateway gw of this machine through the exit"
+    def exit( self, addr ):
+        "The lab reaches the host addr outside of it through the exit"
         net = self.net
 
         def nat64rx():
@@ -1768,7 +1762,7 @@ class testInternetinabox( unittest.TestCase ):
                 'internet' ].netCmd( 'cat /proc/net/dev' ) ).group( 1 ) )
 
         rx = nat64rx()
-        for target in gw, nat64( gw ):
+        for target in addr, nat64( addr ):
             self.assertTrue( until( lambda: ' 0% packet loss' in service(
                 'web', 'ping -c 1 -W 5 ' + target ), 10 ) )
             for ns in VMS:
@@ -1780,7 +1774,7 @@ class testInternetinabox( unittest.TestCase ):
         self.assertGreaterEqual( nat64rx() - rx, 10 )
         for name in ROUTERS:
             self.assertNotIn( 'unreachable', self.routerCmd( name,
-                'ip -6 route get %s' % nat64( gw ) ) )
+                'ip -6 route get %s' % nat64( addr ) ) )
         # DNS64 for an outside name, if this machine resolves it. The
         # first home asks OpenWrt.
         if quietRun( 'getent ahostsv4 deb.debian.org' ):

@@ -16,6 +16,7 @@ from mininet.node import Docker, OVSBridge, OVSSwitch, CPULimitedHost, Controlle
 from mininet.nodelib import LinuxBridge
 from mininet.topo import Topo
 from mininet.util import LabInUse, labGroup, quietRun
+from test_external import outside
 
 IMAGE = 'containernet_example:debian13'
 # util/m of this tree
@@ -353,20 +354,19 @@ class testLabs( unittest.TestCase ):
         """The NATs of two labs with two ranges both reach the outside. A
            NAT with a range that another lab routes already refuses to
            start, and the first lab still reaches the outside"""
-        gw = re.search( r'via (\S+)',
-                        quietRun( 'ip -4 route show default' ) ).group( 1 )
+        dest = outside( self )
         nets = [ self.natLab( 'ab', '198.18.12.0/24' ),
                  self.natLab( 'cd', '198.18.13.0/24' ) ]
         rules = quietRun( 'iptables -t nat -S POSTROUTING' )
         for net in nets:
             self.assertRegex( rules, r'mininet-nat:%s\.nat0\b' % net.lab )
             self.assertIn( ' 0% packet loss',
-                           net[ 'h1' ].cmd( 'ping -c1 -W2', gw ) )
+                           net[ 'h1' ].cmd( 'ping -c1 -W2', dest ) )
         with self.assertRaisesRegex( Exception,
                                      r'ab\.nat0-eth0.*198\.18\.12\.0/24' ):
             self.natLab( 'ef', '198.18.12.0/24' )
         self.assertIn( ' 0% packet loss',
-                       nets[ 0 ][ 'h1' ].cmd( 'ping -c1 -W2', gw ) )
+                       nets[ 0 ][ 'h1' ].cmd( 'ping -c1 -W2', dest ) )
 
     def testNatRangeBridges( self ):
         """A NAT refuses the range of an address on a bridge of Open

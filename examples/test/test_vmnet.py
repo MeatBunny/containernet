@@ -8,6 +8,7 @@ bridge for a hypervisor network and network namespaces for the VMs
 import subprocess
 import sys
 import unittest
+from contextlib import contextmanager
 from ipaddress import ip_address, ip_network
 
 import pexpect
@@ -83,6 +84,23 @@ def inVm( name, *cmd ):
     "Run cmd in the VM stand-in name, return its output"
     return subprocess.check_output( ( 'ip', 'netns', 'exec', name ) + cmd,
                                     universal_newlines=True, timeout=60 )
+
+
+@contextmanager
+def outside( name='cnvtout' ):
+    """A host outside of the lab, behind this machine: the stand-in name.
+       Gives its address. It answers only the address of this machine, so
+       an answer shows that the NAT translated the source"""
+    try:
+        vm( name )
+        sh( 'ip -n %s address add 192.88.99.1/30 dev %sp' % ( name, name ) )
+        sh( 'ip address add 192.88.99.2/30 dev ' + name )
+        inVm( name, 'iptables', '-A', 'INPUT', '!', '-s', '192.88.99.2',
+              '-j', 'DROP' )
+        yield '192.88.99.1'
+    finally:
+        subprocess.call( 'ip netns del %s; ip link del %s' % ( name, name ),
+                         shell=True, stderr=subprocess.DEVNULL )
 
 
 class testVmnet( unittest.TestCase ):
