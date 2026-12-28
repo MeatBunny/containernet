@@ -1,7 +1,7 @@
 name: Full tests
 
 # The whole suite with the slow tests, each night. A schedule runs only on the
-# default branch. A branch test/full/... runs this workflow and tests.yml.
+# default branch. A branch test/full/... runs this workflow, tests.yml and vm.yml.
 on:
   schedule:
     - cron: "17 4 * * *"

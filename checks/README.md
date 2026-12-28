@@ -22,6 +22,58 @@ pytest checks -rA                      # the output of each check in the report
 
 The checks change the system. They install helper packages, pull Docker images and start networks. Run them only in a fresh throwaway VM.
 
+## Run the whole suite in a test VM
+
+`util/test-vm` starts such a VM as a [VM node](../doc/vm-integration.md#native-vm-nodes), installs Containernet in it as `README-beta.md` shows, runs `make testall` with the slow tests and deletes the VM. It tests the commit that is checked out, without your open changes. From the project directory:
+
+```
+sudo apt-get install dnsmasq-base
+sudo venv/bin/python3 util/test-vm debian13-server /tmp/results
+```
+
+| System | The image, from its publisher |
+|---|---|
+| `ubuntu24.04-server` | The cloud image of Ubuntu 24.04 Server |
+| `ubuntu26.04-server` | The cloud image of Ubuntu 26.04 Server |
+| `debian13-server` | The cloud image of Debian 13 |
+
+The clone is in the home directory of a normal user. With the option `--opt`, as in `util/test-vm --opt debian13-server /tmp/results`, it is in `/opt/containernet` and root owns it. Then root installs Containernet and runs the unit tests and the example tests in a login shell. The checks still run as the user.
+
+The machine needs an installed Containernet, KVM with nested virtualization, 4 CPUs, 10 GB of free memory, 40 GB of free disk space and a route to the Internet. The tool downloads the image at each run and compares it with the checksum file of the publisher. A run takes a few hours. On GitHub, `.github/workflows/vm.yml` runs the command each night for each system, with and without `--opt`.
+
+The tool starts a small lab on the machine: one switch, the VM, a NAT node and `dnsmasq` for DHCP and DNS on that switch. At the end, it stops the lab and removes it.
+
+Each stage starts with a line `=== <time> <stage>`:
+
+| Stage | What happens |
+|---|---|
+| `download` | The image and its checksum |
+| `kvm` | `/dev/kvm` opens on the machine, and after the boot in the VM |
+| `network` | The lab starts, and after the boot the VM reaches PyPI |
+| `boot` | The VM boots and its guest agent answers |
+| `install` | The steps of `README-beta.md` in the VM |
+| `tests` | The unit tests, the example tests and the checks |
+
+The first failure ends the run with exit code 1 and the last line `FAILED <stage>: <reason>`. A failed part of the suite does not stop the next part. The results directory must be new. It gets:
+
+- `log`, `status`, `unit.xml`, `examples.xml`, `checks.xml`: the output, the exit code and time of each step, and the junit files.
+- `system.txt`, `kernel.txt`, `journal.txt`: the system, the kernel log and the journal of the VM.
+- `console.log`, `screen.png`, `hypervisor.log`, `dnsmasq.log`: the serial port, the last picture of the screen, the output of QEMU and the DHCP server.
+- `failed`: after a failure, the stage and the reason.
+- `prep-*.png`, `vm1-*.png`: the screen of a guest of check 68 on QEMU that did not boot in time.
+
+With the option `--keep`, a failure does not end the lab. The tool collects the results, prints the line `FAILED` and leaves the lab and the VM running, so that you can test the failed item alone. After a pass, or when the VM did not boot, the tool ends as without the option.
+
+[`mn --cmd`](../doc/automation.md#send-a-line) runs a command as root in the VM, also without a terminal. Run it on the machine, in the project directory. These commands run one check as the test user, copy a changed file into the VM and read the log:
+
+```
+sudo venv/bin/mn --timeout 3600 --cmd 'vm1 runuser -l tester -c "cd containernet && . venv/bin/activate && make testall SUITE=checks PYTEST_ARGS=-k16-nat-rules"'
+sudo venv/bin/mn --cmd 'py vm1.copyTo( "checks/16-nat-rules.sh", "/tmp/new", overwrite=True )' && sudo venv/bin/mn --cmd 'vm1 cp /tmp/new /home/tester/containernet/checks/16-nat-rules.sh'
+sudo venv/bin/mn --cmd 'vm1 tail -n 50 /home/tester/out/log'
+```
+
+`--timeout` is the time limit of the command in seconds, 60 without it. A test needs a finished install. After a change in `mininet/`, first run the first command with `pip install .` in place of `make testall ...`. With `--opt`, the clone is in `/opt/containernet`, and `vm1 bash -lc` takes the place of `vm1 runuser -l tester -c` for everything but the checks. `sudo venv/bin/mn --cmd exit` stops the lab and deletes the VM. SIGTERM to the tool does the same.
+
 For CPU limits and cgroup placement, run `make testall SUITE=checks PYTEST_ARGS='-k "15-cfs-host-cgroup2 or 26-mnexec-cgroup"'` from the installed venv. Check 15 covers the host shell, `popen()`, `util/m`, quotas and pinning. Check 26 exercises `mnexec -g` directly. For new checks, read [the node's cgroup path](../README-beta.md#workload-cgroups-and-cpu-limits) from `node.cgroupPath` while the lab runs. Compare that path relative to `/sys/fs/cgroup` with the process's entry in `/proc/<pid>/cgroup`.
 
 ## How a check runs

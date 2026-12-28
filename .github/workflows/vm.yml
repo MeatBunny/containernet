@@ -1,0 +1,102 @@
+name: VM tests
+
+# The whole suite in a VM of a GitHub machine, for each system of util/test-vm
+# and each install directory. The nightly run is on the default branch only. A
+# branch test/vm/... runs only this workflow, a branch test/full/... all of them.
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  push:
+    branches: ["test/full/**", "test/vm/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push makes the run of the older commit useless. The event keeps the
+# nightly run and a manual run of the same branch apart.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vm:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu24.04-server, ubuntu26.04-server, debian13-server]
+        opt: [false, true]
+    runs-on: ubuntu-26.04
+    # Above the sum of the limits of the steps: GitHub cancels a job at this
+    # limit, which is no failure and skips steps.
+    timeout-minutes: 355
+    env:
+      RESULTS: /tmp/results
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+
+      # These facts help to read a failure later.
+      - name: Show the machine
+        timeout-minutes: 2
+        run: |
+          uname -a; cat /etc/os-release; nproc; free -h; df -h /
+          cat /sys/class/dmi/id/sys_vendor; lscpu | grep 'Model name'
+          grep -H . /sys/module/kvm_*/parameters/nested || echo "no nested parameter of kvm"
+          ip -br addr; ip route; resolvectl dns || cat /etc/resolv.conf
+
+      # Exit code 75: the machine failed, not the tests. Without "test -c",
+      # the shell would create a missing /dev/kvm as a plain file.
+      - name: KVM works on this machine
+        timeout-minutes: 2
+        run: |
+          sudo sh -c 'test -c /dev/kvm && : <> /dev/kvm' || {
+            echo "::error title=Platform failure::/dev/kvm is missing or does not open"
+            exit 75
+          }
+
+      # apt leaves a mirror that sends nothing, but not one that sends 100 kB/s.
+      - name: Use the Azure mirror of Ubuntu last
+        timeout-minutes: 1
+        run: |
+          list=/etc/apt/apt-mirrors.txt
+          sudo sed -i '/azure/s/priority:[0-9]*/priority:999/' $list
+          cat $list
+          # Fail if a server has no priority: the Azure mirror may not be the last.
+          ! grep -q azure $list || ! grep http $list | grep -v priority:
+
+      # The commands of README-beta.md, and dnsmasq for util/test-vm
+      - name: Install
+        id: install
+        timeout-minutes: 20
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ansible git dnsmasq-base
+          sudo ansible-playbook -i "localhost," -c local ansible/install.yml
+          python3 -m venv venv
+          source venv/bin/activate
+          pip install .
+
+      # The command of checks/README.md
+      - name: Run the suite in the VM
+        timeout-minutes: 300
+        run: sudo venv/bin/python3 util/test-vm ${{ matrix.opt && '--opt' || '' }} ${{ matrix.system }} "$RESULTS"
+
+      - name: Upload the results
+        timeout-minutes: 5
+        if: ${{ always() && steps.install.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.system }}-${{ matrix.opt && 'opt' || 'home' }}-${{ github.run_attempt }}
+          path: ${{ env.RESULTS }}
+          retention-days: 14
+
+      # Exit code 75: the machine failed, not the tests.
+      - name: Judge the results
+        timeout-minutes: 2
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: >-
+          python3 .github/judge.py "$RESULTS" 68-vm-node 69-microvm
+          testOpenwrtSeeds testLab testScript testSealed testLibvirt

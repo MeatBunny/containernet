@@ -3,3 +3,4 @@ KVM internal error
 kvm run failed
 Unexpected exit reason on vcpu run
 VCPU generated error: VcpuRun
+/dev/kvm is missing or does not open

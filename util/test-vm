@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""Run the whole test suite of the checked out commit in a fresh VM."""
+
+import argparse
+from contextlib import ExitStack, suppress
+from functools import partial
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tarfile
+from tempfile import TemporaryDirectory
+from threading import Thread
+from time import monotonic, sleep, strftime
+import traceback
+
+from mininet.cli import CLI
+from mininet.control import serve
+from mininet.net import Containernet
+from mininet.node import OVSBridge
+from mininet.teardown import attempt
+
+
+ROOT = Path( __file__ ).resolve().parents[ 1 ]
+HOME = '/home/tester'
+# Directory of the publisher, checksum file and image
+SYSTEMS = { 'ubuntu24.04-server': ( 'https://cloud-images.ubuntu.com/noble/current/', 'SHA256SUMS',
+                                    'noble-server-cloudimg-amd64.img' ),
+            'ubuntu26.04-server': ( 'https://cloud-images.ubuntu.com/resolute/current/', 'SHA256SUMS',
+                                    'resolute-server-cloudimg-amd64.img' ),
+            'debian13-server': ( 'https://cloud.debian.org/images/cloud/trixie/latest/', 'SHA512SUMS',
+                                 'debian-13-generic-amd64.qcow2' ) }
+# The console gets the state of the network also when the package does not install.
+USER_DATA = { 'packages': [ 'qemu-guest-agent' ],
+              'runcmd': [ '(echo TEST-VM network; ip -br addr; ip route; getent hosts deb.debian.org)'
+                          ' > /dev/ttyS0 2>&1' ] }
+FACTS = '''cat /etc/os-release; uname -a; grep -m 1 'model name' /proc/cpuinfo; free -m; df -h /
+ip -br addr; ip route; cat /etc/resolv.conf'''
+INTERNET = '''for i in $(seq 6); do
+    python3 -c 'from urllib.request import urlopen; urlopen("https://pypi.org/simple/pip/", timeout=10)' && exit
+    sleep 2
+done
+exit 1'''
+# Nothing wakes a test VM that suspends. The periodic apt jobs would lock the package
+# database at random, and a refresh of the snaps reloads systemd.
+PREPARE = '''set -e
+systemctl mask sleep.target
+systemctl stop 'apt-daily*' 'unattended-upgrades*'
+while pgrep -x 'apt-get|dpkg|unattended-upgr'; do sleep 2; done
+if command -v snap; then snap refresh --hold; snap watch '--last=auto-refresh?'; fi
+useradd -m -s /bin/bash tester
+echo 'tester ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/90-tester
+chown tester /tmp/containernet.tar.gz
+cd /home/tester
+runuser -u tester -- sh -ec 'mkdir out; touch out/log out/status'
+runuser -u {owner} -- tar xzf /tmp/containernet.tar.gz -C {parent}
+systemd-run --unit=test-vm --uid=tester --working-directory=/home/tester --setenv=LANG=C.UTF-8 \\
+    bash {parent}/containernet/util/test-vm.sh {parent}/containernet'''
+KEPT = '''KEPT: the lab and the test VM run on.
+Command as root in the test VM: sudo venv/bin/mn --timeout 3600 --cmd 'vm1 <command>'
+End: sudo venv/bin/mn --cmd exit'''
+
+
+def stage( results, name ):
+    "The file failed names the stage also when something kills this program."
+    print( '===', strftime( '%T' ), name )
+    ( results / 'failed' ).write_text( name + ': util/test-vm did not end\n' )
+
+
+def curl( url, *options ):
+    result = subprocess.run( [ 'curl', '-fsSL', '--connect-timeout', '20', '--speed-limit', '1',
+                               '--speed-time', '60', '--retry', '3', '--retry-all-errors', *options, url ],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True )
+    if result.returncode:
+        print( result.stderr )
+        raise RuntimeError( '%s: %s' % ( url, result.stderr.strip().rpartition( '\n' )[ 2 ] ) )
+    return result.stdout
+
+
+def download( directory, sums, name, work ):
+    "Get an image and compare it with the checksum of its publisher."
+    line = re.search( r'^(\w+) [ *]%s$' % re.escape( name ), curl( directory + sums ), re.M )
+    if not line:
+        raise RuntimeError( '%s does not name %s' % ( directory + sums, name ) )
+    image = work / name
+    curl( directory + name, '-o', str( image ) )
+    with image.open( 'rb' ) as stream:
+        actual = hashlib.file_digest( stream, sums[ :-4 ].lower() ).hexdigest()
+    print( name, actual )
+    if actual != line.group( 1 ):
+        raise RuntimeError( '%s: checksum mismatch, expected %s, got %s' %
+                            ( directory + name, line.group( 1 ), actual ) )
+    return image
+
+
+def nested():
+    return ', '.join( '%s: %s' % ( path, path.read_text().strip() )
+                      for path in Path( '/sys/module' ).glob( 'kvm_*/parameters/nested' ) ) or 'no KVM module'
+
+
+def downloadError( lines ):
+    patterns = ( ROOT / 'checks/download-errors.txt' ).read_text().splitlines()
+    return next( filter( re.compile( '|'.join( patterns ) ).search, lines ), None )
+
+
+def networkFault( console ):
+    "Without a network, the guest gets no agent. Tell this from a failed boot."
+    state = console.partition( 'TEST-VM network' )[ 2 ]
+    if state and 'default via ' not in state:
+        return 'the test VM has no default route'
+    return downloadError( console.splitlines() )
+
+
+def installFault( log ):
+    "A failed download at the end of the log, else the last error, else the last line"
+    lines = log.splitlines() or [ 'no output' ]
+    errors = [ line for line in lines if re.search( '^E: |fatal: |ERROR', line ) ]
+    return ( downloadError( lines[ -30: ] ) or ( errors or lines )[ -1 ] )[ :1000 ]
+
+
+def networkError( results, cause ):
+    log = ( results / 'dnsmasq.log' ).read_text( errors='replace' )
+    print( 'The end of dnsmasq.log:', *log.splitlines()[ -20: ], sep='\n' )
+    return RuntimeError( '%s (dnsmasq.log has %s DHCPACK)' % ( cause, 'a' if 'DHCPACK' in log else 'no' ) )
+
+
+def showConsole( results ):
+    console = ( results / 'console.log' ).read_text( errors='replace' )
+    print( 'The end of console.log, see also screen.png:', *console.splitlines()[ -20: ], sep='\n' )
+    return console
+
+
+def saveConsole( vm, path ):
+    "Save the output of the serial port. QEMU drops it while nothing is connected."
+    with path.open( 'wb', buffering=0 ) as console:
+        while True:
+            with suppress( OSError ), socket.socket( socket.AF_UNIX ) as port:
+                port.connect( str( vm.serialSocket ) )
+                while data := port.recv( 65536 ):
+                    console.write( data )
+            sleep( .2 )
+
+
+def saveScreen( vm, results ):
+    "Save the last picture and the log of QEMU, because a failed start removes the log."
+    while True:
+        with suppress( OSError, RuntimeError, ValueError ):
+            vm._qmp( 'screendump', filename=str( results / 'screen.png' ), format='png' )
+            shutil.copyfile( vm.apiSocket.with_name( 'log' ), results / 'hypervisor.log' )
+        sleep( 10 )
+
+
+def guest( vm, command, timeout=60 ):
+    "Run a command as root in the test VM and return its output."
+    out, err, code = vm.pexec( command, timeout=timeout )
+    if code:
+        print( command, out, err, sep='\n' )
+        raise RuntimeError( 'exit code %s in the test VM: %s' %
+                            ( code, ( err.strip() or out.strip() ).rpartition( '\n' )[ 2 ] ) )
+    return out
+
+
+def collect( vm, results ):
+    guest( vm, 'mkdir -p {0}/out && cd {0}/out && dmesg > kernel.txt && journalctl -b --no-pager > journal.txt'
+               ' && tar czf /tmp/out.tar.gz .'.format( HOME ), timeout=300 )
+    archive = results / 'out.tar.gz'
+    vm.copyFrom( '/tmp/out.tar.gz', archive, timeout=600 )
+    with tarfile.open( archive ) as tar:
+        tar.extractall( results, filter='data' )
+    archive.unlink()
+
+
+def follow( vm, results ):
+    "Print the output of test-vm.sh until it ends. Return the exit code of each step."
+    seen, answer, tests = 0, monotonic(), False
+    while True:
+        try:
+            # The state comes first: after the end, the rest is complete.
+            state, *status = guest( vm, 'systemctl is-active test-vm; cat %s/out/status' % HOME ).splitlines()
+            text = guest( vm, 'tail -n +%d %s/out/log' % ( seen + 1, HOME ) )
+        except ( OSError, RuntimeError ) as exc:
+            if vm.process.poll() is not None or monotonic() - answer > 300:
+                showConsole( results )
+                vm._checkProcess()
+                # QEMU goes on after a KVM error, and only its log has the reason.
+                raise RuntimeError( 'the test VM does not answer: %s %s' % ( exc, vm._logTail() ) ) from exc
+            sleep( 10 )
+            continue
+        answer = monotonic()
+        text = text[ :text.rfind( '\n' ) + 1 ]
+        seen += text.count( '\n' )
+        print( text, end='' )
+        with ( results / 'log' ).open( 'a' ) as log:
+            log.write( text )
+        codes = { name: int( code ) for name, code, _seconds in map( str.split, status ) }
+        if codes.get( 'install' ) == 0 and not tests:
+            tests = True
+            stage( results, 'tests' )
+        if state not in ( 'active', 'activating' ):
+            return codes
+        sleep( 10 )
+
+
+def startLab( results, cleanup, errors ):
+    "One switch with NAT to the network of the machine, DHCP and DNS"
+    # Not 10.0.0.0/8, which the suite and the machines of GitHub use
+    net = Containernet( controller=None, switch=OVSBridge, ipBase='192.168.150.0/24' )
+    cleanup.callback( attempt, errors, net.stop )
+    net.addSwitch( 's1' )
+    nat = net.addNAT()
+    net.start()
+    with ( results / 'dnsmasq.log' ).open( 'wb' ) as log:
+        dnsmasq = subprocess.Popen(
+            [ 'dnsmasq', '--no-daemon', '--conf-file=/dev/null', '--leasefile-ro', '--bind-dynamic',
+              '--interface=%s' % nat.defaultIntf(), '--except-interface=lo', '--no-ping', '--log-dhcp',
+              '--dhcp-range=192.168.150.100,192.168.150.200,12h' ], stdout=log, stderr=log )
+    cleanup.callback( dnsmasq.wait )
+    cleanup.callback( dnsmasq.terminate )
+    return net
+
+
+def boot( net, image, results ):
+    # Some cloud images hang without the video device of gui=True.
+    vm = net.addVM( 'vm1', image, backend='qemu', gui=True, cpus=4, memory=8192, ip=None,
+                    bootTimeout=600, diskSize='40G', userData=USER_DATA )
+    net.addLink( vm, 's1' )
+    Thread( target=saveConsole, args=( vm, results / 'console.log' ), daemon=True ).start()
+    Thread( target=saveScreen, args=( vm, results ), daemon=True ).start()
+    try:
+        vm.start()
+    except ( OSError, RuntimeError ) as exc:
+        fault = networkFault( showConsole( results ) )
+        if fault:
+            stage( results, 'network' )
+            raise networkError( results, fault ) from exc
+        raise
+    return vm
+
+
+def report( results, errors ):
+    failed = results / 'failed'
+    for exc in errors:
+        traceback.print_exception( exc )
+    reason = ' '.join( ( str( errors[ 0 ] ) or repr( errors[ 0 ] ) ).split() )
+    text = '%s: %s' % ( failed.read_text().partition( ':' )[ 0 ], reason )
+    failed.write_text( text + '\n' )
+    print( 'FAILED ' + text )
+
+
+def stop( signum, _frame ):
+    "End the run with its cleanup. sudo can send the signal on a second time."
+    signal.signal( signum, signal.SIG_IGN )
+    sys.exit( 128 + signum )
+
+
+def hold( net, results, errors, _type, ended, _traceback ):
+    "After a failure, serve the CLI of the lab until exit or SIGTERM. A failed boot leaves no VM."
+    vm = net[ 'vm1' ] if 'vm1' in net else None
+    # The cleanup has an exception here only when a signal ended the run or the copy of the results.
+    if ended or not ( errors and vm and vm.process and vm.process.poll() is None ):
+        return
+    report( results, errors )
+    # Only the time limit of mn --cmd counts.
+    vm.commandTimeout = 7 * 24 * 3600
+    print( KEPT )
+    serve( CLI( net, script='/dev/null' ) )
+
+
+def run( system, results, work, cleanup, errors, opt=False, keep=False ):
+    "Go through the stages. cleanup gets what has to follow, also after a failure."
+    stage( results, 'download' )
+    image = download( *SYSTEMS[ system ], work )
+
+    stage( results, 'kvm' )
+    try:
+        os.close( os.open( '/dev/kvm', os.O_RDWR ) )
+    except OSError as exc:
+        raise RuntimeError( '/dev/kvm is missing or does not open: %s, %s' % ( exc, nested() ) ) from exc
+
+    stage( results, 'network' )
+    net = startLab( results, cleanup, errors )
+    if keep:
+        cleanup.push( partial( attempt, errors, hold, net, results, errors ) )
+    # A SIGTERM must not break the cleanup of the lab. serve() restores this at its end.
+    cleanup.callback( signal.signal, signal.SIGTERM, signal.SIG_IGN )
+
+    stage( results, 'boot' )
+    vm = boot( net, image, results )
+    cleanup.callback( attempt, errors, collect, vm, results )
+    # Exit code 2: cloud-init is done, with warnings.
+    print( guest( vm, 'cloud-init status --wait --long || [ $? = 2 ]', timeout=300 ) )
+    facts = guest( vm, FACTS )
+    print( facts )
+    ( results / 'system.txt' ).write_text( facts )
+
+    stage( results, 'kvm' )
+    if vm.pexec( '[ -c /dev/kvm ] && ( : <> /dev/kvm )' )[ 2 ]:
+        flag = vm.cmd( 'grep -m 1 -ow "vmx\\|svm" /proc/cpuinfo' ).strip()
+        raise RuntimeError( '/dev/kvm is missing or does not open in the test VM: CPU flag %s, %s' %
+                            ( flag or 'missing', nested() ) )
+
+    stage( results, 'network' )
+    try:
+        guest( vm, INTERNET, timeout=300 )
+    except ( OSError, RuntimeError ) as exc:
+        raise networkError( results, exc ) from exc
+
+    stage( results, 'install' )
+    archive = work / 'containernet.tar.gz'
+    subprocess.run( [ 'git', '-C', ROOT, 'archive', '--prefix=containernet/', '-o', archive, 'HEAD' ],
+                    check=True )
+    vm.copyTo( archive, '/tmp/containernet.tar.gz' )
+    owner, parent = ( 'root', '/opt' ) if opt else ( 'tester', HOME )
+    guest( vm, PREPARE.format( owner=owner, parent=parent ), timeout=600 )
+    codes = follow( vm, results )
+    if codes.get( 'install' ) != 0:
+        raise RuntimeError( 'exit code %s: %s' % ( codes.get( 'install', 'missing' ),
+                                                   installFault( ( results / 'log' ).read_text() ) ) )
+    failed = [ '%s (exit code %s)' % ( part, codes.get( part, 'missing' ) )
+               for part in ( 'unit', 'examples', 'checks' ) if codes.get( part ) != 0 ]
+    if failed:
+        raise RuntimeError( ', '.join( failed ) )
+
+
+def main():
+    parser = argparse.ArgumentParser( description=__doc__ )
+    parser.add_argument( '--opt', action='store_true',
+                         help='install as root in /opt/containernet, not in a home directory' )
+    parser.add_argument( '--keep', action='store_true', help='after a failure, leave the test VM running' )
+    parser.add_argument( 'system', choices=SYSTEMS )
+    parser.add_argument( 'results', type=Path, help='a new directory for the results' )
+    args = parser.parse_args()
+    results = args.results.resolve()
+    if results.exists():
+        parser.error( '%s exists' % results )
+    results.mkdir( parents=True )
+    sys.stdout.reconfigure( line_buffering=True )
+    signal.signal( signal.SIGTERM, stop )
+    errors = []
+    # Not in /tmp, which can be in memory
+    with TemporaryDirectory( dir='/var/tmp' ) as work, ExitStack() as cleanup:
+        attempt( errors, run, args.system, results, Path( work ), cleanup, errors, args.opt, args.keep )
+    if errors:
+        report( results, errors )
+        sys.exit( 1 )
+    ( results / 'failed' ).unlink()
+    print( 'PASSED' )
+
+
+if __name__ == '__main__':
+    main()

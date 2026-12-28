@@ -1,9 +1,10 @@
 name: Tests
 
-# A branch test/... tries a change before it goes to 4.x-beta.
+# A branch test/... tries a change before it goes to 4.x-beta. A branch
+# test/vm/... runs only vm.yml.
 on:
   push:
-    branches: [4.x-beta, "test/**"]
+    branches: [4.x-beta, "test/**", "!test/vm/**"]
   pull_request:
   workflow_dispatch:
 

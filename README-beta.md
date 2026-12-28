@@ -954,7 +954,7 @@ make testall
 make testall SUITE=checks PYTEST_ARGS='-k 16-nat-rules'
 ```
 
-[checks/README.md](checks/README.md) describes the checks.
+[checks/README.md](checks/README.md) describes the checks. On a machine with KVM, `util/test-vm` starts a fresh VM and runs the whole suite in it, see [Run the whole suite in a test VM](checks/README.md#run-the-whole-suite-in-a-test-vm).
 
 ## Contributing
 
