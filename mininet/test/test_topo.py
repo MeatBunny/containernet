@@ -1,10 +1,16 @@
 """Port allocation and host options in generated topologies."""
 
+from functools import partial
+from time import monotonic
+
 import pytest
 
+from mininet.net import Mininet
 from mininet.node import Docker
+from mininet.nodelib import LinuxBridge
 from mininet.topo import Topo
-from mininet.topolib import ContainerTreeTopo, TreeTopo
+from mininet.topolib import ContainerTreeTopo, TorusTopo, TreeTopo
+from mininet.util import quietRun
 
 
 def testSparsePorts():
@@ -28,3 +34,31 @@ def testTreeOptions():
     for host in tree.hosts():
         assert tree.nodeInfo( host ) == dict( cpu=.1 )
         assert containers.nodeInfo( host ) == dict( cls=Docker, dimage='image' )
+
+
+@pytest.mark.parametrize( 'x, y', [ ( 1, 1 ), ( 1, 2 ), ( 2, 1 ), ( 2, 2 ) ] )
+def testSmallTorus( x, y ):
+    "Each switch of a small torus has a port for its host and 4 for the torus"
+    # Without a controller, the switches forward nothing around the loops
+    net = Mininet( topo=TorusTopo( x, y ), controller=None )
+    try:
+        net.start()
+        assert len( net.links ) == 3 * x * y
+        for switch in net.switches:
+            assert len( quietRun( 'ovs-vsctl list-ports %s' % switch ).split() ) == 5
+    finally:
+        net.stop()
+
+
+def testTorusPing():
+    "The hosts of a 2x2 torus reach each other with STP"
+    net = Mininet( topo=TorusTopo( 2, 2 ), switch=partial( LinuxBridge, stp=True ),
+                   controller=None )
+    try:
+        net.start()
+        # STP needs about 30 s
+        deadline = monotonic() + 90
+        while net.pingAll( timeout=1 ):
+            assert monotonic() < deadline
+    finally:
+        net.stop()

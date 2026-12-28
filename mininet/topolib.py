@@ -66,9 +66,6 @@ class TorusTopo( Topo ):
         """x: dimension of torus in x-direction
            y: dimension of torus in y-direction
            n: number of hosts per switch"""
-        if x < 3 or y < 3:
-            raise Exception( 'Please use 3x3 or greater for compatibility '
-                             'with 2.1' )
         if n == 1:
             genHostName = lambda loc, k: 'h%s' % ( loc )
         else:

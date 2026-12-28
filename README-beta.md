@@ -864,6 +864,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - A node with a long name gets a short default interface name, see [Interface names](#interface-names). Version 3 failed with an error of `ip link`.
 - An address that a script gives an interface wins over the automatic address of the host. This applies to `ip` in `params1=` and `params2=` of `addLink()` and to `setIP()` when the host has no `ip=`, and to `addr1=` and `addr2=` with `autoSetMacs=True` or `mn --mac`. Version 3 replaced such an address with the automatic one at the start.
 - The bandwidth `bw` of a `TCLink` has no upper limit. Version 3 ignored a value above 1000 Mbit/s and left the link without a limit. The machine must be fast enough for the rate.
+- `TorusTopo` (`mn --topo torus,x,y`) takes each size. Below 3x3, two switches can have several links, and a switch can have a link to itself. Version 3 refused such a torus.
 - `addSwitch()` refuses a switch name of more than 15 characters. Version 3 created a switch without its network device.
 - Containernet derives a different datapath id for each switch of a network, see [Datapath ids](#datapath-ids). Version 3 gave `sw-lan10` and `sw-dmz10` the same id and raised an exception for a name without a number.
 - `OVSSwitch.detach( intf )` removes `intf` from the switch's interface maps (`delIntf()`) when the switch owns it, matching `net.removeExternal()` and `intf.delete()`. Pass `switch.addIntf( intf )` before `switch.attach( intf )` if re-attaching a detached port.
