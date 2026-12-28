@@ -864,6 +864,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - A node with a long name gets a short default interface name, see [Interface names](#interface-names). Version 3 failed with an error of `ip link`.
 - An address that a script gives an interface wins over the automatic address of the host. This applies to `ip` in `params1=` and `params2=` of `addLink()` and to `setIP()` when the host has no `ip=`, and to `addr1=` and `addr2=` with `autoSetMacs=True` or `mn --mac`. Version 3 replaced such an address with the automatic one at the start.
 - A port of an Open vSwitch switch with an IP address, for example from `params2={'ip': '192.0.2.1/24'}` of `addLink()`, is in the bridge like each other port. Version 3 left it out without a message.
+- `OVSSwitch( stp=True )` turns on the Spanning Tree Protocol also with the default `failMode='secure'`. The switches forward about 30 seconds after the start, and `waitConnected=True`, `mn --wait` and `mn --test` wait for that. Version 3 ignored `stp` without a message unless the switch had `failMode='standalone'`.
 - The bandwidth `bw` of a `TCLink` has no upper limit. Version 3 ignored a value above 1000 Mbit/s and left the link without a limit. The machine must be fast enough for the rate.
 - `TorusTopo` (`mn --topo torus,x,y`) takes each size. Below 3x3, two switches can have several links, and a switch can have a link to itself. Version 3 refused such a torus.
 - `addSwitch()` refuses a switch name of more than 15 characters. Version 3 created a switch without its network device.

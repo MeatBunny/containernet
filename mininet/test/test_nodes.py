@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import unittest
+from functools import partial
 from unittest import mock
 
 import docker
@@ -350,6 +351,67 @@ class testNodes( unittest.TestCase ):
             net.stop()
         self.assertFalse( os.path.exists( '/sys/class/net/s1' ) )
         self.assertEqual( prio, '0' )
+
+    def testStpSecure( self ):
+        """STP cuts a loop of switches with a controller in the default
+           fail mode, and the hosts reach each other"""
+        net = Mininet( topo=LinearTopo( 2 ), controller=Controller,
+                       switch=partial( OVSSwitch, stp=True ) )
+        s1, s2 = net[ 's1' ], net[ 's2' ]
+        try:
+            net.start()
+            for s in s1, s2:
+                self.assertEqual( s.vsctl( 'get Bridge', s, 'fail_mode', 'stp_enable' ).split(),
+                                  [ 'secure', 'true' ] )
+            # The second link makes the loop, only now that STP is on
+            net.addLink( s1, s2 )
+            # listening and learning take 15 s each
+            deadline = time.monotonic() + 90
+            while True:
+                states = s1.dpctl( 'show' ) + s2.dpctl( 'show' )
+                if ( states.count( 'STP_FORWARD' ) == 5 and
+                     states.count( 'STP_BLOCK' ) == 1 ):
+                    break
+                self.assertLess( time.monotonic(), deadline, states )
+                time.sleep( 1 )
+            self.assertEqual( net.pingAll(), 0 )
+        finally:
+            net.stop()
+
+    def testStpWait( self ):
+        "waitConnected() waits until the ports of a switch with STP forward"
+        for controller, switch in (
+                ( None, partial( OVSBridge, stp=True, protocols='OpenFlow13' ) ),
+                ( Controller, partial( OVSSwitch, stp=True ) ) ):
+            with self.subTest( switch=switch ):
+                net = Mininet( topo=LinearTopo( 2 ), controller=controller, switch=switch )
+                try:
+                    net.start()
+                    connected = net.waitConnected( timeout=90 )
+                    self.assertTrue( connected )
+                    self.assertEqual( net.pingAll(), 0 )
+                finally:
+                    net.stop()
+
+    def testStpNoCarrier( self ):
+        """A switch with STP and no port with a carrier is ready. A new
+           carrier makes it wait again, before STP lists the port"""
+        net = Mininet( controller=None, switch=partial( OVSBridge, stp=True ) )
+        s1, h1 = net.addSwitch( 's1' ), net.addHost( 'h1' )
+        try:
+            self.assertFalse( s1.connected(), 'ready without an STP object' )
+            net.start()
+            self.assertTrue( net.waitConnected( timeout=10 ), 'no link' )
+            port = net.addLink( h1, s1 ).intf1
+            self.assertFalse( s1.connected(), 'new link' )
+            port.ipLink( 'down', check=True )
+            self.assertTrue( net.waitConnected( timeout=10 ), 'link down' )
+            show = s1.cmd( 'ovs-appctl stp/show s1' )
+            port.ipLink( 'up', check=True )
+            with mock.patch.object( s1, 'cmd', return_value=show ):
+                self.assertFalse( s1.connected(), 'port not listed yet' )
+        finally:
+            net.stop()
 
     def testLinuxRouter( self ):
         """LinuxRouter forwards IPv4 and IPv6 and puts the forwarding

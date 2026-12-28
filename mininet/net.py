@@ -194,7 +194,8 @@ class Mininet:
                 raise
 
     def waitConnected( self, timeout=None, delay=.1 ):
-        """wait for each switch to connect to a controller
+        """wait for each switch to connect to a controller, and with
+           STP until its ports forward
            timeout: time to wait, or None or True to wait indefinitely
            delay: seconds to sleep per iteration
            returns: True if all switches are connected"""
@@ -218,7 +219,7 @@ class Mininet:
         warn( 'Timed out after %d seconds\n' % ( monotonic() - start ) )
         for switch in tuple( remaining ):
             if not switch.connected():
-                warn( 'Warning: %s is not connected to a controller\n'
+                warn( 'Warning: %s is not connected to a controller or does not forward yet\n'
                       % switch.name )
             else:
                 remaining.remove( switch )

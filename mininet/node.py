@@ -1994,7 +1994,7 @@ class OVSSwitch( Switch ):
            protocols: use specific OpenFlow version(s) (e.g. OpenFlow13)
                       Unspecified (or old OVS version) uses OVS default
            reconnectms: max reconnect timeout in ms (0/None for default)
-           stp: enable STP (False, requires failMode=standalone)
+           stp: enable STP (False). The ports forward after about 30 s
            batch: enable batch startup (False)
            prefix: deprecated, a text in front of the bridge name"""
         prefix = params.get( 'prefix' )
@@ -2123,8 +2123,23 @@ class OVSSwitch( Switch ):
                                     for c in controllers.split( ',' ) ]
         return self._uuids
 
+    def forwarding( self ):
+        "Do our ports forward? With STP, this takes about 30 s"
+        if not self.stp:
+            return True
+        # Unlike ovs-ofctl show, this works with each OpenFlow version
+        out = self.cmd( 'ovs-appctl stp/show', self.deployed_name )
+        states = re.findall( ' (listening|learning|forwarding) ', out )
+        if states or 'Bridge ID:' not in out:
+            return set( states ) == { 'forwarding' }
+        # STP does not list a port at once when it gets a carrier
+        return not any( 'LOWER_UP' in intf.ipAddr() for intf in self.intfList()
+                        if self.ports[ intf ] )
+
     def connected( self ):
-        "Are we connected to at least one of our controllers?"
+        "Are we connected to at least one of our controllers and forwarding?"
+        if not self.forwarding():
+            return False
         for uuid in self.controllerUUIDs():
             status = self.vsctl( '-- get Controller', uuid,
                                  'is_connected', 'target' )
@@ -2170,7 +2185,7 @@ class OVSSwitch( Switch ):
             opts += ' datapath_type=netdev'
         if self.protocols:
             opts += ' protocols=%s' % self.protocols
-        if self.stp and self.failMode == 'standalone':
+        if self.stp:
             opts += ' stp_enable=true'
         opts += ' other-config:dp-desc=%s' % self.name
         # The mark of a bridge of Containernet: mn -c removes only these
@@ -2329,11 +2344,7 @@ class OVSBridge( OVSSwitch ):
 
     def connected( self ):
         "Are we forwarding yet?"
-        if self.stp:
-            status = self.dpctl( 'show' )
-            return 'STP_FORWARD' in status and 'STP_LEARN' not in status
-        else:
-            return True
+        return self.forwarding()
 
 
 class Controller( Node ):
