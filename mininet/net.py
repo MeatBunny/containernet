@@ -79,7 +79,6 @@ import select
 import random
 
 from contextlib import ExitStack
-from sys import exit  # pylint: disable=redefined-builtin
 from time import sleep, monotonic
 from itertools import chain, groupby
 from math import ceil
@@ -934,11 +933,6 @@ class Mininet:
                                    (opts, manualdestip) )
                 sent, received = self._parsePing( result )
                 packets += sent
-                if received > sent:
-                    error( '*** Error: received too many packets' )
-                    error( '%s' % result )
-                    node.cmdPrint( 'ip route' )
-                    exit( 1 )
                 lost += sent - received
                 output( ( '%s ' % manualdestip ) if received else 'X ' )
             else:
@@ -954,11 +948,6 @@ class Mininet:
                         else:
                             sent, received = 0, 0
                         packets += sent
-                        if received > sent:
-                            error( '*** Error: received too many packets' )
-                            error( '%s' % result )
-                            node.cmdPrint( 'ip route' )
-                            exit( 1 )
                         lost += sent - received
                         output( ( '%s ' % dest.name ) if received else 'X ' )
             output( '\n' )

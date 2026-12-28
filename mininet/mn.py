@@ -177,14 +177,11 @@ class MininetRunner:
 
         for fileName in files:
             customs = {}
-            if os.path.isfile( fileName ):
-                # pylint: disable=exec-used
-                exec( compile( open( fileName ).read(), fileName, 'exec' ),
-                      customs, customs )
-                for name, val in customs.items():
-                    self.setCustom( name, val )
-            else:
-                raise Exception( 'could not find custom file: %s' % fileName )
+            # pylint: disable=exec-used
+            exec( compile( open( fileName ).read(), fileName, 'exec' ),
+                  customs, customs )
+            for name, val in customs.items():
+                self.setCustom( name, val )
 
     def setCustom( self, name, value ):
         "Set custom parameters for MininetRunner."

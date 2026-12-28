@@ -170,6 +170,15 @@ class testMn( unittest.TestCase ):
         self.assertNotIn( 'Caught exception', out )
         self.assertIn( '*** Done', out )
 
+    def testCustomPipe( self ):
+        "--custom reads a pipe, and names a file that is missing"
+        out = subprocess.check_output( [
+            'bash', '-c', "mn --custom <( echo 'print( 6 * 7 )' ) --version" ],
+            stderr=subprocess.STDOUT, text=True, timeout=60 )
+        self.assertIn( '42', out.split() )
+        out = mn( '--custom', '/nosuchfile', status=1 )
+        self.assertIn( "No such file or directory: '/nosuchfile'", out )
+
     def testCmdNoLab( self ):
         "mn --cmd for a lab that does not serve exits with 125"
         out = mn( '--lab', 'zz', '--cmd', 'nodes', status=125 )
