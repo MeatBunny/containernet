@@ -165,9 +165,7 @@ jobs:
           path: ${{ env.RESULTS }}
           retention-days: 14
 
-      # Name each failed test and each test that must start a guest and did not.
-      # Exit code 75: each failure has a line that matches a regular expression
-      # of platform-failures.txt, so the machine failed.
+      # Exit code 75: the machine failed, not the tests.
       # Check 69 skips with Podman, because its image converter uses Docker.
       - name: Judge the results
         timeout-minutes: 2
@@ -177,37 +175,4 @@ jobs:
             68-vm-node
             ${{ !inputs.fast && !inputs.podman && '69-microvm' || '' }}
             ${{ !inputs.fast && 'testOpenwrtSeeds testLab testScript testSealed testLibvirt' || '' }}
-        shell: python3 {0}
-        run: |
-          import os
-          import re
-          import sys
-          from xml.etree import ElementTree
-
-          cases, ours = [], []
-          for part in 'unit', 'examples', 'checks':
-              path = f'{os.environ["RESULTS"]}/{part}.xml'
-              if os.path.exists(path):
-                  cases += ElementTree.parse(path).iter('testcase')
-              else:
-                  ours.append(f'{part}: no results, pytest did not end')
-          # testLab, or testCheck[68-vm-node]
-          ran = {case.get('name').split('[')[-1].rstrip(']') for case in cases if case.find('skipped') is None}
-          ours += [f'{name} did not run or was skipped' for name in os.environ['GUESTS'].split() if name not in ran]
-          with open('.github/platform-failures.txt') as f:
-              signature = re.compile('|'.join(f.read().splitlines()))
-          platform = []
-          for case in cases:
-              bad = [e for e in case if e.tag in ('failure', 'error')]
-              if not bad:
-                  continue
-              # Several failures of subtests share one output, so each needs its own line.
-              lines = [next(filter(signature.search, '\n'.join(e.itertext()).splitlines()), '')
-                       for e in (bad if len(bad) > 1 else [case])]
-              reason = lines[0] if all(lines) else bad[lines.index('')].get('message', '')
-              (platform if all(lines) else ours).append(f'{case.get("name")}: {" ".join(reason.split())[:300]}')
-          for text in ours:
-              print('::error::' + text)
-          for text in platform:
-              print('::warning title=Platform failure::' + text)
-          sys.exit(1 if ours else 75 if platform else 0)
+        run: python3 .github/judge.py "$RESULTS" $GUESTS
