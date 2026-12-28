@@ -5,6 +5,7 @@ import argparse
 from contextlib import ExitStack, suppress
 from functools import partial
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -24,43 +25,107 @@ from mininet.control import serve
 from mininet.net import Containernet
 from mininet.node import OVSBridge
 from mininet.teardown import attempt
+from mininet.vm import writeFatDisk
 
 
 ROOT = Path( __file__ ).resolve().parents[ 1 ]
 HOME = '/home/tester'
-# Directory of the publisher, checksum file and image
+# The systems that an installer wrote stay here.
+IMAGES = Path( '/var/lib/containernet/images' )
+# Directory of the publisher, checksum file and image, * for its version. An ISO is an installer.
 SYSTEMS = { 'ubuntu24.04-server': ( 'https://cloud-images.ubuntu.com/noble/current/', 'SHA256SUMS',
                                     'noble-server-cloudimg-amd64.img' ),
             'ubuntu26.04-server': ( 'https://cloud-images.ubuntu.com/resolute/current/', 'SHA256SUMS',
                                     'resolute-server-cloudimg-amd64.img' ),
             'debian13-server': ( 'https://cloud.debian.org/images/cloud/trixie/latest/', 'SHA512SUMS',
-                                 'debian-13-generic-amd64.qcow2' ) }
+                                 'debian-13-generic-amd64.qcow2' ),
+            'rocky10-server': ( 'https://dl.rockylinux.org/pub/rocky/10/images/x86_64/', 'CHECKSUM',
+                                'Rocky-10-GenericCloud-Base.latest.x86_64.qcow2' ),
+            'ubuntu24.04-desktop': ( 'https://releases.ubuntu.com/24.04/', 'SHA256SUMS',
+                                     'ubuntu-*-desktop-amd64.iso' ),
+            'ubuntu26.04-desktop': ( 'https://releases.ubuntu.com/26.04/', 'SHA256SUMS',
+                                     'ubuntu-*-desktop-amd64.iso' ),
+            'kali-desktop': ( 'https://cdimage.kali.org/current/', 'SHA256SUMS',
+                              'kali-linux-*-qemu-amd64.7z' ) }
 # The console gets the state of the network also when the package does not install.
 USER_DATA = { 'packages': [ 'qemu-guest-agent' ],
               'runcmd': [ '(echo TEST-VM network; ip -br addr; ip route; getent hosts deb.debian.org)'
                           ' > /dev/ttyS0 2>&1' ] }
+CLOUD_IMAGE = dict( diskSize='40G', userData=USER_DATA )
+# Rocky Linux: the SELinux context of a login. In the ones of a service, some tests fail.
+CONTEXT = 'SELinuxContext=unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023'
+# The agent in the image of Rocky Linux refuses commands, and SELinux confines it: doc/vm-integration.md
+ROCKY = { 'bootcmd': [
+    'cp /usr/bin/qemu-ga /usr/local/sbin/',
+    'mkdir -p /etc/systemd/system/qemu-guest-agent.service.d',
+    "printf '[Service]\\nExecStart=\\nExecStart=/usr/local/sbin/qemu-ga\\n%s\\n'" % CONTEXT +
+    ' > /etc/systemd/system/qemu-guest-agent.service.d/commands.conf',
+    'systemctl daemon-reload',
+    'systemctl restart qemu-guest-agent' ] }
+# The answers for the installer of Ubuntu. Without a network section, the system
+# gets the network configuration that a user of the installer gets.
+AUTOINSTALL = { 'version': 1,
+                # The password matches nothing: nobody logs in.
+                'identity': { 'hostname': 'test-vm', 'username': 'tester', 'password': '*' },
+                'storage': { 'layout': { 'name': 'direct' } },
+                'packages': [ 'qemu-guest-agent' ],
+                # Without the blocks of deleted files, the image is a fifth smaller.
+                'late-commands': [ 'fstrim -v /target > /dev/ttyS0', '(echo; echo INSTALLER-DONE) > /dev/ttyS0' ],
+                # The desktop of the live system blocks a normal poweroff.
+                'error-commands': [ 'journalctl -b --no-pager | tail -n 400 > /dev/ttyS0',
+                                    'systemctl poweroff --ignore-inhibitors' ],
+                'shutdown': 'poweroff' }
+MACHINE = dict( backend='qemu', gui=True, cpus=4, memory=8192 )
+# What decides the content of an installed image, apart from its ISO. A change of it gives a new --image-key.
+RECIPE = dict( seed={ 'meta-data': 'instance-id: test-vm\n',
+                      'user-data': '#cloud-config\n' + json.dumps( { 'autoinstall': AUTOINSTALL } ) },
+               # With autoinstall on the command line, the installer begins without a question.
+               cmdline='autoinstall console=ttyS0', machine=MACHINE, size='40G',
+               convert=[ '-c', '-O', 'qcow2', '-o', 'compression_type=zstd' ] )
+# A seed would change the network configuration of an installed system.
+INSTALLED = dict( seed=False, agent=True )
+# The image of Kali has a guest agent, no cloud-init, a disk of 86 GB and a bootloader for a BIOS only.
+OPTIONS = { 'ubuntu24.04-desktop': INSTALLED, 'ubuntu26.04-desktop': INSTALLED,
+            'kali-desktop': dict( seed=False, agent=True, firmware=False ),
+            'rocky10-server': dict( diskSize='40G', userData=ROCKY ) }
 FACTS = '''cat /etc/os-release; uname -a; grep -m 1 'model name' /proc/cpuinfo; free -m; df -h /
-ip -br addr; ip route; cat /etc/resolv.conf'''
+ip -br addr; ip route; [ ! -e /etc/resolv.conf ] || cat /etc/resolv.conf'''
 INTERNET = '''for i in $(seq 6); do
     python3 -c 'from urllib.request import urlopen; urlopen("https://pypi.org/simple/pip/", timeout=10)' && exit
     sleep 2
 done
 exit 1'''
+DESKTOP_NETWORK = '''tail -n +1 /etc/netplan/*
+ls -lR /etc/NetworkManager; cat /etc/NetworkManager/NetworkManager.conf
+nmcli device
+nmcli -t -f TYPE,STATE device | grep -qx ethernet:connected || {
+    echo 'NetworkManager does not manage the network interface' >&2; exit 1; }'''
+# The agent can answer before the end of the boot. Exit codes: cloud-init is done with warnings, a unit failed.
+BOOTED = '''if command -v cloud-init; then cloud-init status --wait --long || [ $? = 2 ]
+else systemctl is-system-running --wait || [ $? = 1 ]; fi'''
 # Nothing wakes a test VM that suspends. The periodic apt jobs would lock the package
-# database at random, and a refresh of the snaps reloads systemd.
+# database at random, and a refresh of the snaps reloads systemd. Rocky Linux gets
+# firewalld, which its server install has, without the new kernel that this recommends,
+# and runs the suite in the SELinux context of a login.
 PREPARE = '''set -e
 systemctl mask sleep.target
+context=
+if command -v dnf; then
+    dnf install -y --setopt=install_weak_deps=False firewalld
+    systemctl enable --now firewalld
+    context='-p {context}'
+fi
 systemctl stop 'apt-daily*' 'unattended-upgrades*'
 while pgrep -x 'apt-get|dpkg|unattended-upgr'; do sleep 2; done
 if command -v snap; then snap refresh --hold; snap watch '--last=auto-refresh?'; fi
-useradd -m -s /bin/bash tester
+id tester || useradd -m -s /bin/bash tester
 echo 'tester ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/90-tester
 chown tester /tmp/containernet.tar.gz
 cd /home/tester
 runuser -u tester -- sh -ec 'mkdir out; touch out/log out/status'
 runuser -u {owner} -- tar xzf /tmp/containernet.tar.gz -C {parent}
 systemd-run --unit=test-vm --uid=tester --working-directory=/home/tester --setenv=LANG=C.UTF-8 \\
-    bash {parent}/containernet/util/test-vm.sh {parent}/containernet'''
+    $context bash {parent}/containernet/util/test-vm.sh {parent}/containernet'''
 KEPT = '''KEPT: the lab and the test VM run on.
 Command as root in the test VM: sudo venv/bin/mn --timeout 3600 --cmd 'vm1 <command>'
 End: sudo venv/bin/mn --cmd exit'''
@@ -82,19 +147,40 @@ def curl( url, *options ):
     return result.stdout
 
 
-def download( directory, sums, name, work ):
-    "Get an image and compare it with the checksum of its publisher."
-    line = re.search( r'^(\w+) [ *]%s$' % re.escape( name ), curl( directory + sums ), re.M )
-    if not line:
+def newest( directory, sums, name ):
+    "Return the checksum and the full name of the newest image of a name."
+    pattern = r'^(\w+) [ *](%s)$' % re.escape( name ).replace( r'\*', r'([\d.]+[a-z]?)' )
+    # Rocky Linux writes "SHA256 (name) = checksum".
+    lines = re.sub( r'^SHA256 \((.+)\) = (\w+)$', r'\2  \1', curl( directory + sums ), flags=re.M )
+    found = re.findall( pattern, lines, re.M )
+    if not found:
         raise RuntimeError( '%s does not name %s' % ( directory + sums, name ) )
+    # Only the version counts, not each number in the name. A respin of Kali adds a letter to it.
+    return max( found, key=lambda line: ( [ int( n ) for n in re.findall( r'\d+', ''.join( line[ 2: ] ) ) ],
+                                          line[ 2: ] ) )[ :2 ]
+
+
+def imageKey( system ):
+    "Name the image that an installer writes, for a cache."
+    recipe = hashlib.sha256( json.dumps( RECIPE, sort_keys=True ).encode() ).hexdigest()
+    return '%s-%s-%s' % ( system, recipe, newest( *SYSTEMS[ system ] )[ 0 ] )
+
+
+def download( directory, sums, name, work ):
+    "Get the newest image of a name and compare it with the checksum of its publisher."
+    expected, name = newest( directory, sums, name )
     image = work / name
     curl( directory + name, '-o', str( image ) )
     with image.open( 'rb' ) as stream:
-        actual = hashlib.file_digest( stream, sums[ :-4 ].lower() ).hexdigest()
+        actual = hashlib.file_digest( stream, 'sha%d' % ( len( expected ) * 4 ) ).hexdigest()
     print( name, actual )
-    if actual != line.group( 1 ):
+    if actual != expected:
         raise RuntimeError( '%s: checksum mismatch, expected %s, got %s' %
-                            ( directory + name, line.group( 1 ), actual ) )
+                            ( directory + name, expected, actual ) )
+    if image.suffix == '.7z':
+        subprocess.run( [ '7z', 'e', '-bd', '-o%s' % work, image, '*.qcow2' ], check=True )
+        image.unlink()
+        image = next( work.glob( '*.qcow2' ) )
     return image
 
 
@@ -119,7 +205,7 @@ def networkFault( console ):
 def installFault( log ):
     "A failed download at the end of the log, else the last error, else the last line"
     lines = log.splitlines() or [ 'no output' ]
-    errors = [ line for line in lines if re.search( '^E: |fatal: |ERROR', line ) ]
+    errors = [ line for line in lines if re.search( '(^| )E: |fatal: |ERROR', line ) ]
     return ( downloadError( lines[ -30: ] ) or ( errors or lines )[ -1 ] )[ :1000 ]
 
 
@@ -129,9 +215,9 @@ def networkError( results, cause ):
     return RuntimeError( '%s (dnsmasq.log has %s DHCPACK)' % ( cause, 'a' if 'DHCPACK' in log else 'no' ) )
 
 
-def showConsole( results ):
-    console = ( results / 'console.log' ).read_text( errors='replace' )
-    print( 'The end of console.log, see also screen.png:', *console.splitlines()[ -20: ], sep='\n' )
+def showConsole( path ):
+    console = path.read_text( errors='replace' )
+    print( 'The end of %s, see also screen.png:' % path.name, *console.splitlines()[ -20: ], sep='\n' )
     return console
 
 
@@ -166,8 +252,9 @@ def guest( vm, command, timeout=60 ):
 
 
 def collect( vm, results ):
+    # On Rocky Linux, only the owner can read these files.
     guest( vm, 'mkdir -p {0}/out && cd {0}/out && dmesg > kernel.txt && journalctl -b --no-pager > journal.txt'
-               ' && tar czf /tmp/out.tar.gz .'.format( HOME ), timeout=300 )
+               ' && tar czf /tmp/out.tar.gz --mode=a+rX .'.format( HOME ), timeout=300 )
     archive = results / 'out.tar.gz'
     vm.copyFrom( '/tmp/out.tar.gz', archive, timeout=600 )
     with tarfile.open( archive ) as tar:
@@ -185,7 +272,7 @@ def follow( vm, results ):
             text = guest( vm, 'tail -n +%d %s/out/log' % ( seen + 1, HOME ) )
         except ( OSError, RuntimeError ) as exc:
             if vm.process.poll() is not None or monotonic() - answer > 300:
-                showConsole( results )
+                showConsole( results / 'console.log' )
                 vm._checkProcess()
                 # QEMU goes on after a KVM error, and only its log has the reason.
                 raise RuntimeError( 'the test VM does not answer: %s %s' % ( exc, vm._logTail() ) ) from exc
@@ -224,22 +311,61 @@ def startLab( results, cleanup, errors ):
     return net
 
 
-def boot( net, image, results ):
+def answers( vm, timeout ):
+    "The first agent of Rocky Linux answers a ping, but refuses each command."
+    with suppress( RuntimeError ):
+        return vm.pexec( 'true', timeout=timeout )[ 2 ] == 0
+
+
+def boot( net, name, image, console, **params ):
+    results = console.parent
     # Some cloud images hang without the video device of gui=True.
-    vm = net.addVM( 'vm1', image, backend='qemu', gui=True, cpus=4, memory=8192, ip=None,
-                    bootTimeout=600, diskSize='40G', userData=USER_DATA )
+    vm = net.addVM( name, image, ip=None, bootTimeout=600, **MACHINE, **params )
     net.addLink( vm, 's1' )
-    Thread( target=saveConsole, args=( vm, results / 'console.log' ), daemon=True ).start()
+    Thread( target=saveConsole, args=( vm, console ), daemon=True ).start()
     Thread( target=saveScreen, args=( vm, results ), daemon=True ).start()
     try:
         vm.start()
+        if params.get( 'agent', True ):
+            vm._wait( partial( answers, vm ), vm.bootDeadline, 'a command of the guest agent' )
     except ( OSError, RuntimeError ) as exc:
-        fault = networkFault( showConsole( results ) )
+        fault = networkFault( showConsole( console ) )
         if fault:
             stage( results, 'network' )
             raise networkError( results, fault ) from exc
         raise
     return vm
+
+
+def install( net, iso, image, results, cleanup ):
+    "Let the installer write a system to a disk, and keep the disk as a compressed image."
+    disk, seed, mount = ( iso.with_name( name ) for name in ( 'disk.qcow2', 'seed.img', 'mount' ) )
+    subprocess.run( [ 'qemu-img', 'create', '-q', '-f', 'qcow2', disk, RECIPE[ 'size' ] ], check=True )
+    writeFatDisk( seed, { name: text.encode() for name, text in RECIPE[ 'seed' ].items() } )
+    mount.mkdir()
+    subprocess.run( [ 'mount', '-o', 'loop,ro', iso, mount ], check=True )
+    cleanup.callback( subprocess.run, [ 'umount', mount ], check=True )
+    begin, console = monotonic(), results / 'installer.log'
+    vm = boot( net, 'installer', disk, console, persistent=True, seed=seed, agent=False, cdrom=iso,
+               kernel=mount / 'casper/vmlinuz', initramfs=mount / 'casper/initrd', cmdline=RECIPE[ 'cmdline' ] )
+    try:
+        if vm.process.wait( timeout=70 * 60 ):
+            vm._checkProcess()
+    except subprocess.TimeoutExpired as exc:
+        showConsole( console )
+        raise RuntimeError( 'the installer did not end after 70 minutes' ) from exc
+    net.removeVM( vm )
+    print( 'The installer ended after %d s' % ( monotonic() - begin ) )
+    # QEMU also ends without an error when something stops it. The journal can quote the command.
+    if not re.search( '^INSTALLER-DONE', console.read_text( errors='replace' ), re.M ):
+        raise RuntimeError( 'the installer failed: ' + installFault( showConsole( console ) ) )
+    begin = monotonic()
+    image.parent.mkdir( parents=True, exist_ok=True )
+    part = image.with_suffix( '.part' )
+    cleanup.callback( part.unlink, missing_ok=True )
+    subprocess.run( [ 'qemu-img', 'convert', *RECIPE[ 'convert' ], disk, part ], check=True )
+    part.rename( image )
+    print( '%s: %d MB, compressed in %d s' % ( image, image.stat().st_size / 1e6, monotonic() - begin ) )
 
 
 def report( results, errors ):
@@ -274,7 +400,19 @@ def hold( net, results, errors, _type, ended, _traceback ):
 def run( system, results, work, cleanup, errors, opt=False, keep=False ):
     "Go through the stages. cleanup gets what has to follow, also after a failure."
     stage( results, 'download' )
-    image = download( *SYSTEMS[ system ], work )
+    source, stored = SYSTEMS[ system ], IMAGES / ( system + '.qcow2' )
+    installer = source[ -1 ].endswith( '.iso' )
+    if installer and stored.exists():
+        # A failed restore from a cache can leave a part of the file.
+        check = subprocess.run( [ 'qemu-img', 'check', stored ], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True )
+        if check.returncode:
+            print( 'The stored image is damaged, the installer runs again:', check.stdout.partition( '\n' )[ 0 ] )
+            stored.unlink()
+    if installer and stored.exists():
+        image = stored
+        print( 'No installer runs, the system is in', image )
+    else:
+        image = download( *source, work )
 
     stage( results, 'kvm' )
     try:
@@ -289,11 +427,15 @@ def run( system, results, work, cleanup, errors, opt=False, keep=False ):
     # A SIGTERM must not break the cleanup of the lab. serve() restores this at its end.
     cleanup.callback( signal.signal, signal.SIGTERM, signal.SIG_IGN )
 
+    if installer and image != stored:
+        stage( results, 'image' )
+        install( net, image, stored, results, cleanup )
+        image = stored
+
     stage( results, 'boot' )
-    vm = boot( net, image, results )
+    vm = boot( net, 'vm1', image, results / 'console.log', **OPTIONS.get( system, CLOUD_IMAGE ) )
     cleanup.callback( attempt, errors, collect, vm, results )
-    # Exit code 2: cloud-init is done, with warnings.
-    print( guest( vm, 'cloud-init status --wait --long || [ $? = 2 ]', timeout=300 ) )
+    print( guest( vm, BOOTED, timeout=300 ) )
     facts = guest( vm, FACTS )
     print( facts )
     ( results / 'system.txt' ).write_text( facts )
@@ -307,6 +449,11 @@ def run( system, results, work, cleanup, errors, opt=False, keep=False ):
     stage( results, 'network' )
     try:
         guest( vm, INTERNET, timeout=300 )
+        if installer:
+            facts = guest( vm, DESKTOP_NETWORK )
+            print( facts )
+            with ( results / 'system.txt' ).open( 'a' ) as output:
+                output.write( facts )
     except ( OSError, RuntimeError ) as exc:
         raise networkError( results, exc ) from exc
 
@@ -316,7 +463,7 @@ def run( system, results, work, cleanup, errors, opt=False, keep=False ):
                     check=True )
     vm.copyTo( archive, '/tmp/containernet.tar.gz' )
     owner, parent = ( 'root', '/opt' ) if opt else ( 'tester', HOME )
-    guest( vm, PREPARE.format( owner=owner, parent=parent ), timeout=600 )
+    guest( vm, PREPARE.format( owner=owner, parent=parent, context=CONTEXT ), timeout=600 )
     codes = follow( vm, results )
     if codes.get( 'install' ) != 0:
         raise RuntimeError( 'exit code %s: %s' % ( codes.get( 'install', 'missing' ),
@@ -332,9 +479,16 @@ def main():
     parser.add_argument( '--opt', action='store_true',
                          help='install as root in /opt/containernet, not in a home directory' )
     parser.add_argument( '--keep', action='store_true', help='after a failure, leave the test VM running' )
+    parser.add_argument( '--image-key', action='store_true',
+                         help='only print the key under which a cache can store the image of an Ubuntu desktop' )
     parser.add_argument( 'system', choices=SYSTEMS )
-    parser.add_argument( 'results', type=Path, help='a new directory for the results' )
+    parser.add_argument( 'results', type=Path, nargs='?', help='a new directory for the results' )
     args = parser.parse_args()
+    if args.image_key:
+        print( imageKey( args.system ) )
+        return
+    if not args.results:
+        parser.error( 'the directory for the results is missing' )
     results = args.results.resolve()
     if results.exists():
         parser.error( '%s exists' % results )

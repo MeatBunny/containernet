@@ -24,8 +24,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        system: [ubuntu24.04-server, ubuntu26.04-server, debian13-server]
+        system: [ubuntu24.04-server, ubuntu26.04-server, debian13-server, rocky10-server]
         opt: [false, true]
+        include:
+          - system: kali-desktop
+            opt: false
+          - system: ubuntu24.04-desktop
+            opt: false
+          - system: ubuntu26.04-desktop
+            opt: false
     runs-on: ubuntu-26.04
     # Above the sum of the limits of the steps: GitHub cancels a job at this
     # limit, which is no failure and skips steps.
@@ -67,22 +74,51 @@ jobs:
           # Fail if a server has no priority: the Azure mirror may not be the last.
           ! grep -q azure $list || ! grep http $list | grep -v priority:
 
-      # The commands of README-beta.md, and dnsmasq for util/test-vm
+      # The commands of README-beta.md, and the packages of checks/README.md
       - name: Install
         id: install
         timeout-minutes: 20
         run: |
           sudo apt-get update
-          sudo apt-get install -y ansible git dnsmasq-base
+          sudo apt-get install -y ansible git dnsmasq-base 7zip
           sudo ansible-playbook -i "localhost," -c local ansible/install.yml
           python3 -m venv venv
           source venv/bin/activate
           pip install .
 
+      # util/test-vm runs the installer of a desktop when the image is not there. A
+      # new release of Ubuntu or a changed recipe in the tool gets a new image.
+      - name: Name the image of the desktop
+        id: image
+        if: ${{ startsWith(matrix.system, 'ubuntu') && endsWith(matrix.system, '-desktop') }}
+        timeout-minutes: 2
+        run: |
+          key=$(venv/bin/python3 util/test-vm --image-key ${{ matrix.system }})
+          echo "key=$key" | tee -a "$GITHUB_OUTPUT"
+          sudo install -d -o "$USER" /var/lib/containernet/images
+
+      - name: Restore the image
+        id: restore
+        if: ${{ steps.image.outputs.key }}
+        timeout-minutes: 5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/lib/containernet/images/${{ matrix.system }}.qcow2
+          key: ${{ steps.image.outputs.key }}
+
       # The command of checks/README.md
       - name: Run the suite in the VM
         timeout-minutes: 300
         run: sudo venv/bin/python3 util/test-vm ${{ matrix.opt && '--opt' || '' }} ${{ matrix.system }} "$RESULTS"
+
+      # Also after a failed test, which says nothing about the image
+      - name: Save the image
+        if: ${{ always() && steps.restore.outputs.cache-primary-key && steps.restore.outputs.cache-hit != 'true' }}
+        timeout-minutes: 5
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/lib/containernet/images/${{ matrix.system }}.qcow2
+          key: ${{ steps.restore.outputs.cache-primary-key }}
 
       - name: Upload the results
         timeout-minutes: 5
@@ -93,10 +129,11 @@ jobs:
           path: ${{ env.RESULTS }}
           retention-days: 14
 
-      # Exit code 75: the machine failed, not the tests.
+      # Exit code 75: the machine failed, not the tests. Check 69 needs Docker.
       - name: Judge the results
         timeout-minutes: 2
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: >-
-          python3 .github/judge.py "$RESULTS" 68-vm-node 69-microvm
+          python3 .github/judge.py "$RESULTS" 68-vm-node
+          ${{ matrix.system != 'rocky10-server' && '69-microvm' || '' }}
           testOpenwrtSeeds testLab testScript testSealed testLibvirt

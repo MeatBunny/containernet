@@ -27,7 +27,7 @@ The checks change the system. They install helper packages, pull Docker images a
 `util/test-vm` starts such a VM as a [VM node](../doc/vm-integration.md#native-vm-nodes), installs Containernet in it as `README-beta.md` shows, runs `make testall` with the slow tests and deletes the VM. It tests the commit that is checked out, without your open changes. From the project directory:
 
 ```
-sudo apt-get install dnsmasq-base
+sudo apt-get install dnsmasq-base 7zip
 sudo venv/bin/python3 util/test-vm debian13-server /tmp/results
 ```
 
@@ -36,10 +36,15 @@ sudo venv/bin/python3 util/test-vm debian13-server /tmp/results
 | `ubuntu24.04-server` | The cloud image of Ubuntu 24.04 Server |
 | `ubuntu26.04-server` | The cloud image of Ubuntu 26.04 Server |
 | `debian13-server` | The cloud image of Debian 13 |
+| `rocky10-server` | The cloud image of [Rocky Linux 10](../doc/podman.md#rocky-linux-10), with Podman, SELinux in the mode enforcing and firewalld |
+| `ubuntu24.04-desktop`, `ubuntu26.04-desktop` | The newest desktop ISO of the release, installed with the default settings of its installer |
+| `kali-desktop` | The prebuilt QEMU image of Kali Linux, with its default desktop. The archive has about 4 GB and needs `7zip` |
 
 The clone is in the home directory of a normal user. With the option `--opt`, as in `util/test-vm --opt debian13-server /tmp/results`, it is in `/opt/containernet` and root owns it. Then root installs Containernet and runs the unit tests and the example tests in a login shell. The checks still run as the user.
 
-The machine needs an installed Containernet, KVM with nested virtualization, 4 CPUs, 10 GB of free memory, 40 GB of free disk space and a route to the Internet. The tool downloads the image at each run and compares it with the checksum file of the publisher. A run takes a few hours. On GitHub, `.github/workflows/vm.yml` runs the command each night for each system, with and without `--opt`.
+The machine needs an installed Containernet, KVM with nested virtualization, 4 CPUs, 10 GB of free memory, 40 GB of free disk space and a route to the Internet. A run takes a few hours. On GitHub, `.github/workflows/vm.yml` runs the command each night for each system, with and without `--opt` (the desktops only without it).
+
+The tool downloads the newest image or ISO and compares it with the checksum file of the publisher. For an Ubuntu desktop, it runs the installer in a VM first and keeps the installed system in `/var/lib/containernet/images/<system>.qcow2`. The next runs start from this file, without a download. Delete the file to install a newer release.
 
 The tool starts a small lab on the machine: one switch, the VM, a NAT node and `dnsmasq` for DHCP and DNS on that switch. At the end, it stops the lab and removes it.
 
@@ -49,7 +54,8 @@ Each stage starts with a line `=== <time> <stage>`:
 |---|---|
 | `download` | The image and its checksum |
 | `kvm` | `/dev/kvm` opens on the machine, and after the boot in the VM |
-| `network` | The lab starts, and after the boot the VM reaches PyPI |
+| `network` | The lab starts, and after the boot the VM reaches PyPI. On an Ubuntu desktop, NetworkManager must manage the network interface |
+| `image` | Only for an Ubuntu desktop without a stored image: the installer runs, and the tool compresses the disk |
 | `boot` | The VM boots and its guest agent answers |
 | `install` | The steps of `README-beta.md` in the VM |
 | `tests` | The unit tests, the example tests and the checks |
@@ -58,6 +64,7 @@ The first failure ends the run with exit code 1 and the last line `FAILED <stage
 
 - `log`, `status`, `unit.xml`, `examples.xml`, `checks.xml`: the output, the exit code and time of each step, and the junit files.
 - `system.txt`, `kernel.txt`, `journal.txt`: the system, the kernel log and the journal of the VM.
+- `installer.log`: the serial port while the installer of a desktop runs.
 - `console.log`, `screen.png`, `hypervisor.log`, `dnsmasq.log`: the serial port, the last picture of the screen, the output of QEMU and the DHCP server.
 - `failed`: after a failure, the stage and the reason.
 - `prep-*.png`, `vm1-*.png`: the screen of a guest of check 68 on QEMU that did not boot in time.

@@ -28,10 +28,18 @@ suite() {   # <part of the suite> <time limit>
         make testall SUITE=$1 PYTEST_ARGS=\"--junitxml=$PWD/out/$1.xml -o junit_logging=all\"'"
 }
 
+if command -v dnf; then
+    ansible='sudo dnf install -y ansible-core git' option=containernet_engine=podman
+    # The SELinux rules of doc/podman.md for the labs with an id and listenPort
+    rules='sudo semanage port -a -t openflow_port_t -p tcp 16653-17948
+        sudo semanage port -a -t openvswitch_port_t -p tcp 6654-6663'
+else
+    ansible='sudo apt-get update; sudo apt-get install -y ansible git' option=microvm=true rules=
+fi
 step install 40m "
-    sudo apt-get update
-    sudo apt-get install -y ansible git
-    sudo ansible-playbook -i localhost, -c local $tree/ansible/install.yml -e microvm=true
+    $ansible
+    sudo ansible-playbook -i localhost, -c local $tree/ansible/install.yml -e $option
+    $rules
     $shell '
         set -ex
         cd $tree

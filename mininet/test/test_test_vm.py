@@ -1,7 +1,10 @@
 """The reasons that util/test-vm gives for a failed run, and the verdict on GitHub."""
 
 from contextlib import ExitStack
+from hashlib import sha256
+import os
 from pathlib import Path
+import random
 import re
 import runpy
 import shutil
@@ -33,7 +36,34 @@ def testReasons():
     # A download that passed at a later try is not the cause.
     assert install( lookup + '\n' + 'ok\n' * 30 + fatal + '\nPLAY RECAP\n' ) == fatal
     assert install( fatal + '\n' + lookup + '\n' ) == lookup
+    # The installer of a desktop sends its journal.
+    missing = 'Dec 28 23:31:08 ubuntu subiquity_log.2666[22390]: E: Unable to locate package jq'
+    assert install( missing + '\n[ 1699.342321] reboot: Power down\n' ) == missing
     assert install( '' ) == 'no output'
+
+
+def testDownload( tmp_path ):
+    "util/test-vm takes the newest image of a name and refuses a wrong checksum."
+    download = runpy.run_path( str( ROOT / 'util/test-vm' ) )[ 'download' ]
+    sums = [ '0' * 64 + '  os-2026.4c-amd64.img', '1' * 64 + '  os-2026.10.1a-amd64.img',
+             sha256( b'new' ).hexdigest() + ' *os-2026.10.1c-amd64.img', '2' * 64 + '  os-2026.10.1-amd64.img',
+             '3' * 64 + '  os-2026.10-amd64.img', '4' * 64 + '  os-2026.10.1c-amd64.img.torrent',
+             '5' * 64 + '  os-2027.1-other.img', '6' * 64 + '  os-2027.1-server-amd64.img' ]
+
+    def curl( url, *options ):
+        if options:
+            Path( options[ 1 ] ).write_bytes( b'new' )
+        return '\n'.join( sums ) + '\n'
+
+    with patch.dict( download.__globals__, curl=curl ):
+        image = download( 'https://localhost/', 'SHA256SUMS', 'os-*-amd64.img', tmp_path )
+        assert image.name == 'os-2026.10.1c-amd64.img' and image.read_bytes() == b'new'
+        with pytest.raises( RuntimeError, match='checksum mismatch' ):
+            download( 'https://localhost/', 'SHA256SUMS', 'os-*-other.img', tmp_path )
+        with pytest.raises( RuntimeError, match='does not name' ):
+            download( 'https://localhost/', 'SHA256SUMS', 'os-*.iso', tmp_path )
+        sums[ : ] = [ '# os.img: 3 bytes', 'SHA256 (os.img) = ' + sha256( b'new' ).hexdigest() ]
+        assert download( 'https://localhost/', 'CHECKSUM', 'os.img', tmp_path ).read_bytes() == b'new'
 
 
 def testRetry():
@@ -47,6 +77,96 @@ def testRetry():
                 connection.sendall( b'HTTP/1.0 200 OK\r\n\r\nsums' )
         Thread( target=serve, daemon=True ).start()
         assert curl( 'http://127.0.0.1:%d/' % server.getsockname()[ 1 ] ) == 'sums'
+
+
+def testCompress( tmp_path ):
+    "A signal while util/test-vm compresses the image of a desktop leaves no file."
+    install = runpy.run_path( str( ROOT / 'util/test-vm' ) )[ 'install' ]
+    images = tmp_path / 'images'
+
+    def command( cmd, **_kwargs ):
+        if 'convert' in cmd:
+            cmd[ -1 ].touch()
+            assert list( images.iterdir() )
+            sys.exit( 143 )
+
+    def boot( _net, _name, _disk, console, **_params ):
+        console.write_text( 'INSTALLER-DONE\n' )
+        return Mock( **{ 'process.wait.return_value': 0 } )
+
+    fakes = dict( boot=boot, writeFatDisk=Mock() )
+    with patch.dict( install.__globals__, fakes ), patch( 'subprocess.run', command ), \
+         pytest.raises( SystemExit ), ExitStack() as cleanup:
+        install( Mock(), tmp_path / 'os.iso', images / 'os.qcow2', tmp_path, cleanup )
+    assert not list( images.iterdir() )
+
+
+def testImageKey( tmp_path, capsys ):
+    "The key of a stored image changes with its system, its ISO and its recipe, not with the rest of util/test-vm."
+    source, copy = ( ROOT / 'util/test-vm' ).read_text(), tmp_path / 'test-vm'
+
+    def key( system='ubuntu26.04-desktop', iso='1', old='', new='' ):
+        assert old in source
+        copy.write_text( source.replace( old, new ) )
+        main = runpy.run_path( str( copy ) )[ 'main' ]
+        sums = '0' * 64 + ' *ubuntu-1.2-desktop-amd64.iso\n' + iso * 64 + ' *ubuntu-1.10-desktop-amd64.iso\n'
+        with patch.dict( main.__globals__, curl=lambda _url: sums ), \
+             patch( 'sys.argv', [ 'test-vm', '--image-key', system ] ):
+            main()
+        return capsys.readouterr().out
+
+    first = key()
+    assert re.fullmatch( 'ubuntu26.04-desktop-[0-9a-f]{64}-1{64}\n', first )
+    assert first == key( old='The end of the console', new='The console' )
+    assert first == key( old="diskSize='40G'", new="diskSize='50G'" )
+    changed = [ key( system='ubuntu24.04-desktop' ), key( iso='2' ), key( old="'direct'", new="'lvm'" ),
+                key( old="size='40G'", new="size='50G'" ), key( old='memory=8192', new='memory=4096' ),
+                key( old='compression_type=zstd', new='compression_type=zlib' ) ]
+    assert len( { first, *changed } ) == 7
+
+
+def testRecipe( tmp_path ):
+    "The installer gets only what its recipe and the ISO give. A new input belongs in the recipe, for the key."
+    tool = runpy.run_path( str( ROOT / 'util/test-vm' ) )
+    recipe, install = tool[ 'RECIPE' ], tool[ 'install' ]
+    iso, disk, seed, mount, image = ( tmp_path / name for name in ( 'os.iso', 'disk.qcow2', 'seed.img', 'mount', 'os.qcow2' ) )
+    net, writeFatDisk, commands = Mock(), Mock(), []
+    vm = net.addVM.return_value
+    vm.start.side_effect = lambda: ( tmp_path / 'installer.log' ).write_text( 'INSTALLER-DONE\n' )
+    vm.process.wait.return_value = 0
+
+    def command( cmd, **_kwargs ):
+        commands.append( cmd )
+        if 'convert' in cmd:
+            cmd[ -1 ].touch()
+
+    with patch.dict( install.__globals__, Thread=Mock(), writeFatDisk=writeFatDisk ), \
+         patch( 'subprocess.run', command ), ExitStack() as cleanup:
+        install( net, iso, image, tmp_path, cleanup )
+    assert commands == [ [ 'qemu-img', 'create', '-q', '-f', 'qcow2', disk, recipe[ 'size' ] ],
+                         [ 'mount', '-o', 'loop,ro', iso, mount ],
+                         [ 'qemu-img', 'convert', *recipe[ 'convert' ], disk, image.with_suffix( '.part' ) ],
+                         [ 'umount', mount ] ]
+    writeFatDisk.assert_called_once_with( seed, { name: text.encode() for name, text in recipe[ 'seed' ].items() } )
+    net.addVM.assert_called_once_with( 'installer', disk, ip=None, bootTimeout=600, seed=seed, cdrom=iso,
+                                       kernel=mount / 'casper/vmlinuz', initramfs=mount / 'casper/initrd',
+                                       persistent=True, agent=False, cmdline=recipe[ 'cmdline' ], **recipe[ 'machine' ] )
+
+
+@pytest.mark.parametrize( 'whole', [ True, False ] )
+def testStoredImage( tmp_path, whole ):
+    "util/test-vm starts from a stored image, but not from the part of one that a failed restore left."
+    run = runpy.run_path( str( ROOT / 'util/test-vm' ) )[ 'run' ]
+    disk, stored = tmp_path / 'disk.raw', tmp_path / 'ubuntu26.04-desktop.qcow2'
+    disk.write_bytes( random.Random( 1 ).randbytes( 4 << 20 ) )
+    subprocess.run( [ 'qemu-img', 'convert', '-c', '-f', 'raw', '-O', 'qcow2', disk, stored ], check=True )
+    if not whole:
+        os.truncate( stored, stored.stat().st_size // 2 )
+    fakes = dict( os=Mock(), IMAGES=tmp_path, startLab=Mock(), download=Mock( side_effect=RuntimeError( 'download' ) ),
+                  boot=Mock( side_effect=RuntimeError( 'boot' ) ) )
+    with patch.dict( run.__globals__, fakes ), pytest.raises( RuntimeError, match='boot' if whole else 'download' ):
+        run( 'ubuntu26.04-desktop', tmp_path, tmp_path, Mock(), [] )
+    assert stored.exists() == whole
 
 
 def testMissingKVM( tmp_path ):
