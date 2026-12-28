@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import unittest
+from functools import partial
 
 from mininet.clean import cleanup
 from mininet.net import Containernet
@@ -223,15 +224,19 @@ class testDpid( unittest.TestCase ):
         self.assertEqual( s.dpid, sha( 'br-lan' ) )
 
     def testExplicitSame( self ):
-        "Two switches with the same explicit dpid raise an exception"
+        "Switches keep a dpid that the script gives, also one that is taken"
         net = Containernet( controller=None )
-        net.addSwitch( 'sa', cls=OVSBridge, dpid='5' )
-        with self.assertRaises( Exception ) as cm:
-            net.addSwitch( 'sb', cls=OVSBridge, dpid='0:5' )
-        net.stop()
-        self.assertIn( 'dpid 0000000000000005 of the switch sa',
-                       str( cm.exception ) )
-        self.assertNotIn( 'sb', net )
+        try:
+            net.addSwitch( 's5', cls=OVSBridge )
+            net.addSwitch( 'sa', cls=OVSBridge, dpid='0:5' )
+            net.addSwitch( 'sb', cls=partial( OVSBridge, dpid='5' ) )
+            # The name gives the same id
+            net.addSwitch( 'sc5', cls=partial( OVSBridge, dpid='5' ) )
+            net.start()
+            for s in net.switches:
+                self.assertIn( 'dpid:0000000000000005', s.dpctl( 'show' ) )
+        finally:
+            net.stop()
 
 
 if __name__ == '__main__':

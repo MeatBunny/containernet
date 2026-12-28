@@ -1926,6 +1926,7 @@ class Switch( Node ):
                              % ( full, IFNAMELEN ) )
         Node.__init__( self, name, **params )
         self.dpid = self.defaultDpid( dpid )
+        self.givenDpid = bool( dpid )  # else the dpid comes from the name
         self.opts = opts
         self.listenPort = listenPort
         if not self.inNamespace:
