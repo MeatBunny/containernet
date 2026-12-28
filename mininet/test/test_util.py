@@ -3,6 +3,7 @@
 """Test helper functions of mininet.util and mininet.term that need no
    network."""
 
+import errno
 import os
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from mininet.term import makeTerm
 from mininet.util import fixLimits, ipAdd, mountCgroups, pmonitor, retry
@@ -57,6 +59,14 @@ class testLimits( unittest.TestCase ):
                     path.write_text( before )
                     fixLimits()
                     self.assertEqual( path.read_text().split(), after.split() )
+
+    def testRefusedLimit( self ):
+        "fixLimits() names the limit that it cannot set"
+        refused = PermissionError( errno.EPERM, 'refused', 'somelimit' )
+        with patch( 'mininet.util.sysctlTestAndSet', side_effect=refused ), \
+             self.assertLogs( 'mininet', level='WARNING' ) as logs:
+            fixLimits()
+        self.assertIn( "refused: 'somelimit'", logs.output[ 0 ] )
 
     def testNumCores( self ):
         "The model name of a kvm64 CPU also has the word processor"

@@ -620,9 +620,8 @@ def fixLimits():
         # Increase number of PTYs for nodes
         sysctlTestAndSet( 'kernel.pty.max', 20000 )
     # pylint: disable=broad-except
-    except Exception:
-        warn( "*** Error setting resource limits. "
-              "Mininet's performance may be affected.\n" )
+    except Exception as exc:
+        warn( '*** Cannot set the resource limits: %s\n' % exc )
     # pylint: enable=broad-except
 
 

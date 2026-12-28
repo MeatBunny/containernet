@@ -599,8 +599,7 @@ class Mininet:
         "Configure a set of hosts."
         for host in self.hosts:
             info( host.name + ' ' )
-            intf = host.defaultIntf()
-            if intf:
+            if host.intfs:
                 host.configDefault()
             else:
                 # Don't configure nonexistent intf

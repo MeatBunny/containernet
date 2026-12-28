@@ -505,9 +505,6 @@ class Node:
             debug("Waiting for shell to unblock...\n")
             sleep(.2)
             cnt += 1
-        if cnt > 0:
-            warn("Shell unblocked after {:.2f}s\n"
-                 .format(float(cnt)/5))
         assert self.shell and not self.waiting
         printPid = kwargs.get( 'printPid', False )
         # Allow sendCmd( [ list ] )

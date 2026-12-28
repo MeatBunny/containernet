@@ -88,6 +88,15 @@ class testNet( unittest.TestCase ):
         finally:
             net.stop()
 
+    def testHostWithoutLink( self ):
+        "A host without a link starts without a warning"
+        net = Mininet( controller=None )
+        self.addCleanup( net.stop )
+        net.addHost( 'h1' )
+        with patch( 'mininet.node.warn' ) as warn:
+            net.start()
+        warn.assert_not_called()
+
     def testNameOnlyController( self ):
         "A controller factory that takes only a name works in a lab with an id"
         net = Mininet( topo=SingleSwitchTopo( 1 ), lab='ab', controller=lambda name:

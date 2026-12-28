@@ -255,10 +255,8 @@ class Cleanup:
         # volumes, as Docker.terminate() does. Nothing to do without one.
         ids = [ cid for cid, cLab in attempt( errors, containers ) if cLab == lab ]
         if ids:
-            try:
+            with suppress( CalledProcessError ):  # the removal is forced
                 co( [ 'docker', 'stop', '-t', '0' ] + ids, text=True, stderr=PIPE )
-            except CalledProcessError as exc:
-                warn( 'Docker stop failed, trying forced removal: %s\n' % ( exc.stderr or exc ) )
             attempt( errors, cls.removeContainers, ids )
 
     @staticmethod

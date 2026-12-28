@@ -24,7 +24,7 @@ from mininet.clean import CleanupError, cleanup
 import mininet.cli
 from mininet.control import send, detach, validTimeout
 import mininet.mcpserver
-from mininet.log import lg, LEVELS, info, debug, warn, error, output
+from mininet.log import lg, LEVELS, info, debug, error, output
 from mininet.net import Mininet, VERSION
 from mininet.node import ( Host, CPULimitedHost, OVSController,
                            RemoteController, findController,
@@ -324,11 +324,6 @@ class MininetRunner:
         "Setup and validate environment."
 
         # set logging verbosity
-        if LEVELS[self.options.verbosity] > LEVELS['output']:
-            warn( '*** WARNING: selected verbosity level (%s) will hide CLI '
-                    'output!\n'
-                    'Please restart Mininet with -v [debug, info, output].\n'
-                    % self.options.verbosity )
         lg.setLogLevel( self.options.verbosity )
 
     # Maybe we'll reorganize this someday...
