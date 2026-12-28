@@ -185,6 +185,21 @@ class testAddExternal( unittest.TestCase ):
         self.assertEqual( [ isUp( 'cnxt%d' % n ) for n in ( 1, 2, 3 ) ],
                           [ False, False, True ] )
 
+    def testReattachedState( self ):
+        """A device that detach() set down comes up with the next attach(),
+           one that the script set down stays down"""
+        for dev in 'cnxt1', 'cnxt2':
+            sh( 'ip link add %s type dummy' % dev )
+        ports = [ self.net.addExternal( dev, self.s1 ) for dev in ( 'cnxt1', 'cnxt2' ) ]
+        self.net.start()
+        ports[ 1 ].ipLink( 'down' )
+        for port, up in zip( ports, ( True, False ) ):
+            self.s1.detach( port )
+            self.assertFalse( isUp( port.name ) )
+            self.s1.addIntf( port )
+            self.s1.attach( port )
+            self.assertEqual( isUp( port.name ), up )
+
     def testSwitchNameInDevice( self ):
         """A device whose name holds the switch name, ens33 on s3, is
            attached, and a direct switch.stop() and net.stop() keep it"""

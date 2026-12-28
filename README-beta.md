@@ -866,6 +866,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - A port of an Open vSwitch switch with an IP address, for example from `params2={'ip': '192.0.2.1/24'}` of `addLink()`, is in the bridge like each other port. Version 3 left it out without a message.
 - `OVSSwitch( stp=True )` turns on the Spanning Tree Protocol also with the default `failMode='secure'`. The switches forward about 30 seconds after the start, and `waitConnected=True`, `mn --wait` and `mn --test` wait for that. Version 3 ignored `stp` without a message unless the switch had `failMode='standalone'`.
 - The bandwidth `bw` of a `TCLink` has no upper limit. Version 3 ignored a value above 1000 Mbit/s and left the link without a limit. The machine must be fast enough for the rate.
+- An interface that a script set down stays down when it gets another MAC address with `setMAC()`, `mac=` or `mn --mac`, and when `addLink()` or `attach()` connects it to a running switch. Version 3 set it up.
 - `TorusTopo` (`mn --topo torus,x,y`) takes each size. Below 3x3, two switches can have several links, and a switch can have a link to itself. Version 3 refused such a torus.
 - `addSwitch()` refuses a switch name of more than 15 characters. Version 3 created a switch without its network device.
 - Containernet derives a different datapath id for each switch of a network, see [Datapath ids](#datapath-ids). Version 3 gave `sw-lan10` and `sw-dmz10` the same id and raised an exception for a name without a number.
@@ -887,7 +888,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - The locks of the labs and of the `NAT` nodes are files in `/run` that only root can open, `containernet-lab-<id>.lock` and `mininet-nat.lock`. Other users cannot block a start or a cleanup any more. An empty lock file stays until the next boot.
 - The files of integrated VMs are in `/var/lib/containernet/vms`. Earlier betas used `/var/tmp/containernet-vms`, and `mn -c` cleans up both. With `reflink=True`, the image must be on the filesystem of the new directory.
 - A forced stop of an integrated VM prints a warning with the reason. An integrated VM is stopped by force when its guest does not power off within 30 seconds.
-- A plain interface that was down before `addExternal()` goes down again when it leaves the lab. Before, it stayed up.
+- A plain interface that was down before `addExternal()` goes down again when it leaves the lab. Before, it stayed up. When a script attaches the detached port again with `addIntf()` and `attach()`, the interface comes up again and then stays up after the lab.
 - The OpenFlow port of a switch, from 6654 on with `mn` or from `listenPort=` on in a script, listens only on `127.0.0.1`. Version 3 opened it on all addresses of the machine.
 - The default controller listens only on `127.0.0.1`. Give it another address with `ip=`, for example `net.addController( 'c0', ip='192.0.2.1' )`, and it listens on all addresses, as in version 3.
 - The stop of a switch deletes the interfaces of its links and leaves a device that a script added with `Intf()`. Version 3 chose by name, so it also deleted a device whose name held the name of the switch.

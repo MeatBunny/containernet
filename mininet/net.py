@@ -1501,6 +1501,7 @@ class Containernet( Mininet ):
                 if ext.pairIndex:
                     deleteLink( ext.name, index=ext.pairIndex )
                 elif ext.downIndex and ifindex( ext.name ) == ext.downIndex:
+                    ext.detachedDown = ext.isUp()
                     errFail( [ 'ip', 'link', 'set', ext.name, 'down' ] )
                 del self.externals[ dev ]
                 ext.onRename = None

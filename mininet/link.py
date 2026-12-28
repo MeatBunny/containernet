@@ -41,6 +41,7 @@ class Intf:
 
     # A device of addExternal() or attach(): deleteIntfs() never deletes it
     external = False
+    detachedDown = False  # detach() set the device down: attach() sets it up
     _deviceDeleted = False
     onRename = None
     randMAC = None  # the MAC address that addLink() proposed
@@ -127,6 +128,10 @@ class Intf:
         """Set the MAC address for an interface.
            macstr: MAC address as string"""
         self.mac = macstr
+        if not self.isUp():
+            return self.ipLink( 'address', macstr )
+        # Some drivers need the interface down, and the IPv6 link-local
+        # address follows the MAC address only when it comes up again
         return ( self.ipLink( 'down' ) +
                  self.ipLink( 'address', macstr ) +
                  self.ipLink( 'up' ) )

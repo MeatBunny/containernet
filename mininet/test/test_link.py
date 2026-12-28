@@ -4,12 +4,13 @@ import os
 import re
 from shutil import which
 import socket
+from time import monotonic, sleep
 from unittest.mock import patch
 
 import pytest
 
 from mininet.examples.mobility import MobilitySwitch
-from mininet.link import Intf, OVSLink, TCLink
+from mininet.link import Intf, Link, OVSLink, TCLink
 from mininet.net import Mininet
 from mininet.node import Docker, OVSBridge, OVSSwitch
 from mininet.nodelib import LinuxBridge
@@ -23,6 +24,14 @@ def net():
         yield network
     finally:
         network.stop()
+
+
+def waitFor( check, seconds=5 ):
+    "Repeat check() until it is true or the time is over"
+    end = monotonic() + seconds
+    while not check() and monotonic() < end:
+        sleep( .1 )
+    return check()
 
 
 def testRenameCollision( net ):
@@ -80,6 +89,36 @@ def testLinkLocal( net ):
     assert '2001:db8::1/64' not in port.ipAddr()
     port.setIP( 'fe80::1/64' )
     assert local not in port.ipAddr() and 'fe80::1/64' in port.ipAddr()
+
+
+def testMacState( net ):
+    """A new MAC address keeps the state of the link, and the IPv6
+       link-local address follows it"""
+    port = net.addLink( net.addHost( 'h1' ), net.addHost( 'h2' ) ).intf1
+    net.start()
+    port.setMAC( '02:00:00:00:00:0a' )
+    assert port.isUp()
+    assert waitFor( lambda: 'fe80::ff:fe00:a/64' in port.ipAddr() )
+    port.ipLink( 'down' )
+    port.setMAC( '02:00:00:00:00:0b' )
+    assert not port.isUp() and '02:00:00:00:00:0b' in port.ipAddr()
+    port.ipLink( 'up' )
+    assert waitFor( lambda: 'fe80::ff:fe00:b/64' in port.ipAddr() )
+
+
+@pytest.mark.parametrize( 'cls', [ Link, TCLink ] )
+def testAttachState( net, cls ):
+    "A running switch leaves a port down that the script set down"
+    switch = net.addSwitch( 's1' )
+    first = net.addLink( net.addHost( 'h1' ), switch, cls=cls ).intf2
+    first.ipLink( 'down' )
+    net.start()
+    second = net.addLink( net.addHost( 'h2' ), switch, cls=cls, params2={ 'up': False } ).intf2
+    third = net.addLink( net.addHost( 'h3' ), switch, cls=cls ).intf2
+    assert [ port.isUp() for port in ( first, second, third ) ] == [ False, False, True ]
+    third.ipLink( 'down' )
+    switch.attach( third )
+    assert not third.isUp()
 
 
 def testGivenAddress():

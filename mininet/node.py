@@ -2071,7 +2071,8 @@ class OVSSwitch( Switch ):
            over tc queuing disciplines. As a quick hack/
            workaround, we clear OVS's and reapply our own."""
         if isinstance( intf, TCIntf ):
-            intf.config( **intf.params )
+            # up=None: the state of the link stays
+            intf.config( **dict( intf.params, up=None ) )
 
     def attach( self, intf ):
         """Connect a data port: an interface, its name or the name of a
@@ -2091,8 +2092,8 @@ class OVSSwitch( Switch ):
             if new:
                 self.delIntf( intf )
             raise
-        if not isinstance( intf, OVSIntf ):
-            errFail( [ 'ip', 'link', 'set', str( intf ), 'up' ] )
+        if intf.detachedDown:
+            intf.detachedDown = not intf.isUp( setUp=True )
         self.TCReapply( intf )
 
     def detach( self, intf ):
