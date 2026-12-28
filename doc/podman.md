@@ -248,6 +248,7 @@ If the interface was in the zone `trusted` before the lab, it stays there after 
 If the lab did not stop, for example after `kill -9`, `mn -c` takes the interface out of the zone, as does the cleanup of `mn` after Ctrl-C during the start. An interface of the permanent configuration of the zone stays.
 A `NAT` node in a network namespace of its own (`inNamespace=True`) leaves firewalld alone.
 When firewalld is stopped, disabled, masked or not installed, the `NAT` node leaves firewalld alone.
+With the kernel module `br_netfilter`, firewalld also rejects the frames inside a Linux bridge that is in no zone. So a `LinuxBridge` (`--switch lxbr`) puts its bridge into the zone `trusted` in the same way.
 If firewalld starts, restarts or reloads while the lab runs, the lab side is in no zone again, and the lab hosts no longer reach the container networks of the machine. The path to the outside still works. Stop and start the lab again.
 
 ### CPU limits

@@ -1,6 +1,6 @@
 #!/bin/bash
 # mn --switch lxbr builds Linux bridges with ip and bridge of iproute2, and the hosts ping each other,
-# also with br_netfilter and the iptables FORWARD policy DROP of Docker
+# also with br_netfilter and the iptables FORWARD policy DROP of Docker, and with firewalld if it runs
 . "$CHECKS/lib.sh"
 NF=/proc/sys/net/bridge/bridge-nf-call-iptables
 had_nf=$([ -e $NF ] && cat $NF)
@@ -33,4 +33,8 @@ need "iptables -P FORWARD DROP fails" sudo iptables -P FORWARD DROP
 pingall "$CHECK_DIR/mn-nf.log" "br_netfilter"
 left=$(sudo iptables-save | grep -c mininet-lxbr:); echo "rules mininet-lxbr: after the stop: $left"
 [ "$left" = 0 ] || fail "the stop leaves $left rules mininet-lxbr:"
+if systemctl -q is-active firewalld; then
+    zone=$(sudo firewall-cmd --zone=trusted --list-interfaces); echo "firewalld zone trusted after the stop: ${zone:-empty}"
+    ! grep -qw s1 <<< "$zone" || fail "the stop leaves the bridge in the firewalld zone trusted"
+fi
 pass "Linux bridge switch: pingall 0% dropped, also with br_netfilter and FORWARD policy DROP"

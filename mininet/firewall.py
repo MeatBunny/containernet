@@ -47,8 +47,12 @@ def removeRules( tables, matches, run=errRun ):
     errors = []
     for ipt, table in tables:
         rules = attempt( errors, markedRules, ipt, table, run )
-        targets = [ rule for rule, tag in rules if matches( tag ) ]
-        for rule in targets:
+        targets = [ ( rule, tag ) for rule, tag in rules if matches( tag ) ]
+        for rule, tag in targets:
+            # The rule names the bridge: keep it until the zone is clear
+            if ( tag.startswith( 'mininet-lxbr:' ) and
+                 attempt( errors, clearZone, rule[ rule.index( '-i' ) + 1 ] ) is not None ):
+                continue
             attempt( errors, checked, [ ipt, '-t', table, '-D', *rule ], run )
         if targets:
             for _, tag in attempt( errors, markedRules, ipt, table, run ):

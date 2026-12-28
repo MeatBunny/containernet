@@ -645,7 +645,7 @@ class testNatFirewalld( unittest.TestCase ):
         cleanup()
         subprocess.call( [ 'systemctl', 'start', 'firewalld' ] )
         quietRun( 'firewall-cmd -q --zone=trusted'
-                  ' --remove-interface=nat0-eth0' )
+                  ' --remove-interface=nat0-eth0 --remove-interface=s1' )
 
     def testTrustedOfUser( self ):
         "An interface that was in the zone trusted stays there"
@@ -661,6 +661,16 @@ class testNatFirewalld( unittest.TestCase ):
         self.assertIn( 'nat0-eth0', trusted() )
         cleanup()
         self.assertNotIn( 'nat0-eth0', trusted() )
+
+    def testCleanupBridge( self ):
+        """The cleanup of an interrupted lab takes its Linux bridge out of
+           the zone trusted, by the firewall rule of the bridge"""
+        quietRun( 'iptables -A FORWARD -i s1 -o s1 -m comment'
+                  ' --comment mininet-lxbr:s1 -j ACCEPT' )
+        quietRun( 'firewall-cmd -q --zone=trusted --add-interface=s1' )
+        self.assertIn( 's1', trusted() )
+        cleanup()
+        self.assertNotIn( 's1', trusted() )
 
     def testNatInNamespace( self ):
         """A NAT in its own network namespace leaves the firewalld of the

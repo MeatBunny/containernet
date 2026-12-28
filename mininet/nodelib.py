@@ -9,8 +9,8 @@ import re
 import shlex
 from ipaddress import ip_network
 
-from mininet.firewall import ( BRIDGE_TABLES, NAT_TABLES, IP_FORWARD, cleanFirewall,
-                               natLock, registerNat, removeRules, restore )
+from mininet.firewall import ( BRIDGE_TABLES, NAT_TABLES, IP_FORWARD, ZONE, cleanFirewall,
+                               firewalldRuns, natLock, registerNat, removeRules, restore )
 from mininet.teardown import attempt, checked, raiseFailures
 from mininet.node import Node, Switch
 from mininet.moduledeps import pathCheck
@@ -81,8 +81,12 @@ class LinuxBridge( Switch ):
         for i in self.intfList():
             if i is not self.controlIntf:
                 self.attach( i )
-        for ipt in self.calls():
+        calls = self.calls()
+        for ipt in calls:
             self.cmd( ipt, '-C', self.rule(), '||', ipt, '-I', self.rule() )
+        if calls and not self.inNamespace and firewalldRuns():
+            # firewalld rejects the frames of a bridge that is in no zone
+            checked( ZONE + [ '-q', '--add-interface=' + br ] )
         self.cmd( 'ip link set', br, 'up' )
         self.started = True
 
