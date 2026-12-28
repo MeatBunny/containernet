@@ -484,11 +484,15 @@ class testAddExternal( unittest.TestCase ):
                   ( DMV, s1, 'driver macvlan' ),
                   ( 'cnxt3', s1, 'already a port of ' + BRIDGE ),
                   ( 'cnxt2', lb, 'not an OVSSwitch' ),
-                  ( 'cnxtnone', s1, 'virsh net-info' ) ]
+                  ( 'cnxtnone', s1, 'no device cnxtnone' ) ]
         for name, switch, text in cases:
             with self.subTest( name=name ):
                 with self.assertRaisesRegex( Exception, text ):
                     net.addExternal( name, switch )
+        # Not a missing network, but no engine that could know it
+        with mock.patch.dict( os.environ, DOCKER_HOST='unix:///cnxtnone' ), \
+             self.assertRaisesRegex( Exception, 'server API version' ):
+            net.addExternal( 'cnxtnone', s1 )
         self.assertEqual( s1.intfNames(), ports )
 
 

@@ -1362,11 +1362,9 @@ class Containernet( Mininet ):
         if not os.path.exists( '/sys/class/net/' + name ):
             try:
                 dnet = docker.from_env().networks.get( name )
-            except docker.errors.DockerException:
-                raise Exception(
-                    'addExternal: no device or Docker network %s. For a '
-                    'libvirt network give its bridge name: virsh net-info '
-                    '<network> shows it' % name )
+            except docker.errors.DockerException as exc:
+                raise Exception( 'addExternal: no device %s. Docker: %s'
+                                 % ( name, exc ) )
             if dnet.attrs[ 'Driver' ] != 'bridge':
                 raise Exception( 'addExternal: Docker network %s has the '
                                  'driver %s, not bridge'
