@@ -867,6 +867,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 - `OVSSwitch( stp=True )` turns on the Spanning Tree Protocol also with the default `failMode='secure'`. The switches forward about 30 seconds after the start, and `waitConnected=True`, `mn --wait` and `mn --test` wait for that. Version 3 ignored `stp` without a message unless the switch had `failMode='standalone'`.
 - The bandwidth `bw` of a `TCLink` has no upper limit. Version 3 ignored a value above 1000 Mbit/s and left the link without a limit. The machine must be fast enough for the rate.
 - An interface that a script set down stays down when it gets another MAC address with `setMAC()`, `mac=` or `mn --mac`, and when `addLink()` or `attach()` connects it to a running switch. Version 3 set it up.
+- A new MAC address, for example of `mac=` or `mn --mac`, keeps the global IPv6 addresses of the interface, for example one from `params1=` of `addLink()`. Version 3 lost them.
 - `TorusTopo` (`mn --topo torus,x,y`) takes each size. Below 3x3, two switches can have several links, and a switch can have a link to itself. Version 3 refused such a torus.
 - `addSwitch()` refuses a switch name of more than 15 characters. Version 3 created a switch without its network device.
 - Containernet derives a different datapath id for each switch of a network, see [Datapath ids](#datapath-ids). Version 3 gave `sw-lan10` and `sw-dmz10` the same id and raised an exception for a name without a number.

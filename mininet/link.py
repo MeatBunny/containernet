@@ -130,11 +130,19 @@ class Intf:
         self.mac = macstr
         if not self.isUp():
             return self.ipLink( 'address', macstr )
+        # Without this setting, the kernel drops the IPv6 addresses
+        key = 'net/ipv6/conf/%s/keep_addr_on_down' % self.name
+        off = self.node.netPexec( [ 'sysctl', '-n', '-e', key ] )[ 0 ].strip() == '0'
+        if off:
+            self.node.netPexec( [ 'sysctl', '-qw', key + '=1' ] )
         # Some drivers need the interface down, and the IPv6 link-local
         # address follows the MAC address only when it comes up again
-        return ( self.ipLink( 'down' ) +
-                 self.ipLink( 'address', macstr ) +
-                 self.ipLink( 'up' ) )
+        result = ( self.ipLink( 'down' ) +
+                   self.ipLink( 'address', macstr ) +
+                   self.ipLink( 'up' ) )
+        if off:
+            self.node.netPexec( [ 'sysctl', '-qw', key + '=0' ] )
+        return result
 
     _ipMatchRegex = re.compile( r'inet (\d+\.\d+\.\d+\.\d+)' )
     _macMatchRegex = re.compile( r'link/\S+ (..:..:..:..:..:..)' )

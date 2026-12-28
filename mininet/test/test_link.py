@@ -106,6 +106,28 @@ def testMacState( net ):
     assert waitFor( lambda: 'fe80::ff:fe00:b/64' in port.ipAddr() )
 
 
+@pytest.mark.parametrize( 'options, params', [
+    ( dict( autoSetMacs=True ), {} ), ( {}, dict( mac='00:00:00:00:00:01' ) ) ] )
+def testMacKeepsAddress( options, params ):
+    """The MAC address that the start gives a host keeps the IPv6 address of
+       its link, and the link-local address follows the MAC address"""
+    net = Mininet( controller=None, **options )
+    try:
+        h1, h2 = net.addHost( 'h1', **params ), net.addHost( 'h2' )
+        port = net.addLink( h1, h2, params1={ 'ip': '2001:db8::5/64' },
+                            params2={ 'ip': '2001:db8::6/64' } ).intf1
+        show = 'sysctl -n net/ipv6/conf/%s/keep_addr_on_down' % port
+        before = h1.cmd( show )
+        net.start()
+        assert 'link/ether 00:00:00:00:00:01' in port.ipAddr()
+        assert h1.pexec( 'ping -c1 -W2 2001:db8::6' )[ 2 ] == 0
+        assert waitFor( lambda: sorted( re.findall( r'inet6 (\S+)', port.ipAddr() ) ) ==
+                        [ '2001:db8::5/64', 'fe80::200:ff:fe00:1/64' ] )
+        assert h1.cmd( show ) == before
+    finally:
+        net.stop()
+
+
 @pytest.mark.parametrize( 'cls', [ Link, TCLink ] )
 def testAttachState( net, cls ):
     "A running switch leaves a port down that the script set down"
