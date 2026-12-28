@@ -464,6 +464,10 @@ class VM( Node ):
             raise ValueError( 'userData requires seed=True' )
         if gui and self.backend != 'qemu':
             raise ValueError( 'Graphical consoles require backend=qemu' )
+        if firmware is False and self.backend != 'qemu':
+            raise ValueError( 'A BIOS boot with firmware=False requires backend=qemu' )
+        if { 'cdrom', 'kernel', 'initramfs', 'cmdline' } & set( params ):
+            raise ValueError( 'cdrom, kernel, initramfs and cmdline require backend=qemu' )
         self.gui, self.vncSocket = gui, None
         if not inNamespace or not privatePids or params.get( 'privateDirs' ):
             raise ValueError( 'VMs need isolated namespaces and no privateDirs' )
@@ -474,7 +478,9 @@ class VM( Node ):
         self.image, self.persistent = _file( image ), persistent
         self.reflink, self.diskSize = reflink, diskSize
         self.executable = _file( self.executable if executable is None else executable )
-        if self.kernel is None:
+        if firmware is False:
+            self.firmware = None
+        elif self.kernel is None:
             self.firmware = _file( self.firmware if firmware is None else firmware )
         self.seed = seed if seed in ( True, False, None ) else _file( seed )
         self.username, self.sshKeys, self.windows = username, sshKeys, windows
@@ -1387,6 +1393,22 @@ class QEMU( VM ):
     transport = 'virtio-serial'
     executable = '/usr/bin/qemu-system-x86_64'
     firmware = '/usr/share/OVMF/OVMF_CODE_4M.fd'
+    bootOptions = []
+
+    def __init__( self, name, image, *args, cdrom=None, kernel=None, initramfs=None, cmdline=None, **params ):
+        boot = []
+        if cdrom is not None:
+            # Not IDE: OVMF leaves its ports off with -kernel. An installed disk boots before the CD.
+            boot += [ '-drive', 'if=none,id=cd,format=raw,media=cdrom,readonly=on,file=%s' % _file( cdrom ),
+                      '-device', 'virtio-scsi-pci', '-device', 'scsi-cd,drive=cd,bootindex=2' ]
+        if kernel is not None:
+            boot += [ '-kernel', str( _file( kernel ) ) ]
+        if initramfs is not None:
+            boot += [ '-initrd', str( _file( initramfs ) ) ]
+        if cmdline is not None:
+            boot += [ '-append', cmdline ]
+        super().__init__( name, image, *args, **params )
+        self.bootOptions = boot
 
     def _qmp( self, operation, timeout=3, **arguments ):
         "Negotiate QMP on a fresh connection. Events may precede any reply."
@@ -1472,17 +1494,19 @@ class QEMU( VM ):
         cpu = 'host'
         if self.windows:
             cpu += ',hv_relaxed,hv_vapic,hv_time,hv_spinlocks=0x1fff'
-        variables = self.directory / 'vars.fd'
-        shutil.copyfile( '/usr/share/OVMF/OVMF_VARS_4M.fd', variables )
         cmd = [ str( self.executable ), '-no-user-config', '-nodefaults',
                 '-machine', 'pc,accel=kvm', '-cpu', cpu, '-smp', str( self.cpus ),
                 '-m', str( self.memory ), '-display', 'none',
                 '-qmp', 'unix:%s,server=on,wait=off' % self.apiSocket,
                 '-serial', 'unix:%s,server=on,wait=off' % self.serialSocket,
-                '-drive', 'if=pflash,format=raw,readonly=on,file=%s' % self.firmware,
-                '-drive', 'if=pflash,format=raw,file=%s' % variables,
-                '-drive', 'if=none,id=disk,format=%s,file=%s' % ( self.disk.kind, self.disk.path ),
+                '-drive', 'if=none,id=disk,discard=unmap,format=%s,file=%s' % ( self.disk.kind, self.disk.path ),
                 '-device', 'virtio-blk-pci,drive=disk,bootindex=1' ]
+        # Without a pflash drive, QEMU starts its own BIOS.
+        if self.firmware:
+            variables = self.directory / 'vars.fd'
+            shutil.copyfile( '/usr/share/OVMF/OVMF_VARS_4M.fd', variables )
+            cmd += [ '-drive', 'if=pflash,format=raw,readonly=on,file=%s' % self.firmware,
+                     '-drive', 'if=pflash,format=raw,file=%s' % variables ]
         if self.windows:
             # Match the modern VirtIO PCI IDs used when preparing Windows on Cloud Hypervisor.
             cmd += [ '-global', 'virtio-pci.disable-legacy=on' ]
@@ -1506,4 +1530,5 @@ class QEMU( VM ):
             tap, card = self._nic( nic )
             cmd += [ '-netdev', options( 'tap', tap ), '-device', options( 'virtio-net-pci', card ) ]
             self.netdevs[ nic[ 'id' ] ] = nic[ 'tap' ]
-        return cmd
+        # Last, because the PCI slot of a NIC gives it its name in the guest.
+        return cmd + self.bootOptions

@@ -263,15 +263,19 @@ def testVMRegistration( tmp_path, monkeypatch, params, provider ):
                      dict( userData={ 'packages': [ 'jq' ] }, seed=False ),
                      dict( persistent='false' ), dict( reflink='false' ),
                      dict( memory=-1 ), dict( bootTimeout=float( 'nan' ) ),
-                     dict( backend='bogus' ), dict( gui=True ), dict( backend='cloud-hypervisor', gui=True ) ):
+                     dict( backend='bogus' ), dict( gui=True ), dict( backend='cloud-hypervisor', gui=True ),
+                     dict( firmware=False ),
+                     dict( cdrom=image ), dict( kernel=image, cmdline='quiet' ) ):
         with pytest.raises( ValueError ):
-            net.addVM( 'vm1', **invalid, **options )
+            net.addVM( 'vm1', **{ **options, **invalid } )
     assert not net.hosts
     vm = net.addVM( 'vm1', cpus=300, **options, **params )
     try:
-        assert isinstance( vm, provider ) and vm is net[ 'vm1' ]
+        assert isinstance( vm, provider ) and vm is net[ 'vm1' ] and vm.firmware == image
         assert vm.privatePids and vm.inNamespace and vm.cpus == 300
         assert vm.netCmd( 'hostname' ).strip() == 'vm1'
+        if provider is QEMU:
+            assert net.addVM( 'bios', **{ **options, **params, 'firmware': False } ).firmware is None
         monkeypatch.setattr( 'mininet.vm.os.access', lambda path, mode: path != '/dev/kvm' )
         with pytest.raises( RuntimeError, match='/dev/kvm' ):
             net.start()
@@ -313,9 +317,45 @@ def testQEMUDevices( tmp_path, monkeypatch, windows, agent ):
     vm.gui, vm.cpus, vm.memory = False, 2, 4096
     monkeypatch.setattr( 'mininet.vm.shutil.copyfile', lambda *_: None )
     cmd = vm._launch( [], None )
+    # fstrim in the guest frees space on the lab machine.
+    assert 'if=none,id=disk,discard=unmap,format=raw,file=%s' % vm.disk.path in cmd
     assert ( 'virtio-pci.disable-legacy=on' in cmd ) == windows
     assert ( 'isa-serial.iobase=0x3e8' in cmd ) == ( windows and agent )
     assert ( 'virtio-serial-pci' in cmd ) == ( not windows and agent )
+    assert ' '.join( cmd ).count( 'if=pflash' ) == 2
+    vm.firmware = None
+    assert 'pflash' not in ' '.join( vm._launch( [], None ) )
+
+
+def testQEMUBoot( tmp_path, monkeypatch ):
+    "A VM on QEMU can start an installer from a CD with a kernel command line of its own."
+    from time import monotonic
+    from mininet.net import Containernet
+    files = dict( ( name, tmp_path / name ) for name in ( 'image', 'cdrom', 'kernel', 'initramfs' ) )
+    for path in files.values():
+        path.write_bytes( bytes( 512 ) )
+    monkeypatch.setattr( 'mininet.vm.shutil.copyfile', lambda *_: None )
+    net = Containernet( controller=None )
+    try:
+        vm = net.addVM( 'vm1', backend='qemu', executable='/bin/false', firmware=files[ 'image' ],
+                        cmdline='autoinstall console=ttyS0', **files )
+        net.addLink( vm, net.addHost( 'h1' ) )
+        vm.directory = tmp_path
+        cmd = vm._command( monotonic() + 10 )
+        options = dict( zip( cmd, cmd[ 1: ] ) )
+        assert options[ '-kernel' ] == str( files[ 'kernel' ] )
+        assert options[ '-initrd' ] == str( files[ 'initramfs' ] )
+        assert options[ '-append' ] == 'autoinstall console=ttyS0'
+        disc, = [ arg for arg in cmd if 'media=cdrom' in arg ]
+        assert 'readonly=on' in disc and disc.endswith( 'file=%s' % files[ 'cdrom' ] )
+        # The guest boots from the disk as soon as the disk has a system. Linux sees no
+        # IDE drive after a direct start, because OVMF did not turn the ports on.
+        assert 'virtio-blk-pci,drive=disk,bootindex=1' in cmd and 'scsi-cd,drive=cd,bootindex=2' in cmd
+        # A CD does not change the PCI slot of a NIC, which gives the NIC its name in the guest.
+        cards = [ arg.partition( ',' )[ 0 ] for arg in cmd ]
+        assert cards.index( 'virtio-net-pci' ) < cards.index( 'virtio-scsi-pci' )
+    finally:
+        net.stop()
 
 
 def testQMP( monkeypatch ):

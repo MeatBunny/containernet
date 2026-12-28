@@ -58,12 +58,16 @@ This includes creating the disk overlay. For CPU use by individual programs
 inside the guest, read the guest's own process counters.
 
 Choose a trusted 64-bit UEFI image with virtio block and network drivers.
+QEMU can also boot an image that needs a BIOS, with `firmware=False`.
 Use a standalone raw or qcow2 file, or a block device. Flatten backing chains before use.
 By default, each guest reads from that image and writes changes to its
 own temporary qcow2 overlay in `/var/lib/containernet/vms`. Several guests
 can share the same base image. Keep it in place and unchanged until they
 all stop. Containernet holds a shared lock to prevent a persistent VM
 from writing to the base, but other tools can ignore the lock.
+
+On QEMU, `fstrim` in a guest gives the space of deleted files back to
+the file system of the lab machine.
 
 If you need to update the base while guests run, use `reflink=True`
 or pass `--reflink` to the example. Each guest gets an independent
@@ -128,9 +132,12 @@ or `vm.shutdown()`, `vm.start()` boots it again on the same links. Use
 | --- | --- |
 | `backend='cloud-hypervisor'` | Use `'qemu'` for direct QEMU/KVM. Both backends require KVM. |
 | `gui=False` | Set to `True` on QEMU to add VGA, a USB tablet and a private VNC socket. |
+| `firmware` | The path of another UEFI firmware. On QEMU, `False` boots with the BIOS of QEMU, for an image without a UEFI bootloader. |
 | `cpus=2`, `memory=1024` | vCPUs and RAM in MiB per guest. |
 | `persistent=False` | Discard the overlay when the VM stops. Allow space under `/var/lib/containernet` for each guest's writes. With `True`, take an exclusive lock and write directly to the supplied image. Keep a backup. |
 | `reflink=False` | Set to `True` to use a disposable filesystem clone in place of the overlay. Incompatible with `persistent=True`. |
+| `cdrom` | An ISO file or a CD drive of the lab machine as a read-only CD on QEMU. The guest starts from it only while its disk has no system. See [Install a system from a CD image](#install-a-system-from-a-cd-image). |
+| `kernel`, `initramfs`, `cmdline` | On QEMU, start this Linux kernel with this initramfs and command line in place of the bootloader of the disk or the CD. For Cloud Hypervisor, see [Linux microVMs](#linux-microvms). |
 | `diskSize` | The size of the guest's disk, for example `'40G'`, as `qemu-img` takes it. The default is the size of the image. Only the overlay grows, so the option does not go with `persistent=True` or `reflink=True`. The guest has to grow its own file system. Most cloud images do so at boot. Do not go below the size of the image. |
 | `seed=True` | Generate a NoCloud FAT disk labelled `cidata`. Pass a path for an existing raw seed disk, or `False` for none. |
 | `username`, `sshKeys` | Optional cloud-init user name and list of SSH public key strings. The node name becomes the guest hostname. |
@@ -162,6 +169,42 @@ The keys are the ones of a `#cloud-config` file. The entries of `runcmd`
 and `write_files` come before the ones of Containernet, which start the
 guest agent. Each other key replaces the value that Containernet sets,
 for example `hostname`.
+
+### Install a system from a CD image
+
+QEMU can run the installer of a distribution as a VM node, and the disk
+it writes is then the image of other VM nodes. Create an empty disk with
+`qemu-img create -f qcow2 disk.qcow2 40G`. With `persistent=True`, the
+installer writes to that file. Set `agent=False`, because an installer has
+no guest agent.
+
+```python
+vm = net.addVM('vm1', image='disk.qcow2', persistent=True, backend='qemu',
+               gui=True, memory=8192, ip=None, seed=False, agent=False,
+               cdrom='ubuntu-26.04.1-desktop-amd64.iso')
+```
+
+Use the installer in the [graphical console](#graphical-console), and
+install `qemu-guest-agent` in the new system for guest commands. After the
+installation, the guest starts from its disk.
+
+For an installation without questions, give the installer its answers. This
+example uses the autoinstall of Ubuntu. The kernel and the initramfs come
+from the directory `casper` of the mounted ISO file. The file `seed.img` is
+a [seed disk](#seed-disks-for-direct-boot) with the files `meta-data` and
+`user-data`.
+
+```python
+vm = net.addVM('vm1', image='disk.qcow2', persistent=True, backend='qemu',
+               gui=True, memory=8192, ip=None, seed='seed.img', agent=False,
+               cdrom='ubuntu-26.04.1-desktop-amd64.iso',
+               kernel='/mnt/casper/vmlinuz', initramfs='/mnt/casper/initrd',
+               cmdline='autoinstall console=ttyS0')
+```
+
+With `kernel=`, each restart of the guest starts the installer again. So
+let the installer power the guest off at its end, and use the disk in a new
+VM node without `kernel=`.
 
 ### Linux microVMs
 
