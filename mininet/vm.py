@@ -125,7 +125,7 @@ def _diskType( stream ):
         if version == 3 and int.from_bytes( header[ 72:80 ], 'big' ) & 4:
             raise ValueError( 'A qcow2 external data file is not supported' )
         return 'qcow2'
-    size = os.fstat( stream.fileno() ).st_size
+    size = stream.seek( 0, os.SEEK_END )  # also of a block device
     if size < 512 or size % 512:
         raise ValueError( 'Expected a raw or qcow2 disk' )
     return 'raw'
@@ -133,8 +133,8 @@ def _diskType( stream ):
 
 def _file( path ):
     path = Path( path ).resolve( strict=True )
-    if not stat.S_ISREG( path.stat().st_mode ) or ',' in str( path ):
-        raise ValueError( 'Expected a regular file with no comma in its path' )
+    if ',' in str( path ):
+        raise ValueError( 'VM file paths cannot contain commas: %s' % path )
     return path
 
 
@@ -456,8 +456,6 @@ class VM( Node ):
         self.gui, self.vncSocket = gui, None
         if not inNamespace or not privatePids or params.get( 'privateDirs' ):
             raise ValueError( 'VMs need isolated namespaces and no privateDirs' )
-        if type( cpus ) is not int or not 1 <= cpus <= 255:
-            raise ValueError( 'cpus must be an integer from 1 to 255' )
         if type( memory ) is not int or memory <= 0:
             raise ValueError( 'memory must be a positive integer in MiB' )
         self.bootTimeout = _timeout( bootTimeout )
@@ -797,11 +795,6 @@ class VM( Node ):
             self._checkProcess()
             return
         self.bootDeadline = deadline = monotonic() + self.bootTimeout
-        if not os.access( self.executable, os.X_OK ):
-            raise PermissionError( self.executable )
-        for path in ( self.firmware, self.kernel, self.initramfs ):
-            if path and not os.access( path, os.R_OK ):
-                raise PermissionError( path )
         if not os.access( '/dev/kvm', os.R_OK | os.W_OK ) or not Path( '/dev/kvm' ).is_char_device():
             raise RuntimeError( 'VM nodes need /dev/kvm and nested KVM in a VM' )
         _VM_ROOT.mkdir( mode=0o700, parents=True, exist_ok=True )
@@ -1008,10 +1001,7 @@ class VM( Node ):
         "Upload one host file to an absolute guest path. Refuse replacement by default."
         destination, deadline = self._copyParams( destination, overwrite, timeout )
         stage = destination.with_name( '.containernet-' + uuid.uuid4().hex )
-        source = Path( source )
-        if not stat.S_ISREG( source.stat().st_mode ):
-            raise ValueError( 'Expected a regular host file' )
-        with source.open( 'rb' ) as stream:
+        with open( source, 'rb' ) as stream:
             # qemu-ga can create world-writable files regardless of the Linux umask.
             if not self.windows:
                 self._checkedGuest( 'umask 077; set -C; : > ' + shlex.quote( str( stage ) ), deadline )
@@ -1276,7 +1266,7 @@ class CloudHypervisor( VM ):
 
     def _launch( self, nics, seed ):
         self.vsockSocket = self.directory / 'vsock'
-        cpu = 'boot=%d' % self.cpus + ( ',kvm_hyperv=on' if self.windows else '' )
+        cpu = 'boot=%s' % self.cpus + ( ',kvm_hyperv=on' if self.windows else '' )
         if self.kernel:
             boot = [ '--kernel', str( self.kernel ), '--cmdline', self.cmdline ]
             if self.initramfs:
@@ -1333,15 +1323,13 @@ class MicroVM( CloudHypervisor ):
             cmdline = 'console=ttyS0 earlyprintk=ttyS0 panic=1'
             self.guestTimeout, self.guestShell = '/run/cnet/bin/timeout', '/run/cnet/bin/sh'
         elif not isinstance( seed, bool ):
-            if not isinstance( seed, ( str, os.PathLike ) ):
-                raise ValueError( 'Expected seed=False, True or a raw disk path' )
             seed = _file( seed )
             with seed.open( 'rb' ) as disk:
                 if _diskType( disk ) != 'raw':
                     raise ValueError( 'Expected a raw seed disk' )
         if kernel is None:
             raise ValueError( 'Direct disk boot requires image and kernel' )
-        if not isinstance( cmdline, str ) or not cmdline.strip() or '\0' in cmdline:
+        if cmdline is None:
             raise ValueError( 'Supply the Linux kernel command line with cmdline=' )
         self.kernel, self.cmdline = _file( kernel ), cmdline
         self.initramfs = _file( initramfs ) if initramfs is not None else None

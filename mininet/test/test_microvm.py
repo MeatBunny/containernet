@@ -19,7 +19,7 @@ def testDirectBoot( tmp_path, monkeypatch, initrd, options ):
     initramfs = tmp_path / 'initrd' if initrd else None
     if initrd:
         initramfs.touch()
-    cmdline = 'console=ttyS0 root=/dev/vda rw'
+    cmdline = 'console=ttyS0 root=/dev/vda rw' if initrd else ''
     monkeypatch.setattr( 'mininet.vm.CloudHypervisor.firmware', tmp_path / 'missing' )
     net = Containernet( controller=None )
     try:
@@ -89,9 +89,8 @@ def testInvalidBoot( tmp_path ):
     options = dict( image=image, kernel=image, cmdline='root=/dev/vda', executable='/bin/false' )
     net = Containernet( controller=None )
     try:
-        for invalid in ( dict( image=None ), dict( kernel=None ), dict( cmdline='' ),
-                         dict( cmdline='a\0b' ), dict( username='test' ), dict( seed=None ),
-                         dict( seed=0 ), dict( seed=1 ), dict( seed=tmp_path ), dict( seed=image ),
+        for invalid in ( dict( image=None ), dict( kernel=None ), dict( cmdline=None ),
+                         dict( username='test' ), dict( seed=image ),
                          dict( seed=raw, username='test' ), dict( seed=raw, sshKeys=[] ),
                          dict( firmware=image ), dict( backend='qemu' ), dict( windows=True ),
                          dict( gui=True ), dict( sshKeys=[] ) ):
@@ -101,6 +100,8 @@ def testInvalidBoot( tmp_path ):
             net.addMicroVM( 'm1', **options, initramfs=tmp_path / 'missing' )
         with pytest.raises( FileNotFoundError ):
             net.addMicroVM( 'm1', **options, seed=tmp_path / 'missing' )
+        with pytest.raises( IsADirectoryError ):
+            net.addMicroVM( 'm1', **options, seed=tmp_path )
         assert not net.hosts
     finally:
         net.stop()

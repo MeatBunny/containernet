@@ -58,7 +58,7 @@ This includes creating the disk overlay. For CPU use by individual programs
 inside the guest, read the guest's own process counters.
 
 Choose a trusted 64-bit UEFI image with virtio block and network drivers.
-Use a standalone raw or qcow2 file. Flatten backing chains before use.
+Use a standalone raw or qcow2 file, or a block device. Flatten backing chains before use.
 By default, each guest reads from that image and writes changes to its
 own temporary qcow2 overlay in `/var/lib/containernet/vms`. Several guests
 can share the same base image. Keep it in place and unchanged until they
@@ -179,7 +179,7 @@ With `image=`, choose how to pass settings to the guest.
 | --- | --- |
 | `seed=False` (default) | Boot the prepared disk alone. |
 | `seed=True` | Containernet generates a NoCloud disk. The guest needs cloud-init for initial addressing. With the agent enabled, the generated service also needs systemd and an installed `/usr/sbin/qemu-ga`. Only this option accepts `username=` and `sshKeys=`. Containernet removes the disk at shutdown. |
-| `seed=path` | Supply a regular raw disk file, a nonzero multiple of 512 bytes. The guest reads it as a second read-only disk, usually `/dev/vdb`. You own the file and its contents. Keep it unchanged while in use and remove it yourself. |
+| `seed=path` | Supply a raw disk file or block device, a nonzero multiple of 512 bytes. The guest reads it as a second read-only disk, usually `/dev/vdb`. You own the file and its contents. Keep it unchanged while in use and remove it yourself. |
 
 With a custom seed or none, the agent configures managed interfaces.
 Use `managed=False` on the guest side of a link when the guest handles

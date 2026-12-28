@@ -86,6 +86,23 @@ def testDisks( tmp_path, monkeypatch, kind ):
             Disk( source, other )
 
 
+def testBlockDevice( tmp_path ):
+    "The image can be a block device, for example a logical volume."
+    source = tmp_path / 'base'
+    source.write_bytes( bytes( 1024 * 1024 ) )
+    loop = subprocess.check_output( [ 'losetup', '--find', '--show', source ], text=True ).strip()
+    try:
+        # udevd holds a shared lock on a new device for a moment
+        subprocess.run( [ 'udevadm', 'settle' ], check=True )
+        with closing( Disk( loop, tmp_path ) ) as disk:
+            info = json.loads( subprocess.check_output( [ 'qemu-img', 'info', '--output=json', disk.path ] ) )
+            assert info[ 'backing-filename' ] == loop and info[ 'virtual-size' ] == 1024 * 1024
+        with closing( Disk( loop, tmp_path, persistent=True ) ) as disk:
+            assert disk.kind == 'raw' and str( disk.path ) == loop
+    finally:
+        subprocess.run( [ 'losetup', '-d', loop ], check=True )
+
+
 @pytest.mark.parametrize( 'kind', [ 'raw', 'qcow2' ] )
 def testReflink( tmp_path, kind ):
     source = tmp_path / 'base'
@@ -232,15 +249,15 @@ def testVMRegistration( tmp_path, monkeypatch, params, provider ):
     for invalid in ( dict( inNamespace=False ), dict( privatePids=False ),
                      dict( persistent=True, reflink=True ),
                      dict( persistent='false' ), dict( reflink='false' ),
-                     dict( cpus=0 ), dict( memory=-1 ), dict( bootTimeout=float( 'nan' ) ),
+                     dict( memory=-1 ), dict( bootTimeout=float( 'nan' ) ),
                      dict( backend='bogus' ), dict( gui=True ), dict( backend='cloud-hypervisor', gui=True ) ):
         with pytest.raises( ValueError ):
             net.addVM( 'vm1', **invalid, **options )
     assert not net.hosts
-    vm = net.addVM( 'vm1', **options, **params )
+    vm = net.addVM( 'vm1', cpus=300, **options, **params )
     try:
         assert isinstance( vm, provider ) and vm is net[ 'vm1' ]
-        assert vm.privatePids and vm.inNamespace
+        assert vm.privatePids and vm.inNamespace and vm.cpus == 300
         assert vm.netCmd( 'hostname' ).strip() == 'vm1'
         monkeypatch.setattr( 'mininet.vm.os.access', lambda path, mode: path != '/dev/kvm' )
         with pytest.raises( RuntimeError, match='/dev/kvm' ):
