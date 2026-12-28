@@ -141,8 +141,8 @@ def _file( path ):
 class Disk:
     "Lock the base while in use. A completed reflink is independent."
 
-    def __init__( self, image, directory, persistent=False, timeout=120, prefix=(), reflink=False ):
-        self.checkMode( persistent, reflink )
+    def __init__( self, image, directory, persistent=False, timeout=120, prefix=(), reflink=False, size=None ):
+        self.checkMode( persistent, reflink, size )
         image = _file( image )
         self.path = image if persistent else directory / 'guest.img'
         self.overlay = not persistent and not reflink
@@ -160,6 +160,8 @@ class Disk:
                 else:
                     cmd = [ 'qemu-img', 'create', '-q', '-f', 'qcow2', '-F', self.kind,
                             '-b', image, self.path ]
+                    if size is not None:
+                        cmd.append( str( size ) )
                     self.kind = 'qcow2'
                 subprocess.run( [ *prefix, *cmd ], check=True, timeout=timeout )
                 if reflink:
@@ -171,11 +173,13 @@ class Disk:
             raise
 
     @staticmethod
-    def checkMode( persistent, reflink ):
+    def checkMode( persistent, reflink, size=None ):
         if type( persistent ) is not bool or type( reflink ) is not bool:
             raise ValueError( 'persistent and reflink must be True or False' )
         if persistent and reflink:
             raise ValueError( 'Choose either persistent=True or reflink=True' )
+        if size is not None and ( persistent or reflink ):
+            raise ValueError( 'diskSize needs the overlay, without persistent=True and reflink=True' )
 
     def close( self ):
         self.lock.close()
@@ -449,8 +453,8 @@ class VM( Node ):
                   firmware=None, executable=None, seed=True,
                   username=None, sshKeys=(), bootTimeout=240, windows=False,
                   agent=None, commandTimeout=30, inNamespace=True, privatePids=True,
-                  gui=False, reflink=False, **params ):
-        Disk.checkMode( persistent, reflink )
+                  gui=False, reflink=False, diskSize=None, **params ):
+        Disk.checkMode( persistent, reflink, diskSize )
         if gui and self.backend != 'qemu':
             raise ValueError( 'Graphical consoles require backend=qemu' )
         self.gui, self.vncSocket = gui, None
@@ -461,7 +465,7 @@ class VM( Node ):
         self.bootTimeout = _timeout( bootTimeout )
         self.cpus, self.memory = cpus, memory
         self.image, self.persistent = _file( image ), persistent
-        self.reflink = reflink
+        self.reflink, self.diskSize = reflink, diskSize
         self.executable = _file( self.executable if executable is None else executable )
         if self.kernel is None:
             self.firmware = _file( self.firmware if firmware is None else firmware )
@@ -779,7 +783,8 @@ class VM( Node ):
         self.apiSocket = directory / 'api'
         self.serialSocket = directory / 'serial'
         self.disk = Disk( self.image, directory, self.persistent,
-                          _remaining( deadline ), self.mnexec(), reflink=self.reflink )
+                          _remaining( deadline ), self.mnexec(), reflink=self.reflink,
+                          size=self.diskSize )
         nics = self._interfaces()
         seed = self.seed
         if seed is True:

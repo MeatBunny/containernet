@@ -248,6 +248,7 @@ def testVMRegistration( tmp_path, monkeypatch, params, provider ):
     image.write_bytes( bytes( 512 ) )
     for invalid in ( dict( inNamespace=False ), dict( privatePids=False ),
                      dict( persistent=True, reflink=True ),
+                     dict( diskSize='2G', persistent=True ), dict( diskSize='2G', reflink=True ),
                      dict( persistent='false' ), dict( reflink='false' ),
                      dict( memory=-1 ), dict( bootTimeout=float( 'nan' ) ),
                      dict( backend='bogus' ), dict( gui=True ), dict( backend='cloud-hypervisor', gui=True ) ):
@@ -263,6 +264,25 @@ def testVMRegistration( tmp_path, monkeypatch, params, provider ):
         with pytest.raises( RuntimeError, match='/dev/kvm' ):
             net.start()
         assert vm.directory is None and vm.shell is None
+    finally:
+        net.stop()
+
+
+def testVMOptions( tmp_path, monkeypatch ):
+    "The options of addVM() reach the overlay of the guest."
+    from time import monotonic
+    from mininet.net import Containernet
+    image, directory = tmp_path / 'image', tmp_path / 'vm'
+    image.write_bytes( bytes( 512 ) )
+    directory.mkdir()
+    net = Containernet( controller=None )
+    try:
+        vm = net.addVM( 'vm1', image, firmware=image, executable='/bin/false', diskSize='2M' )
+        vm.directory = directory
+        monkeypatch.setattr( vm, '_launch', lambda nics, seed: seed )
+        vm._command( monotonic() + 10 )
+        info = json.loads( subprocess.check_output( [ 'qemu-img', 'info', '--output=json', vm.disk.path ] ) )
+        assert info[ 'virtual-size' ] == 2 * 1024 * 1024 and info[ 'backing-filename' ] == str( image )
     finally:
         net.stop()
 

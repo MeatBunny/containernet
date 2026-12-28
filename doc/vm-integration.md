@@ -129,6 +129,7 @@ or `vm.shutdown()`, `vm.start()` boots it again on the same links. Use
 | `cpus=2`, `memory=1024` | vCPUs and RAM in MiB per guest. |
 | `persistent=False` | Discard the overlay when the VM stops. Allow space under `/var/lib/containernet` for each guest's writes. With `True`, take an exclusive lock and write directly to the supplied image. Keep a backup. |
 | `reflink=False` | Set to `True` to use a disposable filesystem clone in place of the overlay. Incompatible with `persistent=True`. |
+| `diskSize` | The size of the guest's disk, for example `'40G'`, as `qemu-img` takes it. The default is the size of the image. Only the overlay grows, so the option does not go with `persistent=True` or `reflink=True`. The guest has to grow its own file system. Most cloud images do so at boot. Do not go below the size of the image. |
 | `seed=True` | Generate a NoCloud FAT disk labelled `cidata`. Pass a path for an existing raw seed disk, or `False` for none. |
 | `username`, `sshKeys` | Optional cloud-init user name and list of SSH public key strings. The node name becomes the guest hostname. |
 | `agent` | Defaults to enabled with a generated Linux seed. A supplied seed or prepared guest can opt in with `agent=True` if it starts qemu-ga itself. |
