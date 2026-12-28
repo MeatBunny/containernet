@@ -79,6 +79,8 @@ virtio-vsock. The generated seed selects the service for the backend.
 Many stock images lack the package. Install it **inside the guest**
 while building the image, run `cloud-init clean --logs` there, then
 shut down and copy the disk. The lab itself needs no Internet route.
+To boot a stock cloud image as it is, see
+[Settings for cloud-init](#settings-for-cloud-init).
 Keep a bootloader on the default UEFI boot path. QEMU gets a private
 copy of the OVMF variables for each launch. `persistent=True` keeps
 disk writes only.
@@ -132,10 +134,34 @@ or `vm.shutdown()`, `vm.start()` boots it again on the same links. Use
 | `diskSize` | The size of the guest's disk, for example `'40G'`, as `qemu-img` takes it. The default is the size of the image. Only the overlay grows, so the option does not go with `persistent=True` or `reflink=True`. The guest has to grow its own file system. Most cloud images do so at boot. Do not go below the size of the image. |
 | `seed=True` | Generate a NoCloud FAT disk labelled `cidata`. Pass a path for an existing raw seed disk, or `False` for none. |
 | `username`, `sshKeys` | Optional cloud-init user name and list of SSH public key strings. The node name becomes the guest hostname. |
+| `userData` | A dictionary of cloud-init settings for the generated seed, see [Settings for cloud-init](#settings-for-cloud-init). It needs `seed=True`. |
 | `agent` | Defaults to enabled with a generated Linux seed. A supplied seed or prepared guest can opt in with `agent=True` if it starts qemu-ga itself. |
 | `bootTimeout=240` | Overall deadline in seconds per VM. The VMM must report Running. With the agent enabled the guest must also answer guest-ping. |
 | `commandTimeout=30` | Default command deadline in seconds. Override per call with `timeout=`. |
 | `windows=True` | Enable Hyper-V CPU features. Use `seed=False` with a prepared UEFI guest with virtio drivers. COM1 defaults to console access. Set `agent=True` to dedicate it to qemu-ga. Installation and TPM management are outside this API. |
+
+### Settings for cloud-init
+
+`userData=` adds your own [cloud-init settings](https://cloudinit.readthedocs.io/en/latest/reference/modules.html)
+to the generated seed. This VM boots the cloud image of Debian 13 as it
+comes from the publisher and installs the guest agent at the first boot.
+
+```python
+vm = net.addVM('vm1', image='/path/to/debian-13-generic-amd64.qcow2',
+               ip=None, diskSize='20G', bootTimeout=600,
+               userData={'packages': ['qemu-guest-agent'],
+                         'runcmd': ['echo ready > /etc/motd']})
+```
+
+The guest downloads the package, so it needs a route to the Internet and
+a DNS server while it boots. Here `ip=None` takes both from a DHCP server
+on the lab switch, and with `packages` the boot waits for the lease. The
+boot takes longer, so give `bootTimeout` more time.
+
+The keys are the ones of a `#cloud-config` file. The entries of `runcmd`
+and `write_files` come before the ones of Containernet, which start the
+guest agent. Each other key replaces the value that Containernet sets,
+for example `hostname`.
 
 ### Linux microVMs
 
@@ -179,7 +205,7 @@ With `image=`, choose how to pass settings to the guest.
 | Option | Guest setup |
 | --- | --- |
 | `seed=False` (default) | Boot the prepared disk alone. |
-| `seed=True` | Containernet generates a NoCloud disk. The guest needs cloud-init for initial addressing. With the agent enabled, the generated service also needs systemd and an installed `/usr/sbin/qemu-ga`. Only this option accepts `username=` and `sshKeys=`. Containernet removes the disk at shutdown. |
+| `seed=True` | Containernet generates a NoCloud disk. The guest needs cloud-init for initial addressing. With the agent enabled, the generated service also needs systemd and an installed `/usr/sbin/qemu-ga`. Only this option accepts `username=`, `sshKeys=` and `userData=`. Containernet removes the disk at shutdown. |
 | `seed=path` | Supply a raw disk file or block device, a nonzero multiple of 512 bytes. The guest reads it as a second read-only disk, usually `/dev/vdb`. You own the file and its contents. Keep it unchanged while in use and remove it yourself. |
 
 With a custom seed or none, the agent configures managed interfaces.

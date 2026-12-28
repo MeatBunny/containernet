@@ -332,7 +332,7 @@ def _rpc( sock, deadline, operation, arguments=None ):
 
 
 def seedFiles( hostname, interfaces, username=None, sshKeys=(), agent=True,
-               backend='cloud-hypervisor', gateway=None ):
+               backend='cloud-hypervisor', gateway=None, userData=None ):
     "Build JSON (a YAML subset) for NoCloud, with addresses matched by MAC."
     meta = { 'instance-id': str( uuid.uuid4() ), 'local-hostname': hostname }
     user = { 'hostname': hostname }
@@ -348,6 +348,10 @@ def seedFiles( hostname, interfaces, username=None, sshKeys=(), agent=True,
         user[ 'user' ] = { 'name': username }
     if sshKeys:
         user[ 'ssh_authorized_keys' ] = [ sshKeys ] if isinstance( sshKeys, str ) else list( sshKeys )
+    if userData:
+        lists = { key: [ *userData[ key ], *user[ key ] ] for key in ( 'write_files', 'runcmd' )
+                  if key in userData and key in user }
+        user = { **user, **userData, **lists }
     ethernets = {}
     for nic in interfaces:
         if not nic.get( 'managed', True ):
@@ -361,7 +365,8 @@ def seedFiles( hostname, interfaces, username=None, sshKeys=(), agent=True,
                 gateway = None
         else:
             config[ 'dhcp4' ] = True
-            config[ 'optional' ] = True
+            # The boot waits for the lease only when the guest downloads packages.
+            config[ 'optional' ] = 'packages' not in ( userData or {} )
         ethernets[ nic[ 'id' ] ] = config
     if gateway:
         error( '%s: no default route via %s: the seed has no static address on its subnet\n' %
@@ -453,8 +458,10 @@ class VM( Node ):
                   firmware=None, executable=None, seed=True,
                   username=None, sshKeys=(), bootTimeout=240, windows=False,
                   agent=None, commandTimeout=30, inNamespace=True, privatePids=True,
-                  gui=False, reflink=False, diskSize=None, **params ):
+                  gui=False, reflink=False, diskSize=None, userData=None, **params ):
         Disk.checkMode( persistent, reflink, diskSize )
+        if userData and seed is not True:
+            raise ValueError( 'userData requires seed=True' )
         if gui and self.backend != 'qemu':
             raise ValueError( 'Graphical consoles require backend=qemu' )
         self.gui, self.vncSocket = gui, None
@@ -471,6 +478,7 @@ class VM( Node ):
             self.firmware = _file( self.firmware if firmware is None else firmware )
         self.seed = seed if seed in ( True, False, None ) else _file( seed )
         self.username, self.sshKeys, self.windows = username, sshKeys, windows
+        self.userData = userData
         self.directory = self.process = self.disk = None
         self.apiSocket = self.serialSocket = self.vsockSocket = None
         self.agent = seed is True and not windows if agent is None else agent
@@ -790,7 +798,7 @@ class VM( Node ):
         if seed is True:
             seed = directory / 'seed.img'
             files = seedFiles( self.name, nics, self.username, self.sshKeys, self.agent, self.backend,
-                               self.gateway )
+                               self.gateway, self.userData )
             writeFatDisk( seed, files )
         return self._launch( nics, seed )
 

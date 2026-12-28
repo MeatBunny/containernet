@@ -182,10 +182,21 @@ def testSeed( tmp_path ):
     qemu = seedFiles( 'vm1', nics, backend='qemu' )
     serial = json.loads( qemu[ 'user-data' ].split( b'\n', 1 )[ 1 ] )
     assert serial[ 'runcmd' ][ -1 ] == [ 'systemctl', 'start', 'qemu-guest-agent.service' ]
+    # The commands and files of the user come first, and those of Containernet stay.
+    own = dict( packages=[ 'jq' ], hostname='own', runcmd=[ 'touch /own' ],
+                write_files=[ dict( path='/own.conf', content='own' ) ] )
+    seeded = seedFiles( 'vm1', nics, 'guest', userData=own )
+    merged = json.loads( seeded[ 'user-data' ].split( b'\n', 1 )[ 1 ] )
+    assert merged[ 'packages' ] == [ 'jq' ] and merged[ 'hostname' ] == 'own'
+    assert merged[ 'user' ] == user[ 'user' ]
+    for key in 'runcmd', 'write_files':
+        assert merged[ key ] == own[ key ] + user[ key ]
     config = json.loads( files[ 'network-config' ] )[ 'ethernets' ]
     assert config[ 'nic0' ][ 'addresses' ] == [ '10.0.0.2/24' ]
     assert config[ 'nic1' ][ 'match' ][ 'macaddress' ] == nics[ 1 ][ 'mac' ]
-    assert config[ 'nic1' ][ 'dhcp4' ]
+    assert config[ 'nic1' ][ 'dhcp4' ] and config[ 'nic1' ][ 'optional' ]
+    # The guest downloads packages only after it has its lease.
+    assert not json.loads( seeded[ 'network-config' ] )[ 'ethernets' ][ 'nic1' ][ 'optional' ]
     seed = tmp_path / 'seed'
     files[ 'agent.deb' ] = bytes( range( 256 ) ) * 10
     writeFatDisk( str( seed ), files )
@@ -249,6 +260,7 @@ def testVMRegistration( tmp_path, monkeypatch, params, provider ):
     for invalid in ( dict( inNamespace=False ), dict( privatePids=False ),
                      dict( persistent=True, reflink=True ),
                      dict( diskSize='2G', persistent=True ), dict( diskSize='2G', reflink=True ),
+                     dict( userData={ 'packages': [ 'jq' ] }, seed=False ),
                      dict( persistent='false' ), dict( reflink='false' ),
                      dict( memory=-1 ), dict( bootTimeout=float( 'nan' ) ),
                      dict( backend='bogus' ), dict( gui=True ), dict( backend='cloud-hypervisor', gui=True ) ):
@@ -269,7 +281,7 @@ def testVMRegistration( tmp_path, monkeypatch, params, provider ):
 
 
 def testVMOptions( tmp_path, monkeypatch ):
-    "The options of addVM() reach the overlay of the guest."
+    "The options of addVM() reach the overlay and the seed of the guest."
     from time import monotonic
     from mininet.net import Containernet
     image, directory = tmp_path / 'image', tmp_path / 'vm'
@@ -277,10 +289,12 @@ def testVMOptions( tmp_path, monkeypatch ):
     directory.mkdir()
     net = Containernet( controller=None )
     try:
-        vm = net.addVM( 'vm1', image, firmware=image, executable='/bin/false', diskSize='2M' )
+        vm = net.addVM( 'vm1', image, firmware=image, executable='/bin/false', diskSize='2M',
+                        userData={ 'packages': [ 'jq' ] } )
         vm.directory = directory
         monkeypatch.setattr( vm, '_launch', lambda nics, seed: seed )
-        vm._command( monotonic() + 10 )
+        seed = vm._command( monotonic() + 10 )
+        assert b'"packages": ["jq"]' in seed.read_bytes()
         info = json.loads( subprocess.check_output( [ 'qemu-img', 'info', '--output=json', vm.disk.path ] ) )
         assert info[ 'virtual-size' ] == 2 * 1024 * 1024 and info[ 'backing-filename' ] == str( image )
     finally:
