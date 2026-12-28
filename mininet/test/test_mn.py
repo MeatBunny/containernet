@@ -122,6 +122,22 @@ class testMn( unittest.TestCase ):
         self.assertIn( 'Switches failed to connect before the test', p.stdout )
         self.assertNotIn( 'Caught exception', p.stdout )
 
+    def testNatResolver( self ):
+        "mn --nat gives no advice about a name server on the loopback address"
+        with tempfile.NamedTemporaryFile( 'w' ) as resolv:
+            resolv.write( 'nameserver 127.0.0.53\n' )
+            resolv.flush()
+            # Only this mn sees the file
+            p = subprocess.run( [ 'unshare', '--mount', 'sh', '-ec',
+                                  'mount --bind "$0" /etc/resolv.conf\n'
+                                  'mn --nat --ipbase 198.18.16.0/24 --test none',
+                                  resolv.name ],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                timeout=120, text=True )
+        self.assertEqual( p.returncode, 0, p.stdout )
+        self.assertIn( '*** Done', p.stdout )
+        self.assertNotIn( 'resolv.conf', p.stdout )
+
     def testAll( self ):
         "mn --test all starts the network one time"
         out = mn( '--test', 'all' )
