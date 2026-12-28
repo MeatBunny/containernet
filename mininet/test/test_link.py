@@ -295,6 +295,18 @@ def testListenPort( device ):
         net.stop()
 
 
+@pytest.mark.parametrize( 'cls', [ OVSBridge, LinuxBridge ] )
+def testPortAddress( net, cls ):
+    "A switch port with an address is in the bridge, the loopback device is not"
+    switch = net.addSwitch( 's1', cls=cls )
+    for i in 1, 2:
+        net.addLink( net.addHost( 'h%d' % i ), switch, params2={ 'ip': '192.0.2.%d/32' % i } )
+    net.start()
+    assert '192.0.2.1/32' in switch.intf( 's1-eth1' ).ipAddr()
+    assert net.ping( timeout=2 ) == 0
+    assert not os.path.exists( '/sys/class/net/lo/master' )
+
+
 def testBridgePortNames( net ):
     "A Linux bridge takes each port, whatever its name"
     switch = net.addSwitch( 's1', cls=LinuxBridge )

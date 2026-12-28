@@ -2204,7 +2204,7 @@ class OVSSwitch( Switch ):
         intfs = ''.join( ' -- add-port %s %s' % ( self.deployed_name, intf ) +
                          self.intfOpts( intf )
                          for intf in self.intfList()
-                         if self.ports[ intf ] and not intf.IP() )
+                         if self.ports[ intf ] )
         # Command to create controller entries
         clist = [ ( self.deployed_name + c.name, '%s:%s:%d' %
                   ( c.protocol, c.IP(), c.port ) )
