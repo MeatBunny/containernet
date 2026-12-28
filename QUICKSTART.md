@@ -3,6 +3,7 @@
 Build a lab with two Docker containers, ping between them and then make your own topology in Python.
 
 Use a fresh VM running Ubuntu 24.04 or 26.04, Debian 13 or Kali Linux.
+On Rocky Linux 10, follow [its own install steps](README-beta.md#install-on-rocky-linux-10).
 You need internet access, Git and a regular account with `sudo` rights.
 If Git is missing, run `sudo apt-get update && sudo apt-get install git`.
 These examples work without nested virtualization.

@@ -18,6 +18,7 @@ import os
 import re
 import signal
 from glob import glob
+from shutil import which
 
 from mininet.firewall import ALL_TABLES, cleanFirewall, fwRules, natState
 from mininet.log import info, warn
@@ -107,12 +108,20 @@ def stopShells( lab ):
                     with suppress( ProcessLookupError ):
                         signal.pidfd_send_signal( fd, sig )
 
+def docker( *args ):
+    """Podman 6 needs the cgroup mount. The private sysfs of a host hides it
+       (h1 mn -c)."""
+    cmd = [ 'docker', *args ]
+    if which( 'docker' ) and not os.path.exists( '/sys/fs/cgroup/cgroup.controllers' ):
+        cmd = [ 'unshare', '--mount', 'sh', '-c',
+                'mount -t cgroup2 none /sys/fs/cgroup && exec "$@"', 'sh' ] + cmd
+    return co( cmd, text=True, stderr=PIPE )
+
 def containers():
     "Return ( ID, lab id ) of each container of Containernet"
     try:
-        out = co( [ 'docker', 'ps', '-a', '--filter', 'label=com.containernet',
-                    '--format', '{{.ID}} {{.Label "com.containernet.lab"}}' ],
-                  text=True, stderr=PIPE )
+        out = docker( 'ps', '-a', '--filter', 'label=com.containernet',
+                      '--format', '{{.ID}} {{.Label "com.containernet.lab"}}' )
     except FileNotFoundError:
         return []  # No container engine installed.
     return [ line.partition( ' ' )[ ::2 ] for line in out.splitlines() ]
@@ -256,7 +265,7 @@ class Cleanup:
         ids = [ cid for cid, cLab in attempt( errors, containers ) if cLab == lab ]
         if ids:
             with suppress( CalledProcessError ):  # the removal is forced
-                co( [ 'docker', 'stop', '-t', '0' ] + ids, text=True, stderr=PIPE )
+                docker( 'stop', '-t', '0', *ids )
             attempt( errors, cls.removeContainers, ids )
 
     @staticmethod
@@ -264,7 +273,7 @@ class Cleanup:
         "Podman refuses a container while another one shares its namespace."
         while ids:
             try:
-                co( [ 'docker', 'rm', '-f', '-v' ] + ids, text=True, stderr=PIPE )
+                docker( 'rm', '-f', '-v', *ids )
                 return
             except CalledProcessError:
                 present = { cid for cid, _ in containers() }

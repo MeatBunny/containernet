@@ -340,7 +340,8 @@ def detach( lab, argv, timeout=600 ):
                name not in SYSTEMD_ENV:
                 f.write( '%s="%s"\n' % ( name, re.sub(
                     r'([\\"`$])', r'\\\1', env[ name ] ) ) )
-    # -P: not the package mininet of the working directory
+    # -P: not the package mininet of the working directory. env: SELinux lets
+    # systemd start no program in a home directory, but env may.
     cmd = [ 'systemd-run', '--quiet', '--collect', '--unit=' + unit,
             '--service-type=notify', '--same-dir', '--expand-environment=no',
             '-p', 'Delegate=yes', '-p', 'DelegateSubgroup=manager',
@@ -348,9 +349,9 @@ def detach( lab, argv, timeout=600 ):
             '-p', 'KillMode=mixed', '-p', 'TimeoutStartSec=%g' % timeout,
             # Each VM of the lab can need 30 seconds, one after another
             '-p', 'TimeoutStopSec=600',
-            '-p', 'TasksMax=infinity', '-p', 'ExecStopPost="%s" -P -c '
+            '-p', 'TasksMax=infinity', '-p', 'ExecStopPost=/usr/bin/env "%s" -P -c '
             '"from mininet.control import stopPost; stopPost(\'%s\', \'%s\')"' %
-            ( sys.executable, lab, f.name ) ] + argv
+            ( sys.executable, lab, f.name ), '/usr/bin/env' ] + argv
     start = int( time.time() )
     if subprocess.call( cmd ):
         with suppress( FileNotFoundError ):

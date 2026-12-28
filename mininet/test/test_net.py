@@ -463,8 +463,13 @@ class testNet( unittest.TestCase ):
             with self.subTest( inNamespace=private ):
                 net = Mininet( controller=None )
                 try:
-                    net.addLink( net.addHost( 'h1' ), net.addHost(
+                    link = net.addLink( net.addHost( 'h1' ), net.addHost(
                         'h2', inNamespace=private ) )
+                    if not private and firewalldRuns():
+                        # Else firewalld rejects a connection to the machine.
+                        zone = 'firewall-cmd -q --zone=trusted --%s-interface=' + str( link.intf2 )
+                        self.addCleanup( quietRun, zone % 'remove' )
+                        errFail( zone % 'add' )
                     net.start()
                     result = net.iperf( seconds=1 )
                     self.assertTrue( all( result ), result )

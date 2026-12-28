@@ -1392,7 +1392,10 @@ class QEMU( VM ):
     backend = 'qemu'
     transport = 'virtio-serial'
     executable = '/usr/bin/qemu-system-x86_64'
-    firmware = '/usr/share/OVMF/OVMF_CODE_4M.fd'
+    firmware, variables = '/usr/share/OVMF/OVMF_CODE_4M.fd', '/usr/share/OVMF/OVMF_VARS_4M.fd'
+    if os.path.exists( '/usr/libexec/qemu-kvm' ):  # Rocky Linux
+        executable = '/usr/libexec/qemu-kvm'
+        firmware, variables = '/usr/share/edk2/ovmf/OVMF_CODE.fd', '/usr/share/edk2/ovmf/OVMF_VARS.fd'
     bootOptions = []
 
     def __init__( self, name, image, *args, cdrom=None, kernel=None, initramfs=None, cmdline=None, **params ):
@@ -1504,7 +1507,7 @@ class QEMU( VM ):
         # Without a pflash drive, QEMU starts its own BIOS.
         if self.firmware:
             variables = self.directory / 'vars.fd'
-            shutil.copyfile( '/usr/share/OVMF/OVMF_VARS_4M.fd', variables )
+            shutil.copyfile( self.variables, variables )
             cmd += [ '-drive', 'if=pflash,format=raw,readonly=on,file=%s' % self.firmware,
                      '-drive', 'if=pflash,format=raw,file=%s' % variables ]
         if self.windows:

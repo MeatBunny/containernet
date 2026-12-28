@@ -51,20 +51,18 @@ The current beta is `4.0.0b2`. The command `mn --version` prints it.
 - Ubuntu 24.04 and 26.04
 - Debian 13
 - Kali Linux (rolling release)
+- Rocky Linux 10, with Podman only and with SELinux in the mode enforcing. Docker is not supported on it. [Install on Rocky Linux 10](#install-on-rocky-linux-10) has the install, and [doc/podman.md](doc/podman.md#rocky-linux-10) has its limits.
 
-The complete test suite passes on each of these systems before a change goes into this branch. Other Debian-based distributions can work, but nobody tests them. Ubuntu 22.04 is not supported.
+The complete test suite passes on each of these systems before a change goes into this branch. Debian-based distributions outside this list can work, but nobody tests them. Ubuntu 22.04 is not supported.
 
-Two systems are unofficial. Containernet works on them, but they are not part of the regular tests:
-
-- Rocky Linux 10 with Podman. [Install on Rocky Linux 10](#install-on-rocky-linux-10-unofficial) has the install, and [doc/podman.md](doc/podman.md#rocky-linux-10-unofficial) has its limits.
-- Debian Testing with Docker or Podman. The install is the same as on Debian 13. Docker has no apt repository for Debian Testing, so the playbook takes the Docker apt repository of Debian 13.
+Debian Testing with Docker or Podman is an unofficial system. Containernet works on it, but it is not part of the regular tests. The install is the same as on Debian 13. Docker has no apt repository for Debian Testing, so the playbook takes the Docker apt repository of Debian 13.
 
 ## Requirements
 
 - A machine with one of the supported systems. A VM is fine.
 - A user with `sudo` rights. Containernet needs root rights to create the network.
 - Internet access, to download the packages and the container images.
-- Python 3. The tests pass with Python 3.12 on Ubuntu 24.04, 3.13 on Debian 13 and 3.14 on Ubuntu 26.04 and Kali.
+- Python 3. The tests pass with Python 3.12 on Ubuntu 24.04 and Rocky Linux 10, 3.13 on Debian 13 and 3.14 on Ubuntu 26.04 and Kali.
 - A writable [cgroup v2 hierarchy](#workload-cgroups-and-cpu-limits) at `/sys/fs/cgroup` for local workloads. Each supported system uses cgroup v2 by default.
 
 The playbook installs everything else: Docker, Open vSwitch, the network tools, `mnexec` and the example image. `mnexec` is a small helper program of Mininet that runs commands in the network namespace of a node.
@@ -80,7 +78,7 @@ There are two ways to install Containernet. Both use the same Ansible playbook:
 
 A direct installation installs Containernet on the operating system of a physical machine or a VM, not inside a container. This option is the most flexible.
 
-On a supported system, follow the [quick start](QUICKSTART.md) to install and run your first lab.
+On Ubuntu, Debian and Kali, follow the [quick start](QUICKSTART.md) to install and run your first lab. `setup.sh` does not install on Rocky Linux, see [Install on Rocky Linux 10](#install-on-rocky-linux-10).
 Run `./setup.sh` in a clone you can write to, as a regular user with sudo rights.
 It installs Ansible if needed, runs the playbook with Docker CE by default, installs Containernet into `venv/` with pip and installs the man pages.
 After a `git pull`, run it again with the same options. It reuses the venv.
@@ -125,7 +123,7 @@ If the Docker apt repository is already a source of apt in another file than `/e
 
 The option `-e docker_source=distribution` installs `docker.io` and the Docker Compose of the distribution (`docker-compose-v2` on Ubuntu, `docker-compose` on Debian and Kali) and no Docker apt repository. Containernet does not support such an install. The playbook stops if the machine has Docker CE. The option has no effect with `-e containernet_engine=podman`. The Docker of the distribution can be too old for a feature of Containernet: `docker.io` of Debian 13 is Docker 26.1.5, and the example `examples/internetinabox.py` needs Docker 28.0 or later, see [doc/internetinabox.md](doc/internetinabox.md#preconditions).
 
-Finally, install Containernet in a Python virtual environment (venv). The supported systems do not let `pip` install packages into the Python of the system, not even as root. If you try, `pip` stops with the error `externally-managed-environment` (see PEP 668). Create the venv in the clone and activate it:
+Finally, install Containernet in a Python virtual environment (venv). Ubuntu, Debian and Kali do not let `pip` install packages into the Python of the system, not even as root. If you try, `pip` stops with the error `externally-managed-environment` (see PEP 668). Create the venv in the clone and activate it:
 
 ```bash
 cd containernet
@@ -159,7 +157,7 @@ sudo make install-manpages PYTHON=venv/bin/python3
 
 Each new shell needs the venv again. Activate it with `source venv/bin/activate` in the clone. After the install, go to [Get started](#get-started).
 
-#### Install on Rocky Linux 10 (unofficial)
+#### Install on Rocky Linux 10
 
 On Rocky Linux 10, the direct installation works with Podman only. The playbook is the same. Install Ansible and git with `dnf`. Rocky Linux has no package `ansible`, so install `ansible-core`:
 
@@ -169,7 +167,7 @@ git clone -b 4.x-beta https://github.com/MeatBunny/containernet.git
 sudo ansible-playbook -i "localhost," -c local containernet/ansible/install.yml -e containernet_engine=podman
 ```
 
-Then create the venv and run `pip install` as above. On Rocky Linux, the playbook adds the repositories EPEL and the NFV SIG of CentOS (for Open vSwitch), and it builds the controller `ovs-testcontroller` from the source of Open vSwitch, because no Rocky package has it. SELinux stays in the mode enforcing, and firewalld can stay on. [doc/podman.md](doc/podman.md#rocky-linux-10-unofficial) describes the build and the limits of SELinux, for example for volumes.
+Then create the venv and run `pip install` as above. On Rocky Linux, the playbook adds the repositories EPEL and the NFV SIG of CentOS (for Open vSwitch), and it builds the controller `ovs-testcontroller` from the source of Open vSwitch, because no Rocky package has it. SELinux stays in the mode enforcing, and firewalld can stay on. [doc/podman.md](doc/podman.md#rocky-linux-10) describes the build and the limits of SELinux, for example for volumes.
 
 ### Option 2: Nested Docker deployment
 
@@ -814,7 +812,7 @@ Some scripts and commands for version 3 need changes for version 4. If you use a
 | `addCleanupCallback()` and `killprocs()` of `mininet.clean` | None. `mn -c` kills the node shells with their processes. |
 | `NullCodec` and the `Pexpect` wrapper of `mininet.util` | `bytes.decode()`, `str.encode()` and `import pexpect` |
 | `run()` and `oldQuietRun()` of `mininet.util` | `errRun()` and `quietRun()` |
-| `OVS_KMOD`, `OF_KMOD`, `TUN`, `lsmod()`, `rmmod()`, `modprobe()` and `moduleDeps()` of `mininet.moduledeps` | None. The Python code loads no kernel module, and each supported system ships Open vSwitch 2.17 or later. `pathCheck()` of `mininet.moduledeps` stays. |
+| `OVS_KMOD`, `OF_KMOD`, `TUN`, `lsmod()`, `rmmod()`, `modprobe()` and `moduleDeps()` of `mininet.moduledeps` | None. The Python code loads no kernel module, and each supported system has Open vSwitch 2.17 or later. `pathCheck()` of `mininet.moduledeps` stays. |
 | `OVSSwitch.attachInternalIntf()` | None. Each call of it failed. |
 | `examples/tree1024.py` and its test | `examples/treeping64.py` |
 | `examples/test/runner.py` and its option `-quick` | `pytest examples/test/` and the mark `slow` |
@@ -825,7 +823,7 @@ Some scripts and commands for version 3 need changes for version 4. If you use a
 | `pytest` and `pexpect` as run-time dependencies of the package | The extra `test`: `pip install ".[test]"` |
 | Faultynet: `mininet/fault_injectors.py`, `mininet/faultlogger.py`, `mininet/fault_controllers/`, `examples/faultinjector_examples/` and the parameters `faultFilepath` and `faultControllerStarter` of `Mininet` | None. |
 | `Python3`, `BaseString`, `Encoding`, `decode()`, `encode()` and `checkRun()` of `mininet.util` | `True`, `str`, `'utf-8'`, `bytes.decode()`, `str.encode()` and `subprocess.check_call()` |
-| `OVSSwitch.isOldOVS()` | None. Each supported system ships Open vSwitch 2.17 or later. |
+| `OVSSwitch.isOldOVS()` | None. Each supported system has Open vSwitch 2.17 or later. |
 | `CPULimitedHost.checkRtGroupSched()` | None. `sched='rt'` raises an error. |
 | `examples/miniedit.py` and `examples/consoles.py` | None. `mn -x` opens an xterm for each node. |
 | The cluster edition: `mn --cluster`, `mn --placement`, `examples/cluster.py`, `clustercli.py`, `clusterdemo.py`, `clusterperf.py`, `clusterSanity.py` and `util/clustersetup.sh` | None. Containernet runs a lab on one server. |

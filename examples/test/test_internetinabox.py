@@ -2290,7 +2290,7 @@ class testInternetinabox( unittest.TestCase ):
 
     def testForeignLock( self ):
         "A user without privileges can neither hold nor imitate the lock."
-        user = dict( user='nobody', group='nogroup', extra_groups=[], cwd='/',
+        user = dict( user='nobody', group=65534, extra_groups=[], cwd='/',
                      text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                      stderr=subprocess.PIPE )
         code = ( 'import socket; s = socket.socket( socket.AF_UNIX, socket.SOCK_DGRAM ); '

@@ -27,7 +27,7 @@
     docker_repo_mirror: https://download.docker.com/linux
     docker_repo_os: "{{ ansible_facts['distribution'] | lower if ansible_facts['distribution'] in ['Ubuntu', 'Debian'] else ('ubuntu' if ubuntu_codename.stdout else 'debian') }}"
     docker_repo_suite: "{{ ansible_facts['distribution_release'] if ansible_facts['distribution'] in ['Ubuntu', 'Debian'] and os_version_id.stdout else (ubuntu_codename.stdout or docker_fallback_release) }}"
-    # Rocky Linux 10 with Podman is an unofficial system (doc/podman.md). Its Open vSwitch
+    # Rocky Linux 10 is supported with Podman only (doc/podman.md). Its Open vSwitch
     # comes from the NFV SIG of CentOS, in packages named by the OVS release.
     ovs_rocky_package: openvswitch3.5
     # No package of Rocky Linux has ovs-testcontroller, the controller of
@@ -228,6 +228,25 @@
           - epel-release
           - centos-release-nfv-openvswitch
 
+    # The modules of iptables, for example xt_comment, are in this package.
+    # Without it, dnf installs the one of the newest kernel, which helps only
+    # after a restart.
+    - name: Look for the iptables modules of the running kernel on Rocky Linux
+      when: ansible_facts['os_family'] == 'RedHat'
+      ansible.builtin.command:
+        cmd: modinfo xt_comment
+      register: xt_comment
+      failed_when: false
+      changed_when: false
+      check_mode: false
+
+    - name: Install the extra modules of the running kernel on Rocky Linux
+      when:
+        - ansible_facts['os_family'] == 'RedHat'
+        - xt_comment.rc != 0
+      ansible.builtin.dnf:
+        name: "kernel-modules-extra-{{ ansible_facts['kernel'] }}"
+
     - name: Install the packages on Rocky Linux
       when: ansible_facts['os_family'] == 'RedHat'
       ansible.builtin.dnf:
@@ -372,7 +391,7 @@
               - podman-compose
             state: absent
 
-        # A venv of its own: the Python of the system takes no pip install (PEP 668)
+        # A venv of its own: the Python of the Debian family takes no pip install (PEP 668)
         - name: Install podman-compose from PyPI
           ansible.builtin.pip:
             name: "{{ ['podman-compose==' ~ podman_compose_version] + podman_compose_requirements }}"
@@ -581,6 +600,15 @@
       ansible.builtin.apt:
         name: [qemu-system-x86, ovmf]
         install_recommends: false
+      tags: [qemu]
+
+    - name: Install QEMU/KVM and OVMF for native VM nodes on Rocky Linux
+      when:
+        - ansible_facts['architecture'] == 'x86_64'
+        - ansible_facts['os_family'] == 'RedHat'
+      ansible.builtin.dnf:
+        name: [qemu-kvm-core, edk2-ovmf]
+        install_weak_deps: false
       tags: [qemu]
 
     - name: Install Cloud Hypervisor and its UEFI firmware

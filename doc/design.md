@@ -115,7 +115,7 @@ MCP is a thin layer over `mn --cmd` for an AI agent without a shell. Its revisio
 
 **Decision.** The playbook `ansible/install.yml` installs the packages, the container engine, Open vSwitch, `mnexec` and the example image.
 Then pip installs the Python package into a venv. The nested Docker image runs the same playbook.
-The supported systems are Ubuntu 24.04 and 26.04, Debian 13 and Kali Linux.
+The supported systems are Ubuntu 24.04 and 26.04, Debian 13, Kali Linux and Rocky Linux 10, the last one with Podman only.
 
 **Why.** Many options of the old `util/install.sh` failed on current systems.
 Two of its options deleted the SSH host keys and changed the boot and sysctl files of the host.
@@ -139,7 +139,7 @@ The lab also works when the home or work network of the user has no working IPv6
 **Decision.** The tests run in throwaway VMs, never on a developer machine.
 One command, `make testall`, runs the whole suite in one machine. It refuses to run outside of a VM.
 Each test machine is a fresh system without Containernet. It installs Containernet with the playbook, as [README-beta.md](../README-beta.md) says.
-Before each push, the suite passes on Ubuntu 24.04, Ubuntu 26.04, Debian 13 and Kali Linux.
+Before each push, the suite passes on Ubuntu 24.04, Ubuntu 26.04, Debian 13, Kali Linux and Rocky Linux 10.
 A passing run still covers later documentation edits that leave behavior unchanged.
 Some checks read commands from the guides, so changing those commands requires a new run.
 See [Contributing](../README-beta.md#contributing).

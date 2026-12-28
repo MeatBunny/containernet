@@ -11,7 +11,7 @@ Containernet is Mininet with Docker containers as hosts, plus VMs and Compose ne
 - `checks/`: the checks, one shell script for each user action (`checks/README.md`).
 - `ansible/install.yml`: the install. `doc/`: the guides. `util/`: helper scripts.
 
-Supported systems: Ubuntu 24.04 and 26.04, Debian 13 and Kali Linux. Other Debian-based distributions can work, and they are not tested.
+Supported systems: Ubuntu 24.04 and 26.04, Debian 13, Kali Linux and Rocky Linux 10. Rocky Linux 10 is supported with Podman only, not with Docker, and with SELinux in the mode enforcing. Debian-based distributions that are not named here can work, and they are not tested.
 
 The one install path is the Ansible playbook of `README-beta.md`, then `pip install` into a venv. Do not add another install method.
 

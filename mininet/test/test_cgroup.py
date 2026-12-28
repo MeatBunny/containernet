@@ -86,12 +86,17 @@ try:
 finally:
     net.stop()
 """
-        subprocess.run( [ 'systemd-run', '--quiet', '--collect', '--pipe',
-                          '--wait', '--unit=containernet-lab-cg',
-                          '--slice=labtest.slice', '-p', 'Delegate=yes',
-                          '-p', 'DelegateSubgroup=manager',
-                          '-p', 'AllowedCPUs=%d' % cpu,
-                          sys.executable, '-c', code, str( cpu ) ], check=True, timeout=30 )
+        # SELinux denies systemd the file of pytest for the output, and a
+        # program in a home directory without env.
+        proc = subprocess.run( [ 'systemd-run', '--quiet', '--collect', '--pipe',
+                                 '--wait', '--unit=containernet-lab-cg',
+                                 '--slice=labtest.slice', '-p', 'Delegate=yes',
+                                 '-p', 'DelegateSubgroup=manager',
+                                 '-p', 'AllowedCPUs=%d' % cpu, '/usr/bin/env',
+                                 sys.executable, '-c', code, str( cpu ) ],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, timeout=30, check=False )
+        self.assertEqual( proc.returncode, 0, proc.stdout )
 
     def testMisconfiguredService( self ):
         "Never escape a lab unit through a fresh foreground scope."

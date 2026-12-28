@@ -10,12 +10,12 @@ A test ran each block with the mark "tested" in the same form.
 ## Requirements
 
 - Podman 5.7.0 or later from the distribution.
-- Ubuntu 26.04 or later, Kali Linux, or another Debian-based distribution with such a Podman.
+- Ubuntu 26.04 or later, Kali Linux, another Debian-based distribution with such a Podman, or [Rocky Linux 10](#rocky-linux-10).
   Debian 13 has Podman 5.4.2, so it needs Docker.
-  Rocky Linux 10 and Debian Testing work too, as unofficial systems, see [Rocky Linux 10 (unofficial)](#rocky-linux-10-unofficial) and [Debian Testing (unofficial)](#debian-testing-unofficial).
+  Debian Testing works too, as an unofficial system, see [Debian Testing (unofficial)](#debian-testing-unofficial).
 - No Docker on the same machine. Both engines claim the `docker` command and the Docker socket.
 
-The tests passed with Podman 5.7.0 on Ubuntu 26.04 and Podman 5.8.10 on Kali.
+The tests passed with Podman 5.7.0 on Ubuntu 26.04, Podman 5.8.10 on Kali and Podman 6.1.4 on Rocky Linux 10.
 
 ## Install
 
@@ -33,7 +33,7 @@ It adds nothing from the Docker repositories.
 It also does these steps:
 
 - It removes the Compose programs of the distribution: the packages `docker-compose`, `docker-compose-v2` and `podman-compose`. `podman` recommends `docker-compose`.
-- It installs `podman-compose` of the release `podman_compose_version` of the playbook from PyPI, with its dependencies of the releases `podman_compose_requirements` (PyYAML and python-dotenv), in a venv of its own, `/opt/podman-compose`. The Python of the system takes no `pip install` (PEP 668). The link `/usr/local/bin/podman-compose` puts the command on the `PATH`.
+- It installs `podman-compose` of the release `podman_compose_version` of the playbook from PyPI, with its dependencies of the releases `podman_compose_requirements` (PyYAML and python-dotenv), in a venv of its own, `/opt/podman-compose`. On the Debian family, the Python of the system takes no `pip install` (PEP 668). The link `/usr/local/bin/podman-compose` puts the command on the `PATH`.
 - It writes `/etc/containers/containers.conf.d/50-containernet.conf` with `compose_providers` set to `/opt/podman-compose/bin/podman-compose` and `compose_warning_logs = false`. So `docker compose` and `podman compose` run this `podman-compose`, without a note at each run.
 
 - It creates `/etc/containers/nodocker`. Without it, each `docker` command of Podman prints a note to stderr. Containernet reads this output.
@@ -107,14 +107,12 @@ It is not one of the supported systems of [README-beta.md](../README-beta.md#sup
 The install is the one of Debian 13. With Podman, Debian Testing has Podman 5.8.10.
 With Docker, the playbook takes the Docker apt repository of Debian 13 (`docker_fallback_release`): Docker has no apt repository for Debian Testing, and Debian Testing has no `VERSION_ID` in `/etc/os-release`.
 
-## Rocky Linux 10 (unofficial)
+## Rocky Linux 10
 
-Rocky Linux 10 with Podman is an unofficial system.
-Containernet works on it, but it is not part of the regular tests, so a change can break it without notice.
-It is not one of the supported systems of [README-beta.md](../README-beta.md#supported-systems).
-Only Podman works on Rocky Linux. The playbook stops if you do not give it `-e containernet_engine=podman`.
+Rocky Linux 10 is one of the [supported systems](../README-beta.md#supported-systems), with Podman only and with SELinux in the mode enforcing.
+Docker is not supported on it. The playbook stops if you do not give it `-e containernet_engine=podman`.
 
-The whole test suite passed on a Rocky Linux 10.3 server with Podman 6.1.4, Open vSwitch 3.5.3, SELinux in the mode enforcing and firewalld running. Only the checks that need a virtual X display, such as `47-xterm-xauthority`, were skipped, see [Skipped tests](#skipped-tests). SELinux gives the limits below.
+The whole test suite passed on a Rocky Linux 10.3 server with Podman 6.1.4, Open vSwitch 3.5.3, SELinux in the mode enforcing and firewalld running. Only the check of the microVMs and the three checks that need a virtual X display were skipped, see [Skipped tests](#skipped-tests). SELinux gives the limits below.
 
 The example `examples/internetinabox.py` runs on Rocky Linux 10 with SELinux in the mode enforcing and firewalld running. Its tests passed. It needs no change of SELinux and no `label=disable`. The host of Rocky Linux has a strict reverse path filter (`net.ipv4.conf.default.rp_filter` 1), so the routers of the example set a loose one, see [internetinabox.md](internetinabox.md#the-hosting-provider).
 
@@ -143,8 +141,11 @@ On Rocky Linux, the playbook does these steps in place of the steps for Debian:
 
 - It adds the repositories EPEL and the NFV SIG of CentOS (Open vSwitch) with their release packages from the repository `extras` of Rocky Linux.
   It installs `help2man` from the repository CRB.
+- It installs `kernel-modules-extra` for the running kernel, if the system lacks it. The modules of `iptables` are in this package.
+  If the repositories no longer have this version, the playbook stops. Run `sudo dnf upgrade`, restart the machine and run the playbook again.
 - It installs Open vSwitch as the package `openvswitch3.5` of the NFV SIG, in the version of `ovs_source_version`, not the newest, and starts the unit `openvswitch`.
 - It installs `podman` and `podman-docker` with `dnf`. `podman-compose` comes from PyPI, as on the Debian family, see [Install](#install).
+- It installs `qemu-kvm-core` and `edk2-ovmf` for the [VM nodes](vm-integration.md#native-vm-nodes) with `backend='qemu'`.
 - It builds `ovs-testcontroller`, see below.
 
 ### The controller ovs-testcontroller
@@ -249,6 +250,7 @@ If the lab did not stop, for example after `kill -9`, `mn -c` takes the interfac
 A `NAT` node in a network namespace of its own (`inNamespace=True`) leaves firewalld alone.
 When firewalld is stopped, disabled, masked or not installed, the `NAT` node leaves firewalld alone.
 With the kernel module `br_netfilter`, firewalld also rejects the frames inside a Linux bridge that is in no zone. So a `LinuxBridge` (`--switch lxbr`) puts its bridge into the zone `trusted` in the same way.
+A node in the network namespace of the machine (`inNamespace=False`) is behind firewalld: it rejects a connection from the lab to such a node, for example of `iperf`. To allow it, put the interface of the node into the zone: `sudo firewall-cmd --zone=trusted --add-interface=h2-eth0`.
 If firewalld starts, restarts or reloads while the lab runs, the lab side is in no zone again, and the lab hosts no longer reach the container networks of the machine. The path to the outside still works. Stop and start the lab again.
 
 ### CPU limits
@@ -260,7 +262,7 @@ With the same CPU limit, a host on Rocky Linux therefore sends more than on Debi
 
 ## Skipped tests
 
-No test of Containernet has a skip for Podman.
+With Podman, only the check `69-microvm` is skipped: the tool that converts an image to the disk of a microVM uses Docker.
 The example `examples/internetinabox.py` runs with Podman. Its tests passed with `podman-compose` 1.6.0 and Podman 5.7.0 on Ubuntu 26.04, Podman 5.8.10 on Kali and on Debian Testing, and Podman 6.1.4 on Rocky Linux 10.
 
-On Rocky Linux, the checks `47-xterm-xauthority` and `54-xterm-privatepids` are skipped: they need a virtual X display, Xvfb or Xvnc, and no repository of Rocky Linux 10 (BaseOS, AppStream, CRB) and no repository of EPEL has one. They have only Xwayland, which needs a Wayland compositor.
+On Rocky Linux, the checks `47-xterm-xauthority`, `54-xterm-privatepids` and `55-xterm-two-labs` are skipped too: they need a virtual X display, Xvfb or Xvnc, and no repository of Rocky Linux 10 (BaseOS, AppStream, CRB) and no repository of EPEL has one. They have only Xwayland, which needs a Wayland compositor.

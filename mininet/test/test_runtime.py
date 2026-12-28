@@ -26,7 +26,7 @@ def testLabLockSurvivesFailedStart():
 
 def testForeignLabLock():
     "A user without privileges can neither hold nor imitate the lock of a lab."
-    user = dict( user='nobody', group='nogroup', extra_groups=[], cwd='/', text=True,
+    user = dict( user='nobody', group=65534, extra_groups=[], cwd='/', text=True,
                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE )
     code = ( 'import socket; lock = socket.socket( socket.AF_UNIX, socket.SOCK_DGRAM ); '
              'lock.bind( "\\0containernet-lab-ab" ); print( "ready", flush=True ); input()' )

@@ -170,6 +170,28 @@ and `write_files` come before the ones of Containernet, which start the
 guest agent. Each other key replaces the value that Containernet sets,
 for example `hostname`.
 
+The cloud image of Rocky Linux 10 has the guest agent, but its agent
+refuses commands and file copies, and SELinux confines it. A copy of the
+program in `/usr/local/sbin` has neither limit, and SELinux stays in the
+mode enforcing.
+
+```python
+vm = net.addVM('vm1', image='/path/to/Rocky-10-GenericCloud-Base.latest.x86_64.qcow2',
+               backend='qemu', diskSize='20G',
+               userData={'bootcmd': [
+                   'cp /usr/bin/qemu-ga /usr/local/sbin/',
+                   'mkdir -p /etc/systemd/system/qemu-guest-agent.service.d',
+                   "printf '[Service]\\nExecStart=\\nExecStart=/usr/local/sbin/qemu-ga\\n'"
+                   ' > /etc/systemd/system/qemu-guest-agent.service.d/commands.conf',
+                   'systemctl daemon-reload',
+                   'systemctl restart qemu-guest-agent']})
+```
+
+The agent of the image starts first and answers the ping that ends the
+start of the VM. A command in the first seconds after the start can
+therefore fail with `guest-exec has been disabled` or time out. Repeat
+the first command until it works.
+
 ### Install a system from a CD image
 
 QEMU can run the installer of a distribution as a VM node, and the disk

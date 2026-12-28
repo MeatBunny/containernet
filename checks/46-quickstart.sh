@@ -22,7 +22,7 @@ cp setup.sh "$copy/" || fail "setup copy"
 out=$("$copy/setup.sh" 2>&1) && fail "accepted a venv without pip"
 grep -F 'pip is missing' <<< "$out" || fail "$out"
 
-# setup.sh installs only on the supported systems, not Docker of the distribution
+# setup.sh installs only on the supported systems with apt, not Docker of the distribution
 case $ID:${VERSION_ID:-}:$DOCKER_SOURCE in
     ubuntu:24.04:docker|ubuntu:26.04:docker|debian:13:docker|kali:*:docker)
         echo "== ./setup.sh in a copy of the tree"
