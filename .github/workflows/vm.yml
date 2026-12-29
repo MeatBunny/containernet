@@ -138,7 +138,8 @@ jobs:
           path: ${{ env.RESULTS }}
           retention-days: 14
 
-      # Exit code 75: the machine failed, not the tests. Check 69 needs Docker.
+      # Exit code 75: the machine or a download failed, not the code. Check 69 needs
+      # Docker.
       - name: Judge the results
         timeout-minutes: 2
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}

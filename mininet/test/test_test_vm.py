@@ -5,6 +5,7 @@ import ctypes
 import hashlib
 from hashlib import sha256
 from itertools import count
+import json
 import mmap
 import os
 from pathlib import Path
@@ -21,6 +22,7 @@ import tempfile
 from threading import Thread
 from time import monotonic, sleep
 from unittest.mock import Mock, call, patch
+from xml.sax.saxutils import escape
 
 import pytest
 
@@ -217,6 +219,28 @@ def testCompress( tmp_path ):
     assert not list( images.iterdir() )
 
 
+def testSlowInstaller( tmp_path ):
+    "An installer that does not end names the speed of the network, from the load record of its 70 minutes."
+    install = runpy.run_path( str( ROOT / 'util/test-vm' ) )[ 'install' ]
+    vm = Mock( **{ 'process.wait.side_effect': subprocess.TimeoutExpired( 'qemu', 4200 ) } )
+
+    def boot( _net, _name, _disk, console, **_params ):
+        console.write_text( '' )
+        return vm
+
+    fakes = dict( boot=boot, writeFatDisk=Mock() )
+    for rates, minutes, mean in ( ( [ 85000 ] * 9 + [ 75 ] * 200 + [ 0 ] * 40 + [ 300 ] * 32 + [ 5000 ] * 8, 58, 106 ),
+                                  # The download of the ISO is older than the installer.
+                                  ( [ 500 ] * 99 + [ 90000 ] * 20 + [ 0, 9 ] * 130, 0, 0 ) ):
+        ( tmp_path / 'machine-load.txt' ).write_text( ' r  b\n' + ''.join(
+            ' 1  0 | / 9G free | in %d kB/s | KVM 9 exits/s\n' % rate for rate in rates ) )
+        with patch.dict( install.__globals__, fakes ), patch( 'subprocess.run' ), ExitStack() as cleanup, \
+             pytest.raises( RuntimeError ) as raised:
+            install( Mock(), tmp_path / 'os.iso', tmp_path / 'os.qcow2', tmp_path, cleanup )
+        ( tmp_path / 'mount' ).rmdir()
+        assert str( raised.value ) == INSTALLER % ( minutes, mean )
+
+
 def testImageKey( tmp_path, capsys ):
     "The key of a stored image changes with its system, its ISO and its recipe, not with the rest of util/test-vm."
     source, copy = ( ROOT / 'util/test-vm' ).read_text(), tmp_path / 'test-vm'
@@ -295,7 +319,8 @@ def testMissingKVM( tmp_path ):
         run( 'debian13-server', tmp_path, tmp_path, Mock(), [] )
     ( tmp_path / 'failed' ).write_text( str( caught.value ) )
     # Only the result: the message in the output of this test would hide its failure.
-    code = subprocess.run( [ sys.executable, ROOT / '.github/judge.py', tmp_path ], stdout=subprocess.DEVNULL ).returncode
+    code = subprocess.run( [ sys.executable, ROOT / '.github/judge.py', tmp_path ], stdout=subprocess.DEVNULL,
+                           env=dict( os.environ, GITHUB_STEP_SUMMARY=os.devnull ) ).returncode
     assert code == 75
 
 
@@ -355,10 +380,12 @@ def testJudge( tmp_path ):
     failed = tmp_path / 'failed'
     # Not the real list: its text in the output of this test would hide a failure of this test.
     script = shutil.copy( ROOT / '.github/judge.py', tmp_path )
+    shutil.copy( ROOT / '.github/download-failures.txt', tmp_path )
     ( tmp_path / 'platform-failures.txt' ).write_text( '# Of a test (\n\nanother fault\nbroken [a-z]+ machine\n\n' )
 
     def judge():
         proc = subprocess.run( [ sys.executable, script, tmp_path, '68-vm-node' ],
+                               env=dict( os.environ, GITHUB_STEP_SUMMARY=os.devnull ),
                                stdout=subprocess.PIPE, text=True )
         return proc.returncode, proc.stdout.splitlines()
 
@@ -394,6 +421,7 @@ def judge( results, content ):
     for part, text in ( 'unit', content ), ( 'examples', '' ), ( 'checks', '' ):
         ( results / ( part + '.xml' ) ).write_text( '<testsuite><testcase name="testCheck[68-vm-node]">%s</testcase></testsuite>' % text )
     proc = subprocess.run( [ sys.executable, ROOT / '.github/judge.py', results, '68-vm-node' ],
+                           env=dict( os.environ, GITHUB_STEP_SUMMARY=str( results / 'summary' ) ),
                            stdout=subprocess.PIPE, text=True )
     return proc.returncode, proc.stdout.splitlines()
 
@@ -421,6 +449,226 @@ util/test-vm:458: Error</failure>''' % error )
 def testQuotedValue( tmp_path, text, code ):
     "The message of an assertion and the values that pytest shows for it are no sign of a failure of the platform."
     assert judge( tmp_path, '<failure message="wrong">%s</failure>' % text )[ 0 ] == code
+
+
+BUILD = "E   subprocess.CalledProcessError: Command '['docker', 'build', '.']' returned non-zero exit status 1."
+EOF = "E   pexpect.exceptions.EOF: End Of File (EOF).\nE   before (last 100 chars): '%s'"
+REFUSED = 'unexpected status from HEAD request to https://registry-1.docker.io/v2/library/httpd/manifests/latest: 429 Too Many Requests'
+INSTALLER = 'the installer did not end after 70 minutes, in %d of them the network gave 10 to 999 kB/s, on average %d kB/s'
+LIMIT = 'error from registry: You have reached your unauthenticated pull rate limit. Sign in for a higher limit: ' \
+        'https://www.docker.com/increase-rate-limit'
+CUT = '#6 51.89 ERROR: glib2-2.82.0-r1: failed to extract usr/lib/libgobject-2.0.so: Connection aborted'
+WAIT = '\n#6 55.05 apk add failed. Next try in 10 s\n#6 69.10 OK: 21.0 MiB in 154 packages\n#6 DONE 70.1s\n'
+
+
+def failure( text, output='' ):
+    "The end of the junit case of a failed test"
+    return '<failure message="wrong">%s</failure><system-err>%s</system-err>' % ( escape( text ), escape( output ) )
+
+
+@pytest.mark.parametrize( 'text, output, proof', [
+    ( BUILD, '#5 DONE 0.3s\n%s\n#6 55.03 1 error; 14.3 MiB in 152 packages' % CUT, CUT ),
+    ( BUILD, CUT + WAIT + CUT.replace( '51', '99' ), CUT.replace( '51', '99' ) ),
+    ( EOF % REFUSED[ -99: ], '', REFUSED[ -99: ] ),
+    ( EOF % 'exit status 1', '*** Building OpenWrt\r\n' + CUT, CUT ),
+    ( 'E   docker.errors.APIError: 500 Server Error: Internal Server Error ("%s")' % REFUSED, '', REFUSED ),
+    # Python 3.13 and later color the traceback of a program under pexpect, and pytest writes the escape character as #x1B.
+    ( EOF % LIMIT[ -94: ], '#x1B[1;35mdocker.errors.APIError#x1B[0m: #x1B[35m%s#x1B[0m' % LIMIT, 'docker.errors.APIError: ' + LIMIT ),
+    ( EOF % LIMIT[ -94: ], '', '' ),
+    # The try after the message passed, and the build failed later for another reason.
+    ( BUILD, CUT + WAIT + 'ERROR: failed to solve: dockerfile parse error', '' ),
+    # A build step that ended without a failure
+    ( BUILD, CUT + '\n#6 DONE 46.4s\n#7 ERROR: "/openwrt/qemu-ga.conf": not found', '' ),
+    ( 'E   AssertionError: assert 0 == 1', CUT, '' ),
+    ( 'E   AssertionError: 1 != 0 : the build:\nE   ' + CUT, '', '' ),
+    ( "E   subprocess.CalledProcessError: Command '['docker', 'exec', 'h1', 'false']' returned non-zero", CUT, '' ),
+    ( "E   AssertionError: assert 'Will retry' in 'curl: (56) Recv failure: Connection reset by peer'", '', '' ),
+    ( 'E   TimeoutError: vm1 timed out waiting for qemu-ga on virtio-serial. timed out', 'connection timed out', '' ),
+    ( '    raise APIError( "%s" )\nE   TypeError: no' % REFUSED, '', '' ),
+    # The output of a check does not count.
+    ( 'exit code 1, the end of the output:\nE: Failed to fetch http://deb.debian.org/a  503  Service\nFAIL: no', CUT, '' ) ] )
+def testDownloadFailure( tmp_path, text, output, proof ):
+    "A test counts as a failed download when the last try of a program ended with an error of the server."
+    rc, lines = judge( tmp_path, failure( text, output ) )
+    assert rc == ( 75 if proof else 1 ) and len( lines ) == 1
+    assert lines[ 0 ].startswith( '::warning title=Download failure::' if proof else '::error::' )
+    summary = ( tmp_path / 'summary' ).read_text()
+    assert proof in lines[ 0 ] and proof in summary and summary.count( '**Download failure**' ) == bool( proof )
+
+
+def testMixedFailures( tmp_path ):
+    "One failure of the code decides, beside failures of the platform and of a download, and in a subtest."
+    cut, wrong = failure( BUILD, CUT ), failure( 'E   AssertionError: assert 0 == 1' )
+    infra = '<failure message="Failed: INFRA: download failed after 3 tries: #3 ERROR: %s">INFRA</failure>' % REFUSED
+    machine = failure( 'E   RuntimeError: vm1 ended', 'KVM internal error. Suberror: 1' )
+    case = '</testcase><testcase name="testOther">'
+    for content, code, titles in ( ( infra, 75, [ 'Download' ] ),
+                                   ( cut + case + machine, 75, [ 'Download', 'Platform' ] ),
+                                   ( cut + case + wrong + case + infra, 1, [ '::error::', 'Download', 'Download' ] ),
+                                   # Subtests share one output.
+                                   ( cut + wrong, 1, [ '::error::' ] ) ):
+        rc, lines = judge( tmp_path, content )
+        assert rc == code and len( lines ) == len( titles )
+        assert all( title in line for title, line in zip( titles, lines ) )
+
+
+@pytest.mark.parametrize( 'code, line', [
+    # Lines that only a server can cause: its status, and a file of which a part came
+    ( 75, CUT ),
+    ( 75, '#3 ERROR: ' + REFUSED ),
+    ( 75, 'docker: Error response from daemon: ' + REFUSED ),
+    ( 75, 'docker.errors.APIError: 500 Server Error for http+docker://localhost/v1.57/images/create: Internal Server Error '
+          '("%s")' % REFUSED ),
+    ( 75, 'docker.errors.APIError: ' + LIMIT ),
+    ( 75, 'docker: Error response from daemon: ' + LIMIT ),
+    ( 75, 'Error: creating build container: reading manifest 13 in docker.io/library/debian: toomanyrequests: You have' ),
+    ( 75, 'Error: initializing source docker://httpd:latest: received unexpected HTTP status: 503 Service Unavailable' ),
+    ( 75, '#7 9.1 E: Failed to fetch http://deb.debian.org/pool/a.deb  503  Service Unavailable [IP: 151.101.2.132 80]' ),
+    ( 75, 'E: Failed to fetch http://deb.debian.org/pool/a_10.0.0.2-1.deb  429  Too Many Requests [IP: 151.101.2.132 80]' ),
+    ( 75, 'W: Failed to fetch http://deb.debian.org/InRelease  503  Service Unavailable [IP: 151.101.2.132 80]' ),
+    ( 75, 'fatal: [localhost]: FAILED! => {"msg": "E: Failed to fetch http://deb.debian.org/a.deb  503  Service Unavailable"}' ),
+    ( 75, 'E: Failed to fetch http://deb.debian.org/by-hash/SHA256/9a3c  Hash Sum mismatch' ),
+    ( 75, 'E: Failed to fetch http://deb.debian.org/Packages.xz  File has unexpected size (9 != 8). Mirror sync in progress?' ),
+    ( 75, '  ERROR: HTTP error 429 while getting https://files.pythonhosted.org/six.whl' ),
+    ( 75, "ERROR: Could not install packages due to an OSError: HTTPSConnectionPool(host='files.pythonhosted.org', port=443): "
+          "Max retries exceeded with url: /six.whl (Caused by ResponseError('too many 503 error responses'))" ),
+    ( 75, '\u00d7 Download failed because not enough bytes were received (4.0 kB/1000 kB)' ),
+    ( 75, '\u00d7 Download failed after 6 attempts because not enough bytes were received (4.0 kB/1000 kB)' ),
+    ( 75, 'urllib.error.HTTPError: HTTP Error 503: Service Unavailable' ),
+    # The server is one of the machine or of a lab.
+    ( 1, '#3 ERROR: ' + REFUSED.replace( 'registry-1.docker.io', 'localhost:5000' ) ),
+    ( 1, 'Error: creating build container: reading manifest 13 in 10.0.0.2:5000/library/debian: toomanyrequests: You have' ),
+    ( 1, 'Error: initializing source docker://172.16.0.2:5000/httpd:latest: received unexpected HTTP status: 503 Service Unavailable' ),
+    ( 1, 'E: Failed to fetch http://10.0.0.2/debian/pool/a.deb  503  Service Unavailable [IP: 10.0.0.2 80]' ),
+    ( 1, 'E: Failed to fetch http://deb.debian.org/pool/a.deb  503  Service Unavailable [IP: 192.168.0.2 80]' ),
+    ( 1, 'E: Failed to fetch http://[fd00::2]/pool/a.deb  Hash Sum mismatch' ),
+    # examples/internetinabox.py serves from the addresses for documentation.
+    ( 1, '#3 ERROR: ' + REFUSED.replace( 'registry-1.docker.io', '192.0.2.10' ) ),
+    ( 1, 'E: Failed to fetch http://198.51.100.7/pool/a.deb  503  Service Unavailable' ),
+    ( 1, 'E: Failed to fetch http://deb.debian.org/pool/a.deb  503  Service Unavailable [IP: 203.0.113.5 80]' ),
+    ( 1, 'ERROR: HTTP error 503 while getting http://203.0.113.5/six.whl' ),
+    ( 1, '#3 ERROR: ' + REFUSED.replace( 'registry-1.docker.io', '[2001:db8::1]:5000' ) ),
+    ( 1, 'ERROR: HTTP error 503 while getting http://127.0.0.1:8080/six.whl' ),
+    ( 1, "ERROR: Could not install packages due to an OSError: HTTPSConnectionPool(host='169.254.0.2', port=443): "
+         "Max retries exceeded with url: /six.whl (Caused by ResponseError('too many 503 error responses'))" ),
+    # No server answered, or it did not begin the file. A fault of the network that the tests made says the same.
+    ( 1, '\u00d7 Download failed because not enough bytes were received (0 bytes/1000 kB)' ),
+    ( 1, '\u00d7 Download failed after 6 attempts because not enough bytes were received (0 bytes/1000 kB)' ),
+    ( 1, 'ERROR: wget: exited with error 4' ),
+    ( 1, 'ERROR: glib2-2.82.0-r1: unexpected end of file' ),
+    ( 1, 'WARNING: fetching https://downloads.openwrt.org/packages/packages.adb: unexpected end of file' ),
+    ( 1, 'ERROR: failed to build: failed to solve: failed to do request: Head "https://registry-1.docker.io/v2/": EOF' ),
+    ( 1, 'ERROR: failed to build: failed to solve: debian:13: failed to do request: Head '
+         '"https://registry-1.docker.io/v2/library/debian/manifests/13": dial tcp: lookup registry-1.docker.io on '
+         '192.168.150.1:53: read udp 192.168.150.100:40000->192.168.150.1:53: i/o timeout' ),
+    ( 1, 'docker: Error response from daemon: Head "https://registry-1.docker.io/v2/": dial tcp 151.101.2.132:443: i/o timeout' ),
+    ( 1, 'docker.errors.APIError: 500 Server Error for http+docker://localhost/v1.57/images/create: Internal Server Error '
+         '("Get "https://registry-1.docker.io/v2/": dial tcp 151.101.2.132:443: connect: connection refused")' ),
+    ( 1, 'ERROR: failed to do request: Head "https://no.invalid/v2/": dial tcp: lookup no.invalid: no such host' ),
+    ( 1, 'W: Failed to fetch http://deb.debian.org/InRelease  Could not connect to deb.debian.org:80' ),
+    ( 1, "ERROR: Could not install packages due to an OSError: HTTPSConnectionPool(host='files.pythonhosted.orgg', port=443): "
+         "Max retries exceeded with url: /six.whl (Caused by NameResolutionError('Failed to resolve'))" ),
+    ( 1, "ERROR: Could not install packages due to an OSError: HTTPSConnectionPool(host='files.pythonhosted.org', port=443): "
+         "Max retries exceeded with url: /six.whl (Caused by SSLError(SSLCertVerificationError('certificate verify failed')))" ),
+    ( 1, 'urllib.error.URLError: <urlopen error [Errno 111] Connection refused>' ),
+    # Faults of the project
+    ( 1, 'docker.errors.ImageNotFound: 404 Client Error: Not Found ("cn/you-have-reached-your-pull-rate-limit:1: not found")' ),
+    ( 1, "AssertionError: '%s' != ''" % LIMIT ),
+    ( 1, '#6 28.39 ERROR: unable to select packages:' ),
+    ( 1, 'E: Failed to fetch http://deb.debian.org/pool/a.deb  404  Not Found' ),
+    ( 1, 'E: Unable to locate package cn' ),
+    ( 1, 'ERROR: No matching distribution found for cn' ),
+    ( 1, 'urllib.error.HTTPError: HTTP Error 404: Not Found' ),
+    ( 1, "testPullTemporary SUBPASSED(text='%s')" % REFUSED ) ] )
+def testDownloadErrors( tmp_path, code, line ):
+    "download-failures.txt has only errors which prove that a server was reached and failed."
+    assert judge( tmp_path, failure( BUILD, line ) )[ 0 ] == code
+    assert judge( tmp_path, failure( 'E   ' + line ) )[ 0 ] == code
+
+
+@pytest.mark.parametrize( 'code, reason', [
+    ( 75, 'download failed after 3 tries: E: Failed to fetch http://deb.debian.org/a.deb  503  Service Unavailable' ),
+    ( 75, 'download failed after 1 tries, no time for one more before the time limit: #3 ERROR: ' + REFUSED ),
+    ( 1, "download failed after 3 tries: E: Failed to fetch http://deb.debian.org/a.deb  Temporary failure resolving 'x'" ),
+    # apt was in a later file, so an outside server had already sent the ones before it.
+    ( 75, 'a download did not end before the time limit: Get:14 http://archive.ubuntu.com/ubuntu resolute-updates/main amd64 '
+          'mesa-libgallium amd64 26.2.4-1ubuntu1~26.04.1 [12.3 MB]' ),
+    ( 1, 'a download did not end before the time limit: Get:1 http://deb.debian.org/debian trixie InRelease' ),
+    ( 1, 'a download did not end before the time limit: Ign:14 http://deb.debian.org/debian trixie InRelease' ),
+    ( 1, 'a download did not end before the time limit: After this operation, 9 MB of additional disk space will be used.' ),
+    ( 1, 'a download did not end before the time limit: Get:14 http://10.0.0.2/ubuntu resolute/main amd64 curl amd64 8 [9 kB]' ),
+    ( 1, 'a download did not end before the time limit: Get:14 http://localhost/ubuntu resolute/main amd64 curl amd64 8 [9 kB]' ),
+    ( 1, "the output was 'INFRA: a download did not end before the time limit: Get:14 http://archive.ubuntu.com/ubuntu'" ),
+    ( 1, 'the helper packages curl do not install' ) ] )
+def testInfra( tmp_path, code, reason ):
+    "A check that ended with exit code 75 needs the same proof: its last try, and not the output of the tries before it."
+    content = '<failure message="%s">INFRA</failure><system-out>%s</system-out>'
+    before = 'download try 1 of 3: exit code 1 after 2 s: #3 ERROR: ' + REFUSED
+    assert judge( tmp_path, content % ( escape( 'Failed: INFRA: ' + reason ), before ) )[ 0 ] == code
+
+
+@pytest.mark.parametrize( 'code, reason', [
+    ( 75, 'download: https://cloud.debian.org/images/SHA256SUMS: curl: (18) end of response with 99996 bytes missing' ),
+    ( 75, 'download: https://cloud.debian.org/images/SHA256SUMS: curl: (22) The requested URL returned error: 503' ),
+    ( 1, 'download: https://cloud.debian.org/images/SHA256SUMS: curl: (22) The requested URL returned error: 404' ),
+    ( 1, 'download: https://cloud.debian.org/images/SHA256SUMS: curl: (6) Could not resolve host: cloud.debian.orgg' ),
+    ( 1, 'download: https://cloud.debian.org/images/SHA256SUMS: curl: (56) Recv failure: Connection reset by peer' ),
+    ( 75, 'install: exit code 100: E: Failed to fetch http://deb.debian.org/a.deb  503  Service Unavailable [IP: 151.101.2.132 80]' ),
+    ( 1, 'download: https://localhost/SHA256SUMS: curl: (18) end of response with 99996 bytes missing' ),
+    ( 1, 'download: https://localhost/SHA256SUMS: curl: (22) The requested URL returned error: 503' ),
+    ( 1, 'install: exit code 100: E: Failed to fetch http://localhost/a.deb  503  Service Unavailable [IP: 127.0.0.1 80]' ),
+    ( 1, 'install: exit code 100: E: Failed to fetch http://deb.debian.org/debian/pool/main/a/a.deb  '
+         "Temporary failure resolving 'deb.debian.org'" ),
+    ( 1, "network: Temporary failure resolving 'deb.debian.org' (dnsmasq.log has a DHCPACK)" ),
+    # A normal install takes up to 24 minutes, so only a network that was slow for the rest is the cause.
+    ( 75, 'image: ' + INSTALLER % ( 58, 104 ) ),
+    ( 75, 'image: ' + INSTALLER % ( 45, 104 ) ),
+    ( 1, 'image: ' + INSTALLER % ( 44, 104 ) ),
+    ( 1, 'image: ' + INSTALLER % ( 0, 0 ) ) ] )
+def testFailedVM( tmp_path, code, reason ):
+    "A test VM that did not get as far as the tests has its reason in a file."
+    ( tmp_path / 'failed' ).write_text( reason + '\n' )
+    proc = subprocess.run( [ sys.executable, ROOT / '.github/judge.py', tmp_path ],
+                           env=dict( os.environ, GITHUB_STEP_SUMMARY=os.devnull ), stdout=subprocess.PIPE, text=True )
+    assert proc.returncode == code and proc.stdout.endswith( '::' + reason + '\n' )
+
+
+def testRerun( capsys ):
+    "Failed jobs run again only when each of them ended with exit code 75."
+    def reruns( *jobs ):
+        "jobs: the conclusion of each job, the exit codes of its failed steps and the titles of its annotations"
+        calls = []
+
+        def run( cmd, **_kwargs ):
+            assert cmd[ :2 ] == [ 'gh', 'api' ]
+            path = cmd[ 2 ].removeprefix( 'repos/owner/name/' ).partition( '?' )[ 0 ]
+            answer = {}
+            if path == 'actions/runs/5/jobs':
+                answer = dict( jobs=[ dict( id=n, html_url='url', conclusion=job[ 0 ] ) for n, job in enumerate( jobs ) ] )
+            elif path.endswith( '/annotations' ):
+                answer = [ dict( title='', message='Process completed with exit code %d.' % note )
+                           if isinstance( note, int ) else dict( title=note, message='testX' )
+                           for note in jobs[ int( path.split( '/' )[ 1 ] ) ][ 1: ] ]
+            else:
+                calls.append( cmd[ 2: ] )
+            return Mock( stdout=json.dumps( answer ) )
+
+        with patch( 'subprocess.run', run ), patch( 'sys.argv', [ 'rerun.py', '5' ] ), \
+             patch.dict( 'os.environ', GITHUB_REPOSITORY='owner/name' ):
+            runpy.run_path( str( ROOT / '.github/rerun.py' ) )
+        assert calls in ( [], [ [ 'repos/owner/name/actions/runs/5/rerun-failed-jobs', '--method', 'POST' ] ] )
+        return bool( calls )
+
+    platform, ours = ( 'failure', 1, 75, 'Platform failure' ), ( 'failure', 1, 1, 'Download failure' )
+    download = ( 'failure', 'Download failure', 75, '::error::' )
+    assert reruns( ( 'success', ), ( 'skipped', ), platform, download )
+    assert capsys.readouterr().out == 'url Platform failure\nurl Download failure\nThe failed jobs run again.\n'
+    assert not reruns( download, ours )
+    assert capsys.readouterr().out == 'url Download failure\nurl not a failure of the platform or of a download\n'
+    assert not reruns( platform, ( 'cancelled', ) )
+    # A job without a failed step, and a workflow file with an error
+    assert not reruns( ( 'failure', ) )
+    assert not reruns()
 
 
 def testGuestLog( tmp_path, capsys ):

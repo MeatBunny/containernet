@@ -42,7 +42,7 @@ sudo venv/bin/python3 util/test-vm debian13-server /tmp/results
 
 The clone is in the home directory of a normal user. With the option `--opt`, as in `util/test-vm --opt debian13-server /tmp/results`, it is in `/opt/containernet` and root owns it. Then root installs Containernet and runs the unit tests and the example tests in a login shell. The checks still run as the user.
 
-The machine needs an installed Containernet, KVM with nested virtualization, 4 CPUs, 10 GB of free memory, 40 GB of free disk space and a route to the Internet. A run takes a few hours. On GitHub, `.github/workflows/vm.yml` runs the command each night for each system, with and without `--opt` (the desktops only without it).
+The machine needs an installed Containernet, KVM with nested virtualization, 4 CPUs, 10 GB of free memory, 40 GB of free disk space and a route to the Internet. A run takes a few hours. On GitHub, `.github/workflows/vm.yml` runs the command each night for each system, with and without `--opt` (the desktops only without it). When no failure of a run is one of the code, the failed jobs run again once, see [Failed jobs on GitHub](#failed-jobs-on-github).
 
 The tool downloads the newest image or ISO and compares it with the checksum file of the publisher. For an Ubuntu desktop, it runs the installer in a VM first and keeps the installed system in `/var/lib/containernet/images/<system>.qcow2`. The next runs start from this file, without a download. Delete the file to install a newer release.
 
@@ -113,7 +113,7 @@ The exit code of the check gives the result:
 |---|---|
 | 0 | Pass. |
 | 77 | Skip. The reason is the text of the last `SKIP:` line. The system cannot run the check, for example a kernel feature is missing. |
-| 75 | Fail with the text `INFRA`. A download failed after its tries. This is not a fault of the product. |
+| 75 | Fail with the text `INFRA`. A download failed after its tries. This is not a fault of the product. On GitHub, a job needs [more proof](#failed-jobs-on-github) for that. |
 | Other | Fail. The message shows the last 5 lines of the output. A time-out also fails. |
 
 After a failure, `test_checks.py` runs `mn -c --all`, which removes each lab, also a lab with an id, so that the next check starts on a clean system.
@@ -152,6 +152,24 @@ A failed download is not a fault of the product. `download-errors.txt` holds the
 `CHECK_LIMIT` also ends a try of a `sudo` command that is still running. The function prints the last lines of the log. If the last line shows that apt was in a download, the check ends with `INFRA`. Else the function returns the exit code 124, or 137 after a KILL. No try starts after `CHECK_LIMIT`: the check fails. The 30 seconds between `CHECK_LIMIT` and the time limit are for the report and the trap of the check. A check that needs more time to clean up lowers `CHECK_LIMIT` first, as check 40 does.
 
 A failure without a download error gets no second try. A host name that does not exist (NXDOMAIN) is a fault of the product. It also gets no second try.
+
+## Failed jobs on GitHub
+
+The last step of a job, "Judge the results", runs `.github/judge.py`. It puts each failed test into one of three classes. The annotations and the summary of the job name the class and show the line that decided it.
+
+| Class | What decides it |
+|---|---|
+| Platform failure | The exception or the output of the test has a line that `.github/platform-failures.txt` lists, for example an error of KVM. |
+| Download failure | The test has a line that `.github/download-failures.txt` lists. Such a line proves that a server outside was reached and then failed: a status 429 or 5xx, a wrong size or hash of a fetched file, a file that was cut after a part of it came, or a slow download that used up the time (see below). The line is in the exception, or in the output after a failed `docker` command or a program that ended too early. For a check with the result `INFRA`, it is the first download error in the log of the last try. An error that a retry inside the command overcame can stand there. The cost is one rerun of a job, and its second failure stays red. |
+| Failure of the code | Everything else, also a part of the suite without results and a test that must run and did not. |
+
+"Nothing answered" is no such proof: an unknown host name, a refused connection, a time-out without data, a connection that ended without an answer or a certificate error is a failure of the code. A test VM downloads through the NAT and the DNS of a lab, and a test can change the firewall of the machine, so a fault of the code gives the same error. A line that names `localhost` or an address that is not a global one as the server, such as a private one or one for documentation, is no proof either, because a lab serves from such addresses.
+
+An error does not count when a message such as `Next try in 10 s` or the end of any `docker build` step (`#6 DONE 46.4s`) follows it. When a test VM does not get as far as the tests, the same lists judge the reason in the file `failed`.
+
+A download that is only slow is proven by what came. For a check, apt was still in a file after its first one at the time limit. For the installer of a desktop, which gets 70 minutes and takes up to 24 with a fast network, `machine-load.txt` shows 45 minutes or more with 10 to 999 kB/s.
+
+When a job has only failures of the first two classes, the step ends with exit code 75, else with 1. The job is red in both cases. When each failed job of a workflow run ended with 75, `.github/workflows/rerun.yml` runs these jobs again, once. A second failure stays. A failed download in an install step of the workflow itself is not judged, so it gets no new run.
 
 ## Native VM checks
 

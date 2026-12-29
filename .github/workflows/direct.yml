@@ -188,7 +188,7 @@ jobs:
           path: ${{ env.RESULTS }}
           retention-days: 14
 
-      # Exit code 75: the machine failed, not the tests.
+      # Exit code 75: the machine or a download failed, not the code.
       # Check 69 skips with Podman, because its image converter uses Docker.
       - name: Judge the results
         timeout-minutes: 2

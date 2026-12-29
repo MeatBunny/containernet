@@ -387,7 +387,11 @@ def install( net, iso, image, results, cleanup ):
             vm._checkProcess()
     except subprocess.TimeoutExpired as exc:
         showConsole( console )
-        raise RuntimeError( 'the installer did not end after 70 minutes' ) from exc
+        # A line of the load record is for 15 s.
+        rates = re.findall( r'\| in (\d+) kB/s', ( results / 'machine-load.txt' ).read_text() )[ -70 * 4: ]
+        slow = [ int( rate ) for rate in rates if 10 <= int( rate ) < 1000 ]
+        raise RuntimeError( 'the installer did not end after 70 minutes, in %d of them the network gave 10 to 999 kB/s, '
+                            'on average %d kB/s' % ( len( slow ) // 4, sum( slow ) / max( 1, len( slow ) ) ) ) from exc
     net.removeVM( vm )
     print( 'The installer ended after %d s' % ( monotonic() - begin ) )
     # QEMU also ends without an error when something stops it. The journal can quote the command.

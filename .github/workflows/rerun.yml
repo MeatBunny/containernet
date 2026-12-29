@@ -1,0 +1,31 @@
+name: Rerun after a platform or download failure
+
+# A failed run gets one more try when the platform or a download failed in each of
+# its failed jobs, see judge.py. Each other failure stays. GitHub starts this
+# workflow only from the default branch, so the checkout has only our own code.
+on:
+  workflow_run:
+    workflows: [Tests, Full tests, VM tests]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  rerun:
+    # The second attempt gets no third one.
+    if: ${{ github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1 }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rerun the failed jobs if the platform or a download failed in each of them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: python3 .github/rerun.py "$RUN"

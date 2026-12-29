@@ -1,0 +1,36 @@
+# For judge.py: errors which prove that a server outside was reached and then
+# failed, so the code under test is not the cause. One regular expression in each
+# line, matched at the start of a line of the output. The proof is a status 429
+# or 5xx, a wrong size or hash of a fetched file, a file that was cut after a
+# part of it came, or a slow download that used up the time.
+# Not here: an unknown host name, a refused connection, a time-out without data, a connection
+# that ended without an answer, a certificate error. A fault in a network that
+# the tests made, such as its NAT or DNS, says the same. For that reason the wide
+# list checks/download-errors.txt does not fit.
+# judge.py leaves out a line that names localhost or an address that is not a
+# global one as the server, such as a private one or one for documentation: a lab
+# under test serves from such addresses.
+# A line that names no server, as those of Python and of pip for a cut file, counts.
+
+# Docker and Podman: the status of the registry. pexpect shows only the end of the output.
+# Docker 29 with the containerd image store prints the message of the registry without its status:
+# "error from registry: You have reached your unauthenticated pull rate limit."
+((docker: )?Error( response from daemon)?|ERROR|docker\.errors\.[A-Za-z]+|before \(last 100 chars\)): .*((request to https://[^ ]+|unexpected HTTP status): (429|5[0-9][0-9]) |toomanyrequests: |error from registry: You have reached your ([a-z]+ )?pull rate limit\b)
+# apk of OpenWrt was writing this file of the package when the data ended, so a part of the
+# package came. Without an answer it says only "<package>: unexpected end of file". For an
+# index it says that in each case, so a cut index is not here.
+ERROR: [^ ]+: failed to extract [^ ]+: Connection aborted$
+# apt-get, also in a task of Ansible: the status, or a file that is not the one of the index
+(fatal: .*)?[EW]: Failed to fetch https?://[^ ]+ +(429|5[0-9][0-9]|File has unexpected size|Hash Sum mismatch)\b
+# download of checks/lib.sh: at the time limit, apt was in a file after the first one, so the server had sent
+# others. apt itself gives up after 30 seconds without data.
+Failed: INFRA: a download did not end before the time limit: Get:([2-9]|[1-9][0-9]+) https?://
+# pip, for a package: the status, or a cut file, since pip 25.2 with the number of tries. The first number in the brackets is what came.
+ERROR: HTTP error (429|5[0-9][0-9]) while getting |ERROR: Could not install packages due to an OSError: .*too many (429|5[0-9][0-9]) error responses
+× Download failed (after [0-9]+ attempts )?because not enough bytes were received \([^0]
+# Python, for the kernel of OpenWrt in examples/internetinabox.py: the status
+urllib\.error\.HTTPError: HTTP Error (429|5[0-9][0-9]):
+# curl in util/test-vm, for the image of a system: the status, or 18: the file ended before the length that the server gave
+download: https://[^ ]+: curl: (\(18\) |\(22\) .*: (429|5[0-9][0-9])$)
+# The installer of a desktop in util/test-vm. It takes up to 24 minutes with a fast network, so 45 slow ones of 70 are the cause.
+image: the installer did not end after 70 minutes, in (4[5-9]|[56][0-9]|70) of them the network gave 10 to 999 kB/s
