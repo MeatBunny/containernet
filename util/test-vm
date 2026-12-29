@@ -17,7 +17,7 @@ import sys
 import tarfile
 from tempfile import TemporaryDirectory
 from threading import Thread
-from time import monotonic, sleep, strftime
+from time import monotonic, sleep, strftime, tzset
 import traceback
 
 from mininet.cli import CLI
@@ -88,8 +88,15 @@ INSTALLED = dict( seed=False, agent=True )
 OPTIONS = { 'ubuntu24.04-desktop': INSTALLED, 'ubuntu26.04-desktop': INSTALLED,
             'kali-desktop': dict( seed=False, agent=True, firmware=False ),
             'rocky10-server': dict( diskSize='40G', userData=ROCKY ) }
-FACTS = '''cat /etc/os-release; uname -a; grep -m 1 'model name' /proc/cpuinfo; free -m; df -h /
+FACTS = '''cat /etc/os-release; uname -a; lscpu; grep -r . /sys/module/kvm*/parameters; free -m; df -h /
+cat /proc/meminfo; echo "/tmp is on $(findmnt -no FSTYPE -T /tmp)"
+grep . /sys/kernel/mm/transparent_hugepage/enabled /sys/kernel/mm/transparent_hugepage/defrag /sys/kernel/mm/ksm/run \\
+    /sys/devices/system/clocksource/clocksource0/current_clocksource
+journalctl -kb --no-pager | grep -i tsc
 ip -br addr; ip route; [ ! -e /etc/resolv.conf ] || cat /etc/resolv.conf'''
+PACKAGES = 'dpkg-query -W || rpm -qa'
+# The same form of the time as in the log of a GitHub job
+JOURNAL = 'journalctl -b --no-pager --utc -o short-iso-precise'
 INTERNET = '''for i in $(seq 6); do
     python3 -c 'from urllib.request import urlopen; urlopen("https://pypi.org/simple/pip/", timeout=10)' && exit
     sleep 2
@@ -138,12 +145,17 @@ def stage( results, name ):
 
 
 def curl( url, *options ):
-    result = subprocess.run( [ 'curl', '-fsSL', '--connect-timeout', '20', '--speed-limit', '1',
-                               '--speed-time', '60', '--retry', '3', '--retry-all-errors', *options, url ],
+    "Show the server, the size and the speed: a slow mirror is a reason too."
+    result = subprocess.run( [ 'curl', '-fL', '--no-progress-meter', '--connect-timeout', '20', '--speed-limit', '1',
+                               '--speed-time', '60', '--retry', '3', '--retry-all-errors',
+                               '-w', '%{stderr}%{url_effective} from %{remote_ip}: %{size_download} bytes'
+                                     ' in %{time_total} s, %{speed_download} bytes/s\n', *options, url ],
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True )
+    # Standard output is only for the key of --image-key.
+    print( result.stderr, end='', file=sys.stderr )
     if result.returncode:
-        print( result.stderr )
-        raise RuntimeError( '%s: %s' % ( url, result.stderr.strip().rpartition( '\n' )[ 2 ] ) )
+        errors = re.findall( '^curl: .*', result.stderr, re.M )
+        raise RuntimeError( '%s: %s' % ( url, ( errors or [ 'exit code %d' % result.returncode ] )[ -1 ] ) )
     return result.stdout
 
 
@@ -251,26 +263,40 @@ def guest( vm, command, timeout=60 ):
     return out
 
 
+def fetch( vm, results, timeout=300 ):
+    "Copy what the steps in the test VM have written."
+    # On Rocky Linux, only the owner can read these files. Exit code 1: a file has grown.
+    # /run is in memory: the disk can be full.
+    guest( vm, 'tar czf /run/out.tar.gz --mode=a+rX -C %s/out . || [ $? = 1 ]' % HOME, timeout=timeout )
+    # Not in results, where a kill could leave a file that only root can read
+    with TemporaryDirectory( dir='/var/tmp' ) as work:
+        archive = Path( work, 'out.tar.gz' )
+        vm.copyFrom( '/run/out.tar.gz', archive, timeout=timeout )
+        with tarfile.open( archive ) as tar:
+            tar.extractall( results, filter='data' )
+
+
 def collect( vm, results ):
-    # On Rocky Linux, only the owner can read these files.
-    guest( vm, 'mkdir -p {0}/out && cd {0}/out && dmesg > kernel.txt && journalctl -b --no-pager > journal.txt'
-               ' && tar czf /tmp/out.tar.gz --mode=a+rX .'.format( HOME ), timeout=300 )
-    archive = results / 'out.tar.gz'
-    vm.copyFrom( '/tmp/out.tar.gz', archive, timeout=600 )
-    with tarfile.open( archive ) as tar:
-        tar.extractall( results, filter='data' )
-    archive.unlink()
+    # After a signal, a test still runs. An interrupted pytest writes its results.
+    guest( vm, '''pkill -INT -f 'bin/[p]ytest' && timeout 20 sh -c "while pgrep -f 'bin/[p]ytest'; do sleep 1; done"
+        mkdir -p {0}/out && cd {0}/out && {1} -k > kernel.txt && {1} > journal.txt'''.format( HOME, JOURNAL ),
+           timeout=300 )
+    fetch( vm, results )
 
 
 def follow( vm, results ):
-    "Print the output of test-vm.sh until it ends. Return the exit code of each step."
+    "Copy and print the output of test-vm.sh until it ends. Return the exit code of each step."
     seen, answer, tests = 0, monotonic(), False
     while True:
         try:
             # The state comes first: after the end, the rest is complete.
             state, *status = guest( vm, 'systemctl is-active test-vm; cat %s/out/status' % HOME ).splitlines()
-            text = guest( vm, 'tail -n +%d %s/out/log' % ( seen + 1, HOME ) )
-        except ( OSError, RuntimeError ) as exc:
+            # Only the new lines, because the whole journal is large. collect() gets it again.
+            new = vm.pexec( JOURNAL + ' -q --cursor-file=/run/test-vm.cursor', timeout=60 )[ 0 ]
+            with ( results / 'journal.txt' ).open( 'a' ) as journal:
+                journal.write( new )
+            fetch( vm, results, timeout=60 )
+        except ( OSError, RuntimeError, tarfile.TarError ) as exc:
             if vm.process.poll() is not None or monotonic() - answer > 300:
                 showConsole( results / 'console.log' )
                 vm._checkProcess()
@@ -279,18 +305,26 @@ def follow( vm, results ):
             sleep( 10 )
             continue
         answer = monotonic()
-        text = text[ :text.rfind( '\n' ) + 1 ]
-        seen += text.count( '\n' )
-        print( text, end='' )
-        with ( results / 'log' ).open( 'a' ) as log:
-            log.write( text )
+        text = ( results / 'log' ).read_text( errors='replace' )
+        end = text.rfind( '\n' ) + 1
+        print( text[ seen:end ], end='' )
+        seen = end
         codes = { name: int( code ) for name, code, _seconds in map( str.split, status ) }
         if codes.get( 'install' ) == 0 and not tests:
             tests = True
             stage( results, 'tests' )
         if state not in ( 'active', 'activating' ):
             return codes
-        sleep( 10 )
+        # A round takes .2 s of CPU time from the tests.
+        sleep( 30 )
+
+
+def record( cleanup, path, *command ):
+    "Write the output of a command to a file until the end of the run."
+    with path.open( 'wb' ) as output:
+        process = subprocess.Popen( command, stdout=output, stderr=output )
+    cleanup.callback( process.wait )
+    cleanup.callback( process.terminate )
 
 
 def startLab( results, cleanup, errors ):
@@ -301,13 +335,11 @@ def startLab( results, cleanup, errors ):
     net.addSwitch( 's1' )
     nat = net.addNAT()
     net.start()
-    with ( results / 'dnsmasq.log' ).open( 'wb' ) as log:
-        dnsmasq = subprocess.Popen(
-            [ 'dnsmasq', '--no-daemon', '--conf-file=/dev/null', '--leasefile-ro', '--bind-dynamic',
-              '--interface=%s' % nat.defaultIntf(), '--except-interface=lo', '--no-ping', '--log-dhcp',
-              '--dhcp-range=192.168.150.100,192.168.150.200,12h' ], stdout=log, stderr=log )
-    cleanup.callback( dnsmasq.wait )
-    cleanup.callback( dnsmasq.terminate )
+    # With --log-facility=-, each line has a time.
+    record( cleanup, results / 'dnsmasq.log',
+            'dnsmasq', '--no-daemon', '--conf-file=/dev/null', '--leasefile-ro', '--bind-dynamic',
+            '--interface=%s' % nat.defaultIntf(), '--except-interface=lo', '--no-ping', '--log-dhcp',
+            '--log-queries', '--log-facility=-', '--dhcp-range=192.168.150.100,192.168.150.200,12h' )
     return net
 
 
@@ -329,11 +361,13 @@ def boot( net, name, image, console, **params ):
         if params.get( 'agent', True ):
             vm._wait( partial( answers, vm ), vm.bootDeadline, 'a command of the guest agent' )
     except ( OSError, RuntimeError ) as exc:
-        fault = networkFault( showConsole( console ) )
+        text = showConsole( console )
+        fault = networkFault( text )
         if fault:
             stage( results, 'network' )
             raise networkError( results, fault ) from exc
-        raise
+        end = ' '.join( re.sub( r'\x1b\[[\d;=?]*[A-Za-z]', '', text ).split() )[ -200: ]
+        raise RuntimeError( '%s. The end of the console: %s' % ( exc, end or 'empty' ) ) from exc
     return vm
 
 
@@ -498,6 +532,10 @@ def main():
     errors = []
     # Not in /tmp, which can be in memory
     with TemporaryDirectory( dir='/var/tmp' ) as work, ExitStack() as cleanup:
+        with ( results / 'machine.txt' ).open( 'w' ) as facts:
+            subprocess.run( FACTS + '\n' + PACKAGES, shell=True, stdout=facts, stderr=facts, check=False )
+        record( cleanup, results / 'machine-load.txt', 'bash', ROOT / 'util/load.sh' )
+        record( cleanup, results / 'machine-kernel.txt', *JOURNAL.split(), '-kf', '--no-tail' )
         attempt( errors, run, args.system, results, Path( work ), cleanup, errors, args.opt, args.keep )
     if errors:
         report( results, errors )
@@ -507,4 +545,7 @@ def main():
 
 
 if __name__ == '__main__':
+    # One clock for all records
+    os.environ[ 'TZ' ] = 'UTC'
+    tzset()
     main()

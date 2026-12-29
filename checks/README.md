@@ -62,12 +62,26 @@ Each stage starts with a line `=== <time> <stage>`:
 
 The first failure ends the run with exit code 1 and the last line `FAILED <stage>: <reason>`. A failed part of the suite does not stop the next part. The results directory must be new. It gets:
 
-- `log`, `status`, `unit.xml`, `examples.xml`, `checks.xml`: the output, the exit code and time of each step, and the junit files.
-- `system.txt`, `kernel.txt`, `journal.txt`: the system, the kernel log and the journal of the VM.
-- `installer.log`: the serial port while the installer of a desktop runs.
-- `console.log`, `screen.png`, `hypervisor.log`, `dnsmasq.log`: the serial port, the last picture of the screen, the output of QEMU and the DHCP server.
-- `failed`: after a failure, the stage and the reason.
-- `prep-*.png`, `vm1-*.png`: the screen of a guest of check 68 on QEMU that did not boot in time.
+| File | Contents |
+| --- | --- |
+| `failed` | After a failure, the stage and the reason |
+| `log`, `status` | The output of the steps in the VM, and the exit code and the seconds of each step |
+| `unit.xml`, `examples.xml`, `checks.xml` | The junit files: the start of each part, and the time and the output of each test |
+| `checks/NN-name.ts` | The output of a check, with the time in seconds since 1970 before each line. A check that hangs has its last line here |
+| `prep-memory.console`, `vm1-memory.console`, `vm2-memory.console`, `vm3-memory.console` | After a boot timeout of this guest of check 68, its whole kernel log, from its memory. The first three also come after a command in a guest or a call to its hypervisor got no answer in time. At the end, it has the stack, but not for `prep`, which boots the image as it comes |
+| `prep-*.png`, `vm1-*.png` | The screen of a guest of check 68 on QEMU at such a timeout |
+| `load.txt`, `machine-load.txt` | The load of the VM and of the machine below it, one line each 15 seconds, see `util/load.sh`. In `machine-load.txt`, `QEMU` is the memory of the test VM and how much of it is in pages of 2 MiB |
+| `kernel.txt`, `machine-kernel.txt` | The kernel log of the VM and of the machine |
+| `journal.txt` | The whole journal of the VM |
+| `system.txt`, `machine.txt` | The system, the CPU, the options of KVM, the memory and its huge pages, the disk, the clock and the network of the VM and of the machine. `machine.txt` also has the packages |
+| `packages.txt` | The versions of the packages in the VM, also those of Python |
+| `console.log`, `screen.png`, `hypervisor.log` | The serial port, the last picture of the screen and the output of QEMU |
+| `dnsmasq.log` | The DHCP and the DNS requests of the VM |
+| `installer.log` | The serial port while the installer of a desktop runs |
+
+All times are in UTC. The tool copies the files out of the VM every 30 seconds, so they are there after a VM that hangs or a tool that something kills. After SIGTERM, the tool interrupts the tests, collects all files again and ends.
+
+The jobs on GitHub without a VM have the same names for the same things: the junit files, `checks/`, `load.txt`, `kernel.txt`, `machine.txt` and `packages.txt`. Their `journal.txt` holds only the kernel, systemd, Docker, Open vSwitch and the network services.
 
 With the option `--keep`, a failure does not end the lab. The tool collects the results, prints the line `FAILED` and leaves the lab and the VM running, so that you can test the failed item alone. After a pass, or when the VM did not boot, the tool ends as without the option.
 

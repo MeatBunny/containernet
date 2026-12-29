@@ -16,8 +16,10 @@ import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 from threading import Thread
+from time import monotonic, sleep
 from unittest.mock import Mock, call, patch
 
 import pytest
@@ -47,6 +49,19 @@ def testReasons():
     assert install( '' ) == 'no output'
 
 
+def testBootReason( tmp_path ):
+    "The reason of a failed boot has the end of the console, without control sequences."
+    boot = runpy.run_path( str( ROOT / 'util/test-vm' ) )[ 'boot' ]
+    console = tmp_path / 'console.log'
+    net = Mock( **{ 'addVM.return_value.start.side_effect': TimeoutError( 'no agent' ) } )
+    with patch.dict( boot.__globals__, Thread=Mock() ):
+        for text, end in ( ( '\x1b[2J\x1b[001;001H\x1b[=3hNo bootable\r\ndevice\r\n', 'No bootable device' ), ( '', 'empty' ) ):
+            console.write_text( text )
+            with pytest.raises( RuntimeError ) as caught:
+                boot( net, 'vm1', Path( 'os.qcow2' ), console )
+            assert str( caught.value ) == 'no agent. The end of the console: ' + end
+
+
 def testDownload( tmp_path ):
     "util/test-vm takes the newest image of a name and refuses a wrong checksum."
     download = runpy.run_path( str( ROOT / 'util/test-vm' ) )[ 'download' ]
@@ -71,17 +86,113 @@ def testDownload( tmp_path ):
         assert download( 'https://localhost/', 'CHECKSUM', 'os.img', tmp_path ).read_bytes() == b'new'
 
 
-def testRetry():
-    "util/test-vm tries again when a server ends the connection without an answer."
+def testRetry( capsys ):
+    "util/test-vm tries again when a server ends the connection without an answer, and shows each download."
     curl = runpy.run_path( str( ROOT / 'util/test-vm' ) )[ 'curl' ]
+    requests = []
     with socket.create_server( ( '127.0.0.1', 0 ) ) as server:
         def serve():
             server.accept()[ 0 ].close()
+            requests.append( 'closed' )
             with server.accept()[ 0 ] as connection:
-                connection.recv( 4096 )
+                requests.append( connection.recv( 4096 ) )
                 connection.sendall( b'HTTP/1.0 200 OK\r\n\r\nsums' )
         Thread( target=serve, daemon=True ).start()
-        assert curl( 'http://127.0.0.1:%d/' % server.getsockname()[ 1 ] ) == 'sums'
+        url = 'http://127.0.0.1:%d/' % server.getsockname()[ 1 ]
+        assert curl( url ) == 'sums'
+        out, shown = capsys.readouterr()
+        assert len( requests ) == 2
+        # What curl says about the failed try comes first, in the words of its version.
+        assert re.fullmatch( r'.*\S.*\n%s from 127\.0\.0\.1: 4 bytes in .*\n' % re.escape( url ), shown, re.S )
+        # The workflow reads the output of --image-key.
+        assert not out
+    with pytest.raises( RuntimeError, match=r'curl: \(7\)' ):
+        curl( 'http://127.0.0.1:9/', '--retry', '0' )
+
+
+@pytest.mark.parametrize( 'answered', range( 4 ) )
+def testDeadVM( tmp_path, answered ):
+    "A test VM that dies is reported after about 5 minutes, also when it dies during the copy of its results."
+    follow = runpy.run_path( str( ROOT / 'util/test-vm' ) )[ 'follow' ]
+    ( tmp_path / 'console.log' ).touch()
+    clock, calls = [ 0 ], []
+
+    def call( *_args, timeout, **_options ):
+        calls.append( timeout )
+        if len( calls ) > answered:
+            clock[ 0 ] += timeout
+            raise TimeoutError( 'no answer' )
+        return 'active\n', '', 0
+
+    def pause( seconds ):
+        clock[ 0 ] += seconds
+
+    vm = Mock( **{ 'process.poll.return_value': None }, copyFrom=call, pexec=call )
+    with patch.dict( follow.__globals__, sleep=pause, monotonic=lambda: clock[ 0 ] ), \
+         pytest.raises( RuntimeError, match='does not answer' ):
+        follow( vm, tmp_path )
+    assert 300 < clock[ 0 ] < 400
+
+
+def testRecord( tmp_path ):
+    "A record has all output of its command while it runs, and its command ends with the run."
+    record = runpy.run_path( str( ROOT / 'util/test-vm' ) )[ 'record' ]
+    path = tmp_path / 'record.txt'
+    with ExitStack() as cleanup:
+        record( cleanup, path, 'sh', '-c', 'echo $$; echo error >&2; exec sleep 60' )
+        limit = monotonic() + 30
+        while not path.read_text().endswith( 'error\n' ):
+            assert monotonic() < limit
+            sleep( .1 )
+        process = Path( '/proc', path.read_text().split()[ 0 ] )
+        assert process.exists()
+    assert not process.exists()
+
+
+def testMirror( tmp_path, capsys ):
+    "While the suite runs, the results directory gets what the test VM has written so far."
+    follow = runpy.run_path( str( ROOT / 'util/test-vm' ) )[ 'follow' ]
+    out, results, rounds = tmp_path / 'out', tmp_path / 'results', []
+    ( out / 'checks' ).mkdir( parents=True )
+    results.mkdir()
+    ( out / 'log' ).write_text( 'first\nsec' )
+
+    def copyFrom( _source, destination, **_options ):
+        with tarfile.open( destination, 'w:gz' ) as tar:
+            tar.add( out, '.' )
+
+    def pexec( command, **_options ):
+        return 'entry\n' if 'journalctl' in command else 'active\ninstall 0 9\n' if 'is-active' in command else '', '', 0
+
+    def pause( _seconds ):
+        rounds.append( capsys.readouterr().out )
+        if len( rounds ) == 2:
+            raise KeyboardInterrupt
+        ( out / 'log' ).write_text( 'first\nsecond\nthi' )
+        ( out / 'checks/09.ts' ).write_text( '== phase' )
+
+    with patch.dict( follow.__globals__, sleep=pause ), pytest.raises( KeyboardInterrupt ):
+        follow( Mock( copyFrom=copyFrom, pexec=pexec ), results )
+    assert rounds[ 0 ].startswith( 'first\n' ) and rounds[ 1 ] == 'second\n'
+    assert ( results / 'log' ).read_text() == 'first\nsecond\nthi'
+    assert ( results / 'checks/09.ts' ).read_text() == '== phase'
+    assert ( results / 'journal.txt' ).read_text() == 'entry\nentry\n'
+
+
+def testLoad():
+    "The load record has a line with a time for each sample."
+    with subprocess.Popen( [ 'bash', ROOT / 'util/load.sh', '1' ], stdout=subprocess.PIPE, text=True ) as load:
+        lines = [ load.stdout.readline() for _ in range( 4 ) ]
+        load.terminate()
+    columns = lines[ 1 ].split()
+    assert { 'r', 'free', 'us', 'st', 'UTC' } <= set( columns )
+    more = r'load N \| waits cpu N memory N io N \| / \S+ free \| in N kB/s \| KVM N exits/s' \
+           r' \| QEMU( -|( \w+: N){2}) \| (\w+ N ){7}\n'
+    more = more.replace( 'N', r'[\d.-]+' )
+    for line in lines[ 2: ]:
+        usual, _, rest = line.partition( ' | ' )
+        # The time has two words below one heading.
+        assert len( usual.split() ) == len( columns ) + 1 and re.fullmatch( more, rest ), line
 
 
 def testCompress( tmp_path ):

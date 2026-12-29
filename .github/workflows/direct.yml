@@ -33,6 +33,8 @@ jobs:
     env:
       TREE: ${{ inputs.opt && '/opt/containernet' || github.workspace }}
       RESULTS: /tmp/results
+      # checks/lib.sh writes each line of a check there, with its time.
+      CHECK_TS: /tmp/results/checks
       MARK: ${{ inputs.fast && '-m "not slow"' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,9 +47,11 @@ jobs:
       - name: Show the machine
         timeout-minutes: 2
         run: |
+          mkdir -p "$CHECK_TS"
+          exec > >(tee "$RESULTS/machine.txt") 2>&1
           uname -a; cat /etc/os-release; nproc; free -h; df -h /
-          cat /sys/class/dmi/id/sys_vendor; lscpu | grep 'Model name'
-          grep -H . /sys/module/kvm_*/parameters/nested || echo "no nested parameter of kvm"
+          cat /sys/class/dmi/id/sys_vendor; lscpu
+          sudo grep -r . /sys/module/kvm*/parameters || echo "no parameters of kvm"
           docker version; dpkg -l | grep -E 'docker|moby|containerd' || true
           ip -br addr; ip route; ip rule
           resolvectl dns || cat /etc/resolv.conf
@@ -55,6 +59,10 @@ jobs:
           ls -ld /run/sshd || true
           systemd-detect-virt || true; cat /sys/fs/cgroup/cgroup.controllers
           ping -c 2 -W 2 "$(ip -4 route show default | awk '{ print $3; exit }')" || true
+
+      - name: Record the load
+        timeout-minutes: 1
+        run: sudo bash util/load.sh > "$RESULTS/load.txt" 2>&1 &
 
       # Exit code 75: the machine failed, not the tests. Without "test -c",
       # the shell would create a missing /dev/kvm as a plain file.
@@ -109,7 +117,6 @@ jobs:
         env:
           OPTIONS: ${{ inputs.podman && '-e containernet_engine=podman' || !inputs.fast && '-e microvm=true' || '' }}
         run: |
-          mkdir "$RESULTS"
           sudo apt-get update
           sudo apt-get install -y ansible git
           sudo ansible-playbook -i "localhost," -c local "$TREE/ansible/install.yml" $OPTIONS
@@ -122,16 +129,26 @@ jobs:
             pip install ".[test]"
           fi
 
+      # A failure here must not stop the tests.
+      - name: Record the versions of the packages
+        timeout-minutes: 1
+        continue-on-error: true
+        run: |
+          { dpkg-query -W; "$TREE/venv/bin/pip" freeze; } > "$RESULTS/packages.txt"
+
       # One step for each part: a junit file holds one part. Each part also
       # runs after a failure of the one before it. With /opt, the unit tests and
       # the example tests run in a login shell of root, the checks as the user.
+      # At the limit of a step and after a cancel, GitHub ends only the shell of
+      # the step. An interrupted pytest shows where it was and writes its results.
       - name: Unit tests
         timeout-minutes: 30
         env:
           PART: unit
           RUN_IN: &shell ${{ inputs.opt && 'sudo bash -lc' || 'bash -c' }}
         run: &part |
-          $RUN_IN '. "$0/venv/bin/activate" && cd "$0" && make testall SUITE="$1" PYTEST_ARGS="$2"' \
+          ! sudo pkill -INT -f 'bin/[p]ytest' || sleep 10
+          env --default-signal=INT $RUN_IN '. "$0/venv/bin/activate" && cd "$0" && make testall SUITE="$1" PYTEST_ARGS="$2"' \
             "$TREE" "$PART" "$MARK --junitxml=$RESULTS/$PART.xml -o junit_logging=all"
 
       - name: Example tests
@@ -151,10 +168,16 @@ jobs:
         run: *part
 
       # The junit files hold the output of each test, also of a passed one.
-      - name: Save the kernel log
-        timeout-minutes: 2
+      # Only the services that the tests use: the journal of the machine has more.
+      - name: Save the logs of the machine
+        timeout-minutes: 3
         if: &always ${{ always() && steps.install.outcome == 'success' }}
-        run: sudo dmesg > "$RESULTS/kernel.txt"
+        run: |
+          ! sudo pkill -INT -f 'bin/[p]ytest' || sleep 10
+          log='sudo journalctl -b --no-pager --utc -o short-iso-precise'
+          $log -k > "$RESULTS/kernel.txt"
+          $log _TRANSPORT=kernel + _PID=1 $(printf '+ _SYSTEMD_UNIT=%s.service ' docker containerd \
+            ovs-vswitchd ovsdb-server systemd-networkd systemd-resolved systemd-udevd) > "$RESULTS/journal.txt"
 
       - name: Upload the results
         timeout-minutes: 5

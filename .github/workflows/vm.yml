@@ -111,6 +111,15 @@ jobs:
         timeout-minutes: 300
         run: sudo venv/bin/python3 util/test-vm ${{ matrix.opt && '--opt' || '' }} ${{ matrix.system }} "$RESULTS"
 
+      # At the limit of a step and after a cancel, GitHub ends only the shell of the
+      # step. The tool runs on as root: let it collect the results and end.
+      - name: End the tool
+        if: ${{ always() && steps.install.outcome == 'success' }}
+        timeout-minutes: 3
+        run: |
+          sudo pkill -TERM -f '^[^ ]*python3 util/test-vm' || exit 0
+          timeout 150 sh -c "while pgrep -f '^[^ ]*python3 util/test-vm'; do sleep 2; done"
+
       # Also after a failed test, which says nothing about the image
       - name: Save the image
         if: ${{ always() && steps.restore.outputs.cache-primary-key && steps.restore.outputs.cache-hit != 'true' }}
