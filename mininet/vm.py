@@ -1272,7 +1272,19 @@ class CloudHypervisor( VM ):
         self._api( 'add-net', nic )
 
     def _removeNIC( self, device ):
-        self._api( 'remove-device', { 'id': device } )
+        # A CPU of the guest that sets up the device meanwhile can deadlock Cloud Hypervisor (its issue 9463).
+        try:
+            try:
+                self._api( 'pause', timeout=10 )
+            except RuntimeError:
+                # A CPU waited for the activation of a device. The next pause does that activation first.
+                self._api( 'pause', timeout=10 )
+            self._api( 'remove-device', { 'id': device } )
+        except BaseException:
+            with suppress( Exception ):  # The first error is the cause.
+                self._api( 'resume' )
+            raise
+        self._api( 'resume' )
 
     def _releaseNIC( self, device ):
         "Cloud Hypervisor releases the tap backend with the device."

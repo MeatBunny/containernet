@@ -741,7 +741,7 @@ def testAgentDeadline():
 
 
 def testRemovalRetry():
-    from unittest.mock import Mock
+    from unittest.mock import Mock, call
     vm = object.__new__( CloudHypervisor )
     vm.shell = Mock()
     vm.shell.poll.return_value = None
@@ -756,9 +756,32 @@ def testRemovalRetry():
     assert vm.taps == { 'a': 'tap1' }
     vm._net.assert_not_called()
     vm.detachNIC( 'a' )
-    vm._api.assert_called_once_with( 'remove-device', { 'id': 'nic1' } )
+    # No CPU of the guest runs during the removal.
+    assert vm._api.mock_calls == [ call( 'pause', timeout=10 ), call( 'remove-device', { 'id': 'nic1' } ), call( 'resume' ) ]
     vm._net.assert_called_once_with( 'ip', 'tuntap', 'del', 'tap1', 'mode', 'tap' )
     assert not vm.taps and not vm.removing
+
+
+def testFailedRemovalResumesGuest():
+    from unittest.mock import Mock
+    vm = object.__new__( CloudHypervisor )
+    vm._api = Mock( side_effect=[ {}, TimeoutError( 'removal' ), {} ] )
+    with pytest.raises( TimeoutError, match='removal' ):
+        vm._removeNIC( 'nic1' )
+    vm._api.assert_called_with( 'resume' )
+
+
+def testPauseRetry():
+    "After a failed pause, the CPUs of the guest wait until a second pause and its resume."
+    from unittest.mock import Mock, call
+    vm = object.__new__( CloudHypervisor )
+    vm._api = Mock( side_effect=[ RuntimeError( 'pause' ), {}, {}, {} ] )
+    vm._removeNIC( 'nic1' )
+    pause = call( 'pause', timeout=10 )
+    assert vm._api.mock_calls == [ pause, pause, call( 'remove-device', { 'id': 'nic1' } ), call( 'resume' ) ]
+    vm._api.side_effect = [ RuntimeError( name ) for name in ( 'pause', 'pause', 'resume' ) ]
+    with pytest.raises( RuntimeError, match='pause' ):
+        vm._removeNIC( 'nic1' )
 
 
 def testCleanupOwnership( tmp_path, monkeypatch ):
