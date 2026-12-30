@@ -1,11 +1,15 @@
 #!/bin/bash
 # The README playbook install left OVS active and enabled at boot, the OVS test controller stopped and disabled, the Mininet packages (iproute2, xhost, pycodestyle), the OVS test controller program (on Rocky Linux built by the playbook from the source of the installed OVS, and not again by a second run), mnexec with its version and man page, the Docker repository of docker_repo_mirror (DOCKER_REPO_MIRROR) and of the distribution rule (with -e docker_source=distribution none, docker.io and the Docker Compose of the distribution), Docker and containerd active and enabled at boot (with Podman: the Podman packages, its API socket, podman-compose of podman_compose_version and its dependencies of podman_compose_requirements from PyPI, and nothing else, in the venv /opt/podman-compose with a link on the PATH, the drop-in of containers.conf that names it as the provider of docker compose and podman compose, no other Compose program and nothing of the Docker repository), NetworkManager (if active) with the unmanaged devices of the playbook and the lab devices unmanaged; the playbook also runs from a clone with another name, refuses before it changes anything the other engine (with Docker on a distribution without Podman 5.7.0 or later for its Podman), a wrong docker_source, stand-ins of moby-engine (not on Rocky Linux) and of the Docker snap (with Podman also a regular file /usr/local/bin/podman-compose, with Docker also a Docker of another source), with Podman ignores -e docker_source=distribution, with Docker CE keeps the source docker.list of an older Docker guide with another key file and apt works, writes its own source again without it, over docker.io of the distribution installs with -e docker_source=distribution and then Docker CE again, and mn --test pingall works
 . "$CHECKS/lib.sh"
-# undo: takes back the current change of the system, also when the check ends inside it
-undo=:
+# undo: takes back the current change of the system, also when the check ends inside it. Its output
+# shows that the check still works, and the result of the check comes again as the last line.
+undo=: RESULT=
 trap 'clean_mn
-    ( eval "$undo" ) > "$CHECK_DIR/undo.log" 2>&1 ||
-        { tail -n 5 "$CHECK_DIR/undo.log"; echo "NOTE: the check did not take back its change of the system: $undo"; }' EXIT
+    if [ "$undo" != : ]; then
+        eval "$undo" 2>&1 | sed -u "s/^/way back: /"
+        [ ${PIPESTATUS[0]} = 0 ] || echo "NOTE: the check did not take back its change of the system: $undo"
+        echo "$RESULT"
+    fi' EXIT
 take_back() { eval "$undo" && undo=:; }
 
 . /etc/os-release
@@ -320,9 +324,9 @@ elif [ "$ENGINE" = docker ]; then
     }
     # The downloads of the swap end 300 seconds early, time for the way back.
     # The swap takes up to 2 minutes: do not start it without that time.
-    [ $((SECONDS + 150 + 300)) -lt "$CHECK_LIMIT" ] || fail "no time left for docker.io and the way back after $SECONDS s"
-    undo="CHECK_LIMIT=$CHECK_LIMIT docker_ce"
-    CHECK_LIMIT=$((CHECK_LIMIT - 300))
+    enough_time $((150 + 300))
+    undo="CHECK_END=$CHECK_END docker_ce"
+    CHECK_END=$((CHECK_END - 300))
     sudo systemctl stop docker docker.socket containerd
     download "$CHECK_DIR/apt-remove.log" sudo apt-get remove -y -q docker-ce docker-ce-cli containerd.io docker-compose-plugin docker-buildx-plugin docker-ce-rootless-extras ||
         { tail -n 5 "$CHECK_DIR/apt-remove.log"; fail "no removal of Docker CE"; }

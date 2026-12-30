@@ -16,11 +16,18 @@ import pytest
 
 CHECKS = os.path.dirname( os.path.abspath( __file__ ) )
 PROJECT = os.path.dirname( CHECKS )
-# Time limit of a check in seconds, and the checks that need more
+# A check ends after this many seconds without output. The checks 09, 13 and 53
+# are silent during a long build or test run, check 68 during the download of its
+# image and the boot of a guest: its number stays above its boot limit of up to
+# 1000 seconds. Check 40 prints, but one slow download needs the time, see MARGIN.
 LIMIT = 600
 LONG = { '09': 750, '13': 1600, '40': 900, '53': 1920, '68': 1200 }
+# No check runs for more seconds, also one that prints forever. One such check
+# and the others must fit in the limits of the workflows and of util/test-vm.sh.
+CAP = 2400
 SLOW = { '13', '49', '53' }
-# CHECK_LIMIT is this many seconds shorter: time to report and clean up
+# One download gets this many seconds less than the time without output, and all
+# of them end this many seconds before CAP: time to report and clean up
 MARGIN = 30
 
 
@@ -105,28 +112,56 @@ def killLeft( known ):
     return list( killed.values() )
 
 
-def run( script, limit, env, results='/tmp' ):
+def run( script, limit, env, results='/tmp', cap=CAP ):
     """Run a check in a new work directory CHECK_DIR: ( output, exit code ).
+       After limit seconds without output, or cap seconds in all, end it: exit
+       code 124 or 137, and the last line of the output is TIMEOUT with the reason.
        Its pictures and the kernel logs of its VMs go to the directory results."""
     work = tempfile.mkdtemp( prefix='check-' )
     env = dict( env, CHECK_DIR=work )
+    # An interrupt also ends the check before it ends pytest.
+    interrupts = []
+    handler = signal.signal( signal.SIGINT, lambda *args: interrupts.append( args ) )
     try:
-        proc = subprocess.Popen( [ 'timeout', '-k', '30', str( limit ), 'bash', script ],
+        start = heard = time.monotonic()
+        # timeout ends the check at the cap, also when pytest was killed. It sends TERM to its
+        # command and then to the group. In bash 5.3, a second TERM ends an EXIT trap that runs.
+        # So its command is a shell that waits for the check, which gets only the TERM to the group.
+        # uutils sends KILL only to the command: with --pdeathsig, the check ends with that shell.
+        # The shell has no error output of its own: it would print "Terminated" after the check.
+        proc = subprocess.Popen( [ 'timeout', '-k', '30', str( cap ), 'sh', '-c',
+                                   'trap : TERM; exec 2> /dev/null; (exec setpriv --pdeathsig KILL bash "$0" 2>&1); exit $?', script ],
                                  cwd=PROJECT, env=env, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  universal_newlines=True, errors='replace' )
-        # From one second before the limit, note the processes of the check.
-        # timeout signals only its process group: a process behind sudo or in
-        # another session can live on after the limit.
-        end = time.monotonic() + limit - 1
-        known, left = {}, None
+        known, left, size, reason, stop, kill = {}, None, 0, '', False, float( 'inf' )
         while True:
             try:
-                out = proc.communicate( timeout=max( end - time.monotonic(), 1 ) )[ 0 ]
+                out = proc.communicate( timeout=1 )[ 0 ]
                 break
             except subprocess.TimeoutExpired as exc:
+                now = time.monotonic()
+                if len( exc.output or b'' ) > size:
+                    size, heard = len( exc.output ), now
+                if not reason and now - start >= cap - 1:
+                    reason = 'TIMEOUT after %ds: the cap of %ds' % ( cap, cap )
+                elif not reason and ( interrupts or now - heard >= limit ):
+                    reason = 'TIMEOUT after %ds: no output for %ds' % ( now - start, limit )
+                    stop = True
+                if not reason:
+                    continue
                 if proc.poll() is None:
+                    # timeout signals only its process group: a process behind
+                    # sudo or in another session can live on. Note it before.
                     collect( known, proc.pid )
+                    if stop and kill == float( 'inf' ):
+                        kill = now + 30
+                        proc.terminate()
+                    if interrupts:
+                        # The workflows give an interrupted pytest 10 seconds for its junit file.
+                        kill = min( kill, now + 5 )
+                    if now >= kill:
+                        os.killpg( proc.pid, signal.SIGKILL )
                     continue
                 # The wrapper ended but a descendant still has the pipe.
                 known.update( holders( proc, work ) )
@@ -135,11 +170,12 @@ def run( script, limit, env, results='/tmp' ):
                 out = ( exc.output or b'' ).decode( errors='replace' )
                 out += '\n== check exited with its output still open\n'
                 break
-        rc = proc.returncode if left is None else 124
+        rc = 124 if stop or left is not None else proc.returncode
         if rc == -signal.SIGKILL:
             # timeout sends its KILL to its own process group, also to itself
             rc = 137
         if rc in ( 124, 137 ):
+            reason = reason or 'TIMEOUT by the check itself: exit code %d' % rc
             if left is None:
                 left = killLeft( known )
             if left:
@@ -154,7 +190,7 @@ def run( script, limit, env, results='/tmp' ):
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     universal_newlines=True, errors='replace',
                                     check=False )
-            out += '\n== the work files at the time limit\n' + tails.stdout
+            out += '\n== the work files at the time limit\n' + tails.stdout + '\n' + reason + '\n'
         # pytest creates the directory of its junit file only at its end.
         os.makedirs( results, exist_ok=True )
         # Not at the end, which has the reason of a failure
@@ -165,6 +201,9 @@ def run( script, limit, env, results='/tmp' ):
     finally:
         # A check can leave root-owned files in its work directory
         subprocess.run( [ 'sudo', 'rm', '-rf', work ], check=False )
+        signal.signal( signal.SIGINT, handler )
+    if interrupts:
+        raise KeyboardInterrupt
     return out, rc
 
 
@@ -173,7 +212,7 @@ def testCheck( script, pytestconfig ):
     name = os.path.basename( script )[ :-3 ]
     limit = LONG.get( name[ :2 ], LIMIT )
     env = dict( os.environ, D=PROJECT, CHECKS=CHECKS, CHECK_LIMIT=str( limit - MARGIN ),
-                OWNER='user' if os.access( PROJECT, os.W_OK ) else 'root' )
+                CHECK_END=str( CAP - MARGIN ), OWNER='user' if os.access( PROJECT, os.W_OK ) else 'root' )
     if sys.prefix != sys.base_prefix:
         # The venv of this pytest, also without an activated venv
         env.update( VIRTUAL_ENV=sys.prefix,
@@ -198,6 +237,6 @@ def testCheck( script, pytestconfig ):
     if rc == 75:
         pytest.fail( 'INFRA: ' + lastLine( out, 'INFRA:' ), pytrace=False )
     if rc in ( 124, 137 ):
-        pytest.fail( 'TIMEOUT after %ds' % limit, pytrace=False )
+        pytest.fail( 'TIMEOUT ' + lastLine( out, 'TIMEOUT' ), pytrace=False )
     pytest.fail( 'exit code %d, the end of the output:\n%s' %
                  ( rc, '\n'.join( out.splitlines()[ -5: ] ) ), pytrace=False )

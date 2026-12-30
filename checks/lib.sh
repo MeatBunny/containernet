@@ -1,11 +1,12 @@
 # Sourced by each check: . "$CHECKS/lib.sh". test_checks.py sets D (the
 # project directory), OWNER (user or root: the owner of $D),
 # CHECK_DIR (an empty work directory, removed after the check), CHECK_LIMIT
-# (the end of its downloads: 30 seconds before the time limit of the check, in
-# seconds from its start) and CHECKS (this directory). The check runs as the
-# normal user in $D with the venv active. README.md in this directory has the
-# rules.
+# (the seconds that one download gets), CHECK_END (the end of all downloads, in
+# seconds from the start of the check) and CHECKS (this directory). The check
+# runs as the normal user in $D with the venv active. README.md in this
+# directory has the rules.
 set -u
+: "${CHECK_LIMIT:=999999}" "${CHECK_END:=999999}"
 
 # CHECK_TS (optional, a test runner can set it): a directory. Each output
 # line of the check also goes to <dir>/<name>.ts with its time, after
@@ -55,7 +56,8 @@ PLAY=(sudo ansible-playbook -i "localhost," -c local)
 # DOCKER_REPO_MIRROR: docker_repo_mirror of the playbook
 DOCKER_REPO_MIRROR=${DOCKER_REPO_MIRROR:-$(sed -n 's/^ *docker_repo_mirror: *//p' ansible/install.yml)}
 pass() { echo "PASS: $*"; exit 0; }
-fail() { echo "FAIL: $*"; exit 1; }
+# RESULT: the line of fail and infra, for a trap that prints more after it
+fail() { RESULT="FAIL: $*"; echo "$RESULT"; exit 1; }
 skip() { echo "SKIP: $*"; exit 77; }
 # need <condition text> <command...>: fail with the text if the command fails.
 need() { local t=$1; shift; "$@" || fail "$t"; }
@@ -105,24 +107,50 @@ apt_helper() {
 # infra <text>: the check cannot run, the cause is outside the product (a
 # download failed). test_checks.py shows exit code 75 as INFRA, not as a
 # fault of the product.
-infra() { echo "INFRA: $*"; exit 75; }
+infra() { RESULT="INFRA: $*"; echo "$RESULT"; exit 75; }
 # dl_error <file>: print the first line with a download error. The patterns are
 # in download-errors.txt.
 dl_error() { grep -m 1 -E -f "$CHECKS/download-errors.txt" "$1"; }
+# SLOW: the seconds of the slow downloads of apt so far, each a minute or more
+# with less than 1000 kB/s, which apt also writes as 85.9 kB/s and 4984 B/s. Not
+# 0 B/s: nothing came. SLOWEST: the last one, with its server.
+SLOW=0 SLOWEST=
+# note_slow <log>: add the slow downloads in the output of apt
+note_slow() {
+    local l t from
+    from=$(grep -oE '^Get:[0-9]+ https?://[^ ]+' "$1" | tail -n 1)
+    while IFS= read -r l; do
+        t=${l##* in }; t=${t% (*}; t=${t/h /*3600+}; t=${t/min /*60+}
+        SLOW=$((SLOW + ${t%s})) SLOWEST="$l from ${from#* }"
+    done < <(grep -E '^Fetched .* in ([0-9]+h )?[0-9]+min [0-9]+s \(([1-9][0-9]{0,2}(\.[0-9])? k|[1-9][0-9,]* )B/s\)$' "$1")
+}
+# enough_time <seconds>: end the check if CHECK_END is nearer: infra if the
+# time is there without the slow downloads, else fail.
+enough_time() {
+    local missing=$((SECONDS + $1 - CHECK_END))
+    [ $missing -gt 0 ] || return 0
+    [ $missing -gt $SLOW ] || infra "a slow download left no time for the next step: $SLOWEST"
+    fail "no time left for the next step after $SECONDS s"
+}
 # download <log> <command...>: run a command that downloads, its output in <log>.
 # After a failure with a download error, wait and try again, 3 tries in all.
 # Print each try with its time and the download rate of apt. After 3 tries
 # with a download error: infra.
-# Infra also when the wait and a try as long as the longest one so far do not
-# fit before CHECK_LIMIT. CHECK_LIMIT also ends a try of a sudo command: infra
-# when apt was in a download, else return 124 or 137. No try starts after it:
-# fail. Else return the exit code of the command. A host name that does not
-# exist (NXDOMAIN) is a fault of the product, not of the network: no retry.
+# All tries together get CHECK_LIMIT seconds, and end before CHECK_END. Infra
+# also when the wait and a try as long as the longest one so far do not fit in
+# them. The limit also ends a try of a sudo command: infra when apt was in a
+# download, else return 124 or 137. See enough_time for a download that starts
+# less than 150 seconds before CHECK_END. Else return the exit code of the
+# command. A host name that does not exist (NXDOMAIN) is a fault of the product,
+# not of the network: no retry.
 download() {
-    local log=$1 try rc line h t left cmd long=0
+    local log=$1 try rc line h t left end cmd long=0
     shift
+    echo "download: $*"   # The silence of the check starts here
+    enough_time 150
+    end=$((SECONDS + CHECK_LIMIT)); [ $end -lt $CHECK_END ] || end=$CHECK_END
     for try in 1 2 3; do
-        rc=0; t=$SECONDS; left=$((${CHECK_LIMIT:-999999} - t)); cmd=("$@")
+        rc=0; t=$SECONDS; left=$((end - t)); cmd=("$@")
         [ $left -gt 0 ] || fail "no time left before the time limit for: $*"
         # timeout runs as root: a normal user cannot end the processes of root
         [[ "$*" != "sudo "[!-]* ]] || cmd=(sudo timeout -k 10 $left env "${@:2}")
@@ -141,6 +169,7 @@ download() {
         [ $rc = 0 ] || line=$(dl_error "$log")
         echo "download try $try of 3: exit code $rc after $t s${line:+: $line} ($*)"
         grep '^Fetched ' "$log"
+        note_slow "$log"
         [ -n "$line" ] || return $rc
         h=$(sed -n 's/.*Could not resolve host:* *\([A-Za-z0-9.-]*[A-Za-z0-9]\).*/\1/p' <<<"$line")
         if [ -n "$h" ] && python3 -c 'import socket, sys
@@ -152,7 +181,7 @@ sys.exit(1)' "$h"; then
         fi
         cp "$log" "$log.try$try"
         [ $try = 3 ] && break
-        [ $((SECONDS + try * 30 + long)) -lt "${CHECK_LIMIT:-999999}" ] ||
+        [ $((SECONDS + try * 30 + long)) -lt $end ] ||
             infra "download failed after $try tries, no time for one more before the time limit: $line"
         sleep $((try * 30))
     done

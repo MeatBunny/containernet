@@ -36,7 +36,7 @@ done
 out=$(
     sleep() { echo "retry delay $1"; SECONDS=$((SECONDS + $1)); }
     failed_fetch() { SECONDS=$((SECONDS + 2)); echo "Fetched 73.9 MB in 2s (37.0 MB/s)"; echo "${mirror[2]}"; return 100; }
-    CHECK_LIMIT=$((SECONDS + 40))
+    SECONDS=0 CHECK_LIMIT=40
     download "$CHECK_DIR/dl.log" failed_fetch
 ); rc=$?
 echo "$out"; echo "exit code $rc"
@@ -49,14 +49,31 @@ grep -q '^download try 2 of 3: exit code 100 after [2-9] s: ' <<< "$out" || fail
 # download of apt, not for an older download error in the log
 for x in '75 Get:5 http://archive.ubuntu.com/ubuntu resolute/universe amd64 docker.io amd64 29.1.3 [33.0 MB]' \
     '124 Unpacking docker.io (29.1.3) ...'; do
-    out=$(CHECK_LIMIT=$((SECONDS + 2)); download "$CHECK_DIR/dl.log" sudo sh -c "echo '${mirror[2]}'; echo '${x#* }'; sleep 30.303"); rc=$?
+    out=$(SECONDS=0 CHECK_LIMIT=2; download "$CHECK_DIR/dl.log" sudo sh -c "echo '${mirror[2]}'; echo '${x#* }'; sleep 30.303"); rc=$?
     echo "$out"; echo "exit code $rc"
     [ $rc = ${x%% *} ] && grep -qxF "${x#* }" <<< "$out" || fail "download does not end a try at the time limit with exit code ${x%% *} and its last line"
     ! pgrep -a -f '^sleep 30[.]303' || fail "the process of the ended try lives on"
 done
-out=$(CHECK_LIMIT=$SECONDS; download "$CHECK_DIR/dl.log" sudo touch "$CHECK_DIR/late"); rc=$?
+
+# fetch <seconds> <line>: a download of apt that takes so long, on the clock of the subshell
+fetch() { SECONDS=$((SECONDS + $1)); echo 'Get:7 http://archive.ubuntu.com/ubuntu resolute/universe amd64 docker.io amd64 29.1.3 [33.0 MB]'; echo "$2"; }
+slow='Fetched 73.9 MB in 14min 20s (85.9 kB/s)'
+# A slow download does not take the time of the next one
+out=$(SECONDS=0 CHECK_LIMIT=10; download "$CHECK_DIR/dl.log" fetch 9 "$slow" && download "$CHECK_DIR/dl.log" sudo sleep 3); rc=$?
 echo "$out"; echo "exit code $rc"
-[ $rc = 1 ] && [ ! -e "$CHECK_DIR/late" ] || fail "download starts a try after the time limit"
+[ $rc = 0 ] || fail "a slow download takes the time of the next one"
+# Near the end of the check no download starts. INFRA only if a slow download of apt used up the time.
+# apt writes a decimal below 100 kB/s, and B/s below 10 kB/s. With 0 B/s no server sent anything.
+for x in "75 860 $slow" '75 860 Fetched 384 kB in 1min 17s (4984 B/s)' '75 860 Fetched 73.9 MB in 6min 26s (191 kB/s)' \
+    '1 860 Fetched 0 B in 14min 20s (0 B/s)' '1 860 Fetched 1000 MB in 14min 20s (1163 kB/s)' \
+    '1 860 Fetched 73.9 MB in 7s (10.6 MB/s)' '1 960 Fetched 5000 kB in 1min 5s (76.9 kB/s)'; do
+    read -r want t line <<< "$x"
+    out=$(SECONDS=0 CHECK_LIMIT=900 CHECK_END=1000; download "$CHECK_DIR/dl.log" fetch "$t" "$line" && download "$CHECK_DIR/dl.log" sudo touch "$CHECK_DIR/late"); rc=$?
+    echo "$out"; echo "exit code $rc"
+    [ $rc = "$want" ] && [ ! -e "$CHECK_DIR/late" ] || fail "download near the end of the check: exit code $rc, not $want, after: $line"
+    [ $rc = 1 ] || grep -qxF "INFRA: a slow download left no time for the next step: $line from http://archive.ubuntu.com/ubuntu" <<< "$out" ||
+        fail "INFRA does not name the slow download"
+done
 
 # sudo stands for the package manager behind a dead mirror
 out=$(sleep() { :; }; sudo() { echo "${mirror[2]}"; return 100; }; apt_helper cn-no-such-package); rc=$?

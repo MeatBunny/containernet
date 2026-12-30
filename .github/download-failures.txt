@@ -23,8 +23,9 @@ ERROR: [^ ]+: failed to extract [^ ]+: Connection aborted$
 # apt-get, also in a task of Ansible: the status, or a file that is not the one of the index
 (fatal: .*)?[EW]: Failed to fetch https?://[^ ]+ +(429|5[0-9][0-9]|File has unexpected size|Hash Sum mismatch)\b
 # download of checks/lib.sh: at the time limit, apt was in a file after the first one, so the server had sent
-# others. apt itself gives up after 30 seconds without data.
+# others. apt itself gives up after 30 seconds without data. Or a slow download took the time of the next step.
 Failed: INFRA: a download did not end before the time limit: Get:([2-9]|[1-9][0-9]+) https?://
+Failed: INFRA: a slow download left no time for the next step: Fetched [^(]+ \(([1-9][0-9]{0,2}(\.[0-9])? k|[1-9][0-9,]* )B/s\) from https?://
 # pip, for a package: the status, or a cut file, since pip 25.2 with the number of tries. The first number in the brackets is what came.
 ERROR: HTTP error (429|5[0-9][0-9]) while getting |ERROR: Could not install packages due to an OSError: .*too many (429|5[0-9][0-9]) error responses
 × Download failed (after [0-9]+ attempts )?because not enough bytes were received \([^0]

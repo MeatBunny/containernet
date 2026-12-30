@@ -599,6 +599,17 @@ def testDownloadErrors( tmp_path, code, line ):
     ( 1, 'a download did not end before the time limit: Get:14 http://10.0.0.2/ubuntu resolute/main amd64 curl amd64 8 [9 kB]' ),
     ( 1, 'a download did not end before the time limit: Get:14 http://localhost/ubuntu resolute/main amd64 curl amd64 8 [9 kB]' ),
     ( 1, "the output was 'INFRA: a download did not end before the time limit: Get:14 http://archive.ubuntu.com/ubuntu'" ),
+    # A slow download of apt used up the time of the check.
+    ( 75, 'a slow download left no time for the next step: Fetched 73.9 MB in 6min 17s (196 kB/s) from '
+          'http://archive.ubuntu.com/ubuntu' ),
+    # The forms of apt below 100 kB/s and below 10 kB/s, the second also in a locale with a separator
+    ( 75, 'a slow download left no time for the next step: Fetched 6498 kB in 1min 23s (78.6 kB/s) from http://archive.ubuntu.com/ubuntu' ),
+    ( 75, 'a slow download left no time for the next step: Fetched 384 kB in 1min 17s (4984 B/s) from http://archive.ubuntu.com/ubuntu' ),
+    ( 75, 'a slow download left no time for the next step: Fetched 384 kB in 1min 17s (4,984 B/s) from http://archive.ubuntu.com/ubuntu' ),
+    ( 1, 'a slow download left no time for the next step: Fetched 0 B in 1min 0s (0 B/s) from http://archive.ubuntu.com/ubuntu' ),
+    ( 1, 'a slow download left no time for the next step: Fetched 73.9 MB in 1min 1s (1211 kB/s) from http://archive.ubuntu.com/ubuntu' ),
+    ( 1, 'a slow download left no time for the next step: Fetched 73.9 MB in 6min 17s (196 kB/s) from http://10.0.0.2/ubuntu' ),
+    ( 1, 'a slow download left no time for the next step: Fetched 73.9 MB in 7s (10.6 MB/s) from http://archive.ubuntu.com/ubuntu' ),
     ( 1, 'the helper packages curl do not install' ) ] )
 def testInfra( tmp_path, code, reason ):
     "A check that ended with exit code 75 needs the same proof: its last try, and not the output of the tries before it."
