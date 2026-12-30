@@ -3,10 +3,16 @@ FROM openwrt/rootfs:x86-64-25.12.6@sha256:14401c04218c2e0da0448f099710ada2460636
 
 # Enable services offline. The guest starts them at boot.
 # Guest commands and atomic uploads need GNU timeout, ln and mv.
+# apk does not repeat a download that was cut. A new apk add installs the rest,
+# and without --no-cache it keeps the package indexes that came.
 RUN mkdir -p /var/lock && \
-    IPKG_INSTROOT=/ apk add --preserve-env --no-cache luci qemu-ga kmod-vsock-virtio \
-        kmod-fs-vfat kmod-nls-cp437 kmod-nls-iso8859-1 \
-        coreutils-timeout coreutils-ln coreutils-mv && \
+    for wait in 10 20 30 30 no; do \
+        IPKG_INSTROOT=/ apk add --preserve-env luci qemu-ga kmod-vsock-virtio \
+            kmod-fs-vfat kmod-nls-cp437 kmod-nls-iso8859-1 \
+            coreutils-timeout coreutils-ln coreutils-mv && break; \
+        [ $wait != no ] || exit 1; \
+        echo "apk add failed. Next try in $wait s"; sleep $wait; \
+    done && rm -r /var/cache/apk && \
     /etc/init.d/qemu-ga enabled
 COPY openwrt/99-inetbox /etc/uci-defaults/99-inetbox
 COPY openwrt/qemu-ga.conf /etc/qemu/qemu-ga.conf

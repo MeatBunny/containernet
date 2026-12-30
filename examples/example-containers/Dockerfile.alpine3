@@ -1,11 +1,16 @@
 FROM alpine:latest
 
-RUN apk add --update --no-cache \
-	bash \
-	tcpdump \
-	iperf \
-	busybox-extras \
-	iproute2 \
-	iputils
+# apk does not repeat a download that was cut
+RUN for wait in 10 30 no; do \
+	apk add --update --no-cache \
+		bash \
+		tcpdump \
+		iperf \
+		busybox-extras \
+		iproute2 \
+		iputils && break; \
+	[ $wait != no ] || exit 1; \
+	echo "apk add failed. Next try in $wait s"; sleep $wait; \
+done
 
 CMD /bin/bash

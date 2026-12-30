@@ -19,5 +19,9 @@ WORKDIR /app
 # Copy the current directory contents into the container at /app
 COPY . /app
 
-RUN pip install --upgrade pip
-RUN pip install -r requirements.txt
+# pip does not repeat the download of an index page that was cut
+RUN for wait in 10 30 no; do \
+        pip install --upgrade pip && pip install -r requirements.txt && break; \
+        [ $wait != no ] || exit 1; \
+        echo "pip install failed. Next try in $wait s"; sleep $wait; \
+    done
