@@ -42,9 +42,10 @@ EXAMPLES = [
 def testSmoke( cmd, dialogue ):
     # The volume example mounts /home/user/vol1 of the host
     hadHomeUser = os.path.exists( '/home/user' )
+    out = io.StringIO()
     try:
         p = pexpect.spawn( cmd, timeout=300, encoding='utf-8' )
-        p.logfile_read = out = io.StringIO()
+        p.logfile_read = out
         p.expect( PROMPT )
         for line, answer in dialogue:
             p.sendline( line )
@@ -57,6 +58,7 @@ def testSmoke( cmd, dialogue ):
         assert not re.findall( r'.*Stopping network\S.*', out.getvalue() )
         assert 'has no interfaces' not in out.getvalue()
     finally:
+        print( out.getvalue() )
         if not hadHomeUser:
             shutil.rmtree( '/home/user', ignore_errors=True )
 

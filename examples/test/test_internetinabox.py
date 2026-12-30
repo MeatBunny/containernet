@@ -1830,6 +1830,7 @@ class testInternetinabox( unittest.TestCase ):
             sys.executable, [ os.path.join( SRC, 'internetinabox.py' ) ],
             cwd=os.path.dirname( os.path.abspath( SRC ) ), encoding='utf-8',
             timeout=600 )
+        p.logfile_read = sys.stdout
         bridges = [ b for _, b, _ in LIBVIRT ]
         p.expect( 'The lab makes the plain Linux bridges %s. With --libvirt, '
                   'it makes libvirt networks for VMs.' % ', '.join( bridges ) )
@@ -2006,6 +2007,7 @@ class testInternetinabox( unittest.TestCase ):
                               '--sealed' ],
             cwd=os.path.dirname( os.path.abspath( SRC ) ), encoding='utf-8',
             timeout=600 )
+        p.logfile_read = sys.stdout
         p.expect( '--sealed: the lab has no path to the real internet' )
         p.expect( 'containernet>' )
         print( 'start of the sealed lab: %.0f s' % ( time.time() - start ) )
@@ -2212,6 +2214,7 @@ class testInternetinabox( unittest.TestCase ):
                                   '--libvirt' ],
                 env=dict( os.environ, PATH=tmp + ':' + os.environ[ 'PATH' ] ),
                 encoding='utf-8', timeout=600 )
+            p.logfile_read = sys.stdout
             p.expect( 'the lab makes the libvirt networks' )
             return p
 
