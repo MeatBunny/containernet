@@ -86,6 +86,7 @@ doc/internetinabox.md is the guide.
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -107,7 +108,7 @@ from urllib.request import urlopen
 import docker
 from mininet.cli import CLI
 from mininet.link import Intf, TCLink
-from mininet.log import info, setLogLevel
+from mininet.log import info, setLogLevel, warn
 from mininet.net import Containernet
 from mininet.node import Node, OVSBridge
 from mininet.nodelib import NAT, LinuxRouter
@@ -1126,11 +1127,11 @@ def configure( net ):
                       "-e 's/^isisd=no/isisd=yes/' /etc/frr/daemons" )
         info( node.cmd( '/usr/lib/frr/frrinit.sh start' ) )
 
-    waitForLease( net[ 'homepc' ] )
+    waitForLease( net[ 'homepc' ], net[ 'homegw' ] )
 
 
-def waitForLease( pc ):
-    "Wait for the home PC's lease before presenting the CLI."
+def waitForLease( pc, gateway ):
+    "Wait for the home PC's lease from gateway before presenting the CLI."
     try:
         _, detail, status = pc.pexec(
             [ 'sh', '-c', 'until ip -4 addr show dev homepc-eth0 | '
@@ -1141,6 +1142,12 @@ def waitForLease( pc ):
         detail = detail or 'Lease probe exited with status %d' % status
     except subprocess.TimeoutExpired:
         detail = pc.cmd( 'cat /var/log/dhcpcd.log' )
+        try:
+            gateway._showGuest()
+            detail += '\nThe state of OpenWrt:\n' + gateway.cmd(
+                'ip addr; ps w; logread -l 60' )
+        except Exception as exc:  # The missing lease is the error to show.
+            detail += '\nCannot show the state of OpenWrt: %r' % exc
     raise RuntimeError( 'OpenWrt did not give homepc its lease:\n' + detail )
 
 
@@ -1255,10 +1262,19 @@ def openwrt( src ):
             out.mkdir()
             url = ( 'https://downloads.openwrt.org/releases/{0}/targets/x86/64/'
                     'openwrt-{0}-x86-64-generic-kernel.bin'.format( OPENWRT ) )
-            with urlopen( url, timeout=60 ) as response:
-                kernel = response.read( 16 * 1024 * 1024 )
-            if hashlib.sha256( kernel ).hexdigest() != KERNEL_SHA256:
-                raise ValueError( 'OpenWrt kernel checksum mismatch' )
+            for wait in 10, 30, None:
+                try:
+                    with urlopen( url, timeout=60 ) as response:
+                        kernel = response.read( 16 * 1024 * 1024 )
+                    # read() returns the first part of a cut download without an error
+                    if hashlib.sha256( kernel ).hexdigest() != KERNEL_SHA256:
+                        raise ValueError( 'OpenWrt kernel checksum mismatch' )
+                    break
+                except ( OSError, ValueError, http.client.HTTPException ) as exc:
+                    if wait is None:
+                        raise
+                    warn( '*** Download of %s failed: %s. Next try in %d s\n' % ( url, exc, wait ) )
+                    time.sleep( wait )
             ( out / 'kernel.bin' ).write_bytes( kernel )
             tag = 'containernet_example:openwrt'
             subprocess.check_call( [ 'docker', 'build', '-f', recipe, '-t', tag, context ] )

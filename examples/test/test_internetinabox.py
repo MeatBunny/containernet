@@ -8,6 +8,8 @@ the host must be the same before, during and after the lab.
 
 import glob
 import hashlib
+import http.client
+import io
 import json
 import os
 import re
@@ -22,7 +24,7 @@ import unittest
 from contextlib import ExitStack, contextmanager
 from ipaddress import ip_address, ip_interface, ip_network
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import pexpect
 import pytest
@@ -36,7 +38,7 @@ from mininet.examples.internetinabox import ( APP, CGN, CLASSE, CONSOLE,
                                              hop, image, podman, seal,
                                              segments, stop )
 from mininet.node import Docker
-from mininet.vm import MicroVM, writeFatDisk
+from mininet.vm import MicroVM, VM, writeFatDisk
 from mininet.nodelib import LinuxRouter
 from mininet.util import numCores, quietRun
 from test_vmnet import DHCP, inVm, outside, sh, vm
@@ -680,15 +682,24 @@ def testTeardownErrors( tmp_path, monkeypatch, program ):
 
 
 def testLeaseProbeFailure():
-    pc = Mock()
+    pc, gateway = Mock(), Mock()
     pc.pexec.return_value = ( '', 'container stopped', 1 )
     pc.cmd.return_value = ''
     with pytest.raises( RuntimeError, match='container stopped' ):
-        box.waitForLease( pc )
+        box.waitForLease( pc, gateway )
+    gateway._showGuest.assert_not_called()
     pc.pexec.side_effect = subprocess.TimeoutExpired( 'probe', 60 )
     pc.cmd.return_value = 'no lease'
-    with pytest.raises( RuntimeError, match='no lease' ):
-        box.waitForLease( pc )
+    gateway.cmd.side_effect = [ 'no dnsmasq', TimeoutError( 'no agent' ), ValueError( 'broken answer' ) ]
+    for state in 'no dnsmasq', 'no agent', 'broken answer':
+        with pytest.raises( RuntimeError, match='(?s)no lease.*' + state ):
+            box.waitForLease( pc, gateway )
+    assert gateway._showGuest.call_count == 3
+    # The gateway is already gone.
+    gateway = Mock( cgroupPath=None, process=None )
+    gateway._showGuest = lambda: VM._showGuest( gateway )
+    with pytest.raises( RuntimeError, match='(?s)its lease.*no lease.*OpenWrt: TypeError' ):
+        box.waitForLease( pc, gateway )
 
 
 def testDockerMarker( tmp_path ):
@@ -702,6 +713,23 @@ def testDockerMarker( tmp_path ):
         with pytest.raises( RuntimeError, match='dockerenv' ):
             box.removeDockerMarker( disk )
     box.removeDockerMarker( disk )
+
+
+def testKernelDownload( tmp_path ):
+    "A failed download gets two more tries, then its error ends the start."
+    tries = [ http.client.IncompleteRead( b'ker' ), ConnectionResetError( 'reset' ), io.BytesIO( b'kernel' ) ]
+    with ( patch.object( box, 'ROOTS', tmp_path ),
+           patch.object( box, 'KERNEL_SHA256', hashlib.sha256( b'kernel' ).hexdigest() ),
+           patch.object( box, 'podman', return_value=True ),
+           patch.object( subprocess, 'check_call' ),
+           patch.object( time, 'sleep' ) as sleep ):
+        with patch.object( box, 'urlopen', side_effect=lambda *_, **__: io.BytesIO( b'ker' ) ):
+            with pytest.raises( ValueError, match='checksum mismatch' ):
+                box.openwrt( SRC )
+        assert sleep.mock_calls == [ call( 10 ), call( 30 ) ]
+        with patch.object( box, 'urlopen', side_effect=tries ):
+            assert box.openwrt( SRC )[ 'kernel' ].read_bytes() == b'kernel'
+        assert sleep.call_count == 4
 
 
 @pytest.mark.slow

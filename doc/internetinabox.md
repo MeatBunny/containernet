@@ -384,6 +384,8 @@ The example converts a container image to a disk and boots it with the matching 
 3. [`util/prepare-microvm`](../util/prepare-microvm) streams the filesystem of the stopped container into a sparse 104 MiB ext4 disk. The example removes Docker's `/.dockerenv` marker and checks that it is gone before caching the disk so that OpenWrt mounts `/proc` and `/sys` at boot.
 4. The lab verifies the downloaded kernel against its SHA-256 digest and passes the disk and kernel to `net.addMicroVM()` with `image=` and `kernel=`. This lets OpenWrt start its own init system and manage both interfaces.
 
+If the download of the packages or of the kernel fails, the example prints the error, waits for 10 to 30 seconds and tries again: up to four times for the packages, up to two times for the kernel.
+
 The lab caches the disk and kernel under `/var/cache/internetinabox`. Changes to the build recipe, kernel, agent configuration or seed reader select a new cache directory. Changing lab addresses reuses the same base disk.
 
 Each start uses [`writeFatDisk()`](vm-integration.md#seed-disks-for-direct-boot) to put the network configuration and a UCI batch for the hostname, DHCP and DNS on a separate disk. The lab passes it to `addMicroVM(seed=...)`. These files come from the trusted lab script and OpenWrt applies them as root.
