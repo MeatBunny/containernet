@@ -35,6 +35,8 @@ jobs:
       RESULTS: /tmp/results
       # checks/lib.sh writes each line of a check there, with its time.
       CHECK_TS: /tmp/results/checks
+      # Google's mirror of Docker Hub, also for check 70
+      REGISTRY_MIRROR: https://mirror.gcr.io
       MARK: ${{ inputs.fast && '-m "not slow"' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -109,6 +111,11 @@ jobs:
           # Fail if a server has no priority: the Azure mirror may not be the last.
           ! grep -q azure $list || ! grep http $list | grep -v priority:
 
+      # Docker Hub limits the pulls without a login, and root, who pulls for the tests, has none.
+      - name: Pull from the mirror of Docker Hub first
+        timeout-minutes: 2
+        run: sudo python3 util/registry-mirror "$REGISTRY_MIRROR"
+
       # The commands of README-beta.md. The package lists of the machine can
       # be old, so apt-get update comes first.
       - name: Install
@@ -130,11 +137,12 @@ jobs:
           fi
 
       # A failure here must not stop the tests.
-      - name: Record the versions of the packages
+      - name: Record the versions of the packages and the registry
         timeout-minutes: 1
         continue-on-error: true
         run: |
           { dpkg-query -W; "$TREE/venv/bin/pip" freeze; } > "$RESULTS/packages.txt"
+          sudo python3 util/registry-mirror > "$RESULTS/registry.txt"
 
       # One step for each part: a junit file holds one part. Each part also
       # runs after a failure of the one before it. With /opt, the unit tests and

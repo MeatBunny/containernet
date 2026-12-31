@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Let Docker and Podman on this machine pull the images of Docker Hub from a mirror first.
+
+Without a URL, show the mirror that the engine uses and who has a login to Docker Hub.
+Run it with sudo, before or after the install of the engine.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+
+PODMAN = '''[[registry]]
+prefix = "docker.io"
+location = "docker.io"
+'''
+PODMAN_MIRROR = '''[[registry.mirror]]
+location = "%s"
+'''
+# The seconds of the record: an engine that hangs must not hold the run.
+LIMIT = 30
+# The tests pull as root. Only whether a login is there: the file holds its password.
+SHOW = '''case $(docker --version 2> /dev/null) in
+    podman*) mirrors=.Registries user='docker login --get-login docker.io' ;;
+    *) mirrors=.RegistryConfig.Mirrors user='docker info | sed -n "s/^ *Username: *//p"' ;;
+esac
+echo "registries of the engine: $(docker info --format "{{json $mirrors}}" 2>&1)"
+login='file=${DOCKER_CONFIG:-$HOME/.docker}/config.json
+    grep -qs "docker[.]io" "$file" && state=present || state=absent
+    echo "$(id -un): a login to Docker Hub in $file is $state, user name: $({ '$user'; } 2> /dev/null | grep . || echo none)"'
+sh -c "$login"
+[ -z "$SUDO_USER" ] || sudo -Hu "$SUDO_USER" sh -c "$login"'''
+
+
+def replace( path, text ):
+    "Write the whole file or nothing. A link stays, and a file keeps its mode."
+    path = path.resolve()
+    path.parent.mkdir( parents=True, exist_ok=True )
+    new = path.with_name( path.name + '.new' )
+    new.touch()
+    if path.exists():
+        shutil.copystat( path, new )
+    new.write_text( text )
+    new.replace( path )
+
+
+def setMirror( url, etc=Path( '/etc' ) ):
+    "Put it first for both engines. Each one asks the other mirrors, then Docker Hub, when it has no answer."
+    docker = etc / 'docker/daemon.json'
+    podman = etc / 'containers/registries.conf.d/60-docker-hub-mirror.conf'
+    try:
+        config = json.loads( docker.read_text() ) if docker.exists() else {}
+        others = [ mirror for mirror in config.get( 'registry-mirrors', [] ) if mirror.rstrip( '/' ) != url ]
+    except ( ValueError, AttributeError ) as exc:
+        sys.exit( 'registry-mirror: %s holds no JSON object, nothing is changed: %s' % ( docker, exc ) )
+    config[ 'registry-mirrors' ] = [ url, *others ]
+    host = url.partition( '://' )[ 2 ]
+    old = re.findall( r'^\[\[registry\.mirror]]\nlocation = "(.*)"$', podman.read_text(), re.M ) if podman.exists() else []
+    replace( docker, json.dumps( config, indent=4 ) + '\n' )
+    replace( podman, PODMAN + ''.join( PODMAN_MIRROR % mirror for mirror in dict.fromkeys( [ host, *old ] ) ) )
+
+
+def main():
+    parser = argparse.ArgumentParser( description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter )
+    parser.add_argument( 'url', nargs='?', help='for example https://mirror.gcr.io' )
+    url = parser.parse_args().url
+    if url is None:
+        if subprocess.run( [ 'timeout', '-k', '5', str( LIMIT ), 'sh', '-c', SHOW ], check=False ).returncode:
+            sys.exit( 'registry-mirror: the record failed or did not end in %d s' % LIMIT )
+        return
+    if not re.fullmatch( r'https://[\w.-]+(:\d+)?', url, re.A ):
+        parser.error( 'the URL of the mirror is not https://host or https://host:port' )
+    if os.geteuid():
+        sys.exit( 'registry-mirror: only root can set the mirror, run it with sudo' )
+    setMirror( url )
+    if not shutil.which( 'systemctl' ):
+        print( 'The mirror is set. There is no systemctl, so the engine is not restarted.' )
+        return
+    # An engine that does not run reads the files at its start.
+    for unit in 'docker', 'podman':
+        if not subprocess.run( [ 'systemctl', 'is-active', '--quiet', unit ], check=False ).returncode:
+            subprocess.run( [ 'systemctl', 'restart', unit ], check=True )
+
+
+if __name__ == '__main__':
+    main()

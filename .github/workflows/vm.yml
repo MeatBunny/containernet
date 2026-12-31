@@ -39,6 +39,8 @@ jobs:
     timeout-minutes: 355
     env:
       RESULTS: /tmp/results
+      # Google's mirror of Docker Hub, for this machine and the VM
+      REGISTRY_MIRROR: https://mirror.gcr.io
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
@@ -73,6 +75,11 @@ jobs:
           cat $list
           # Fail if a server has no priority: the Azure mirror may not be the last.
           ! grep -q azure $list || ! grep http $list | grep -v priority:
+
+      # Docker Hub limits the pulls without a login, and root, who pulls for the tests, has none.
+      - name: Pull from the mirror of Docker Hub first
+        timeout-minutes: 2
+        run: sudo python3 util/registry-mirror "$REGISTRY_MIRROR"
 
       # The commands of README-beta.md, and the packages of checks/README.md
       - name: Install
@@ -109,7 +116,9 @@ jobs:
       # The command of checks/README.md
       - name: Run the suite in the VM
         timeout-minutes: 300
-        run: sudo venv/bin/python3 util/test-vm ${{ matrix.opt && '--opt' || '' }} ${{ matrix.system }} "$RESULTS"
+        run: >-
+          sudo venv/bin/python3 util/test-vm --registry-mirror "$REGISTRY_MIRROR"
+          ${{ matrix.opt && '--opt' || '' }} ${{ matrix.system }} "$RESULTS"
 
       # At the limit of a step and after a cancel, GitHub ends only the shell of the
       # step. The tool runs on as root: let it collect the results and end.

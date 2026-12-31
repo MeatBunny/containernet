@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 from threading import Thread
 from time import monotonic, sleep
 from unittest.mock import Mock, call, patch
@@ -307,6 +308,67 @@ def testStoredImage( tmp_path, whole ):
     with patch.dict( run.__globals__, fakes ), pytest.raises( RuntimeError, match='boot' if whole else 'download' ):
         run( 'ubuntu26.04-desktop', tmp_path, tmp_path, Mock(), [] )
     assert stored.exists() == whole
+
+
+def testRegistryMirror( tmp_path ):
+    "util/registry-mirror puts the mirror first for Docker and Podman and keeps the other settings of Docker."
+    setMirror = runpy.run_path( str( ROOT / 'util/registry-mirror' ) )[ 'setMirror' ]
+    docker = tmp_path / 'docker/daemon.json'
+    podman = tmp_path / 'containers/registries.conf.d/60-docker-hub-mirror.conf'
+    # The first time, no engine is installed.
+    setMirror( 'https://old.example', tmp_path )
+    assert json.loads( docker.read_text() ) == { 'registry-mirrors': [ 'https://old.example' ] }
+    # A link stays a link, and its file keeps its mode.
+    target = tmp_path / 'target.json'
+    target.write_text( '{ "cgroup-parent": "/actions_job", "registry-mirrors": [ "https://old.example/" ] }' )
+    target.chmod( 0o600 )
+    docker.unlink()
+    docker.symlink_to( target )
+    for _again in range( 2 ):
+        setMirror( 'https://mirror.example', tmp_path )
+        assert json.loads( target.read_text() ) == { 'cgroup-parent': '/actions_job', 'registry-mirrors': [
+            'https://mirror.example', 'https://old.example/' ] }
+        assert tomllib.loads( podman.read_text() ) == { 'registry': [ {
+            'prefix': 'docker.io', 'location': 'docker.io',
+            'mirror': [ { 'location': 'mirror.example' }, { 'location': 'old.example' } ] } ] }
+    assert docker.is_symlink() and target.stat().st_mode & 0o777 == 0o600
+    for broken in '', '{', '[]':
+        target.write_text( broken )
+        with pytest.raises( SystemExit, match='daemon.json' ):
+            setMirror( 'https://mirror.example', tmp_path )
+        assert target.read_text() == broken
+
+
+def testMirrorArguments( capsys ):
+    "util/registry-mirror refuses a wrong URL and a normal user, and needs no systemd."
+    main = runpy.run_path( str( ROOT / 'util/registry-mirror' ) )[ 'main' ]
+    setMirror, run, url = Mock(), Mock(), 'https://mirror.example:5000'
+    with patch.dict( main.__globals__, setMirror=setMirror ), patch( 'subprocess.run', run ), \
+         patch( 'shutil.which', return_value=None ), patch( 'os.geteuid', return_value=0 ) as user:
+        for wrong in 'http://mirror.example', url + '/v2', url + "'", 'https://', url + '\n':
+            with patch( 'sys.argv', [ 'registry-mirror', wrong ] ), pytest.raises( SystemExit ):
+                main()
+        with patch( 'sys.argv', [ 'registry-mirror', url ] ):
+            user.return_value = 1000
+            with pytest.raises( SystemExit, match='root' ):
+                main()
+            setMirror.assert_not_called()
+            user.return_value = 0
+            main()
+    setMirror.assert_called_once_with( url )
+    run.assert_not_called()
+    assert 'not restarted' in capsys.readouterr().out
+
+
+def testHangingEngine( tmp_path ):
+    "The record of the registry ends when the engine does not answer."
+    main = runpy.run_path( str( ROOT / 'util/registry-mirror' ) )[ 'main' ]
+    ( tmp_path / 'docker' ).write_text( '#!/bin/sh\nsleep 20\n' )
+    ( tmp_path / 'docker' ).chmod( 0o755 )
+    with patch.dict( main.__globals__, LIMIT=1 ), patch( 'sys.argv', [ 'registry-mirror' ] ), \
+         patch.dict( 'os.environ', PATH='%s:%s' % ( tmp_path, os.environ[ 'PATH' ] ) ), \
+         pytest.raises( SystemExit, match='did not end in 1 s' ):
+        main()
 
 
 def testMissingKVM( tmp_path ):

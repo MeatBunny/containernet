@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -132,6 +133,7 @@ cd /home/tester
 runuser -u tester -- sh -ec 'mkdir out; touch out/log out/status'
 runuser -u {owner} -- tar xzf /tmp/containernet.tar.gz -C {parent}
 systemd-run --unit=test-vm --uid=tester --working-directory=/home/tester --setenv=LANG=C.UTF-8 \\
+    --setenv=REGISTRY_MIRROR={mirror} \\
     $context bash {parent}/containernet/util/test-vm.sh {parent}/containernet'''
 KEPT = '''KEPT: the lab and the test VM run on.
 Command as root in the test VM: sudo venv/bin/mn --timeout 3600 --cmd 'vm1 <command>'
@@ -435,7 +437,7 @@ def hold( net, results, errors, _type, ended, _traceback ):
     serve( CLI( net, script='/dev/null' ) )
 
 
-def run( system, results, work, cleanup, errors, opt=False, keep=False ):
+def run( system, results, work, cleanup, errors, opt=False, keep=False, mirror='' ):
     "Go through the stages. cleanup gets what has to follow, also after a failure."
     stage( results, 'download' )
     source, stored = SYSTEMS[ system ], IMAGES / ( system + '.qcow2' )
@@ -501,7 +503,7 @@ def run( system, results, work, cleanup, errors, opt=False, keep=False ):
                     check=True )
     vm.copyTo( archive, '/tmp/containernet.tar.gz' )
     owner, parent = ( 'root', '/opt' ) if opt else ( 'tester', HOME )
-    guest( vm, PREPARE.format( owner=owner, parent=parent, context=CONTEXT ), timeout=600 )
+    guest( vm, PREPARE.format( owner=owner, parent=parent, context=CONTEXT, mirror=shlex.quote( mirror ) ), timeout=600 )
     codes = follow( vm, results )
     if codes.get( 'install' ) != 0:
         raise RuntimeError( 'exit code %s: %s' % ( codes.get( 'install', 'missing' ),
@@ -517,6 +519,8 @@ def main():
     parser.add_argument( '--opt', action='store_true',
                          help='install as root in /opt/containernet, not in a home directory' )
     parser.add_argument( '--keep', action='store_true', help='after a failure, leave the test VM running' )
+    parser.add_argument( '--registry-mirror', metavar='URL', default='',
+                         help='let the test VM pull the images of Docker Hub from this mirror first' )
     parser.add_argument( '--image-key', action='store_true',
                          help='only print the key under which a cache can store the image of an Ubuntu desktop' )
     parser.add_argument( 'system', choices=SYSTEMS )
@@ -527,6 +531,8 @@ def main():
         return
     if not args.results:
         parser.error( 'the directory for the results is missing' )
+    if args.registry_mirror and not re.fullmatch( r'https://[\w.-]+(:\d+)?', args.registry_mirror, re.A ):
+        parser.error( 'the URL of the mirror is not https://host or https://host:port' )
     results = args.results.resolve()
     if results.exists():
         parser.error( '%s exists' % results )
@@ -537,10 +543,12 @@ def main():
     # Not in /tmp, which can be in memory
     with TemporaryDirectory( dir='/var/tmp' ) as work, ExitStack() as cleanup:
         with ( results / 'machine.txt' ).open( 'w' ) as facts:
-            subprocess.run( FACTS + '\n' + PACKAGES, shell=True, stdout=facts, stderr=facts, check=False )
+            subprocess.run( '\n'.join( ( FACTS, PACKAGES, 'python3 util/registry-mirror' ) ), shell=True, cwd=ROOT,
+                            stdout=facts, stderr=facts, check=False )
         record( cleanup, results / 'machine-load.txt', 'bash', ROOT / 'util/load.sh' )
         record( cleanup, results / 'machine-kernel.txt', *JOURNAL.split(), '-kf', '--no-tail' )
-        attempt( errors, run, args.system, results, Path( work ), cleanup, errors, args.opt, args.keep )
+        attempt( errors, run, args.system, results, Path( work ), cleanup, errors, args.opt, args.keep,
+                 args.registry_mirror )
     if errors:
         report( results, errors )
         sys.exit( 1 )

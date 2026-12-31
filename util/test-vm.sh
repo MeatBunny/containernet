@@ -45,7 +45,9 @@ if command -v dnf; then
 else
     ansible='sudo apt-get update; sudo apt-get install -y ansible git' option=microvm=true rules= packages='dpkg-query -W'
 fi
+mirror=${REGISTRY_MIRROR:+"sudo python3 $tree/util/registry-mirror '$REGISTRY_MIRROR'"}
 step install 40m "
+    $mirror
     $ansible
     sudo ansible-playbook -i localhost, -c local $tree/ansible/install.yml -e $option
     $rules
@@ -56,6 +58,7 @@ step install 40m "
         source venv/bin/activate
         pip install \".[test]\"'" || exit
 { $packages; "$tree/venv/bin/pip" freeze; } > out/packages.txt 2>&1
+sudo python3 "$tree/util/registry-mirror" > out/registry.txt 2>&1
 # Each part also runs after a failure of the one before it.
 suite unit 45m
 suite examples 60m

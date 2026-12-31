@@ -42,6 +42,8 @@ sudo venv/bin/python3 util/test-vm debian13-server /tmp/results
 
 The clone is in the home directory of a normal user. With the option `--opt`, as in `util/test-vm --opt debian13-server /tmp/results`, it is in `/opt/containernet` and root owns it. Then root installs Containernet and runs the unit tests and the example tests in a login shell. The checks still run as the user.
 
+With `--registry-mirror URL`, for example `--registry-mirror https://mirror.gcr.io`, Docker or Podman in the VM pulls the images of Docker Hub from this mirror first, and from Docker Hub when the mirror fails. `sudo python3 util/registry-mirror URL` sets the same on any machine. A mirror that is already in `daemon.json`, or that an earlier call set, stays after the new one. The checks get the URL as `REGISTRY_MIRROR`, and check 70 fails when the engine does not use it.
+
 The machine needs an installed Containernet, KVM with nested virtualization, 4 CPUs, 10 GB of free memory, 40 GB of free disk space and a route to the Internet. A run takes a few hours. On GitHub, `.github/workflows/vm.yml` runs the command each night for each system, with and without `--opt` (the desktops only without it). When no failure of a run is one of the code, the failed jobs run again once, see [Failed jobs on GitHub](#failed-jobs-on-github).
 
 The tool downloads the newest image or ISO and compares it with the checksum file of the publisher. For an Ubuntu desktop, it runs the installer in a VM first and keeps the installed system in `/var/lib/containernet/images/<system>.qcow2`. The next runs start from this file, without a download. Delete the file to install a newer release.
@@ -75,13 +77,14 @@ The first failure ends the run with exit code 1 and the last line `FAILED <stage
 | `journal.txt` | The whole journal of the VM |
 | `system.txt`, `machine.txt` | The system, the CPU, the options of KVM, the memory and its huge pages, the disk, the clock and the network of the VM and of the machine. `machine.txt` also has the packages |
 | `packages.txt` | The versions of the packages in the VM, also those of Python |
+| `registry.txt` | The mirror of Docker Hub that Docker or Podman in the VM uses, and whether the test user and root have a login to Docker Hub. `machine.txt` has the same for the machine. With Docker, a line `trying next host` in `journal.txt` names an image that the mirror did not give |
 | `console.log`, `screen.png`, `hypervisor.log` | The serial port, the last picture of the screen and the output of QEMU |
 | `dnsmasq.log` | The DHCP and the DNS requests of the VM |
 | `installer.log` | The serial port while the installer of a desktop runs |
 
 All times are in UTC. The tool copies the files out of the VM every 30 seconds, so they are there after a VM that hangs or a tool that something kills. After SIGTERM, the tool interrupts the tests, collects all files again and ends.
 
-The jobs on GitHub without a VM have the same names for the same things: the junit files, `checks/`, `load.txt`, `kernel.txt`, `machine.txt` and `packages.txt`. Their `journal.txt` holds only the kernel, systemd, Docker, Open vSwitch and the network services.
+The jobs on GitHub without a VM have the same names for the same things: the junit files, `checks/`, `load.txt`, `kernel.txt`, `machine.txt`, `packages.txt` and `registry.txt`. Their `journal.txt` holds only the kernel, systemd, Docker, Open vSwitch and the network services.
 
 With the option `--keep`, a failure does not end the lab. The tool collects the results, prints the line `FAILED` and leaves the lab and the VM running, so that you can test the failed item alone. After a pass, or when the VM did not boot, the tool ends as without the option.
 
