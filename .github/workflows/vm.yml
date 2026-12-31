@@ -66,6 +66,15 @@ jobs:
             exit 75
           }
 
+      # On Hyper-V with an Intel CPU, a nested guest can keep using a page that the machine has moved.
+      - name: Flush the TLB when KVM reuses a page table of a nested guest
+        timeout-minutes: 1
+        run: |
+          file=/sys/module/kvm/parameters/flush_on_reuse
+          test -e $file || { echo "::error::KVM of this kernel has no parameter flush_on_reuse"; exit 1; }
+          echo Y | sudo tee $file
+          test "$(sudo cat $file)" = Y || { echo "::error::$file did not take the value Y"; exit 1; }
+
       # apt leaves a mirror that sends nothing, but not one that sends 100 kB/s.
       - name: Use the Azure mirror of Ubuntu last
         timeout-minutes: 1
