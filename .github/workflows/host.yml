@@ -1,6 +1,7 @@
-name: Direct installation
+name: Host installation
 
-# Install Containernet on the GitHub machine itself and run the tests.
+# A host installation: install Containernet on the operating system of the
+# GitHub machine itself, not in a VM on it, and run the tests.
 # tests.yml and full.yml call this workflow.
 on:
   workflow_call:

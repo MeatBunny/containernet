@@ -71,12 +71,12 @@ The playbook installs everything else: Docker, Open vSwitch, the network tools, 
 
 There are two ways to install Containernet. Both use the same Ansible playbook:
 
-- [Option 1: Direct installation](#option-1-direct-installation) on a physical machine or in a VM.
+- [Option 1: Host installation](#option-1-host-installation) on the operating system of a physical machine or a VM.
 - [Option 2: Nested Docker deployment](#option-2-nested-docker-deployment) in a Docker container.
 
-### Option 1: Direct installation
+### Option 1: Host installation
 
-A direct installation installs Containernet on the operating system of a physical machine or a VM, not inside a container. This option is the most flexible.
+A host installation installs Containernet on the operating system of the machine itself, physical or VM, not inside a container. The word "host" stands for this machine here, not for a host of a lab. This option is the most flexible.
 
 On Ubuntu, Debian and Kali, follow the [quick start](QUICKSTART.md) to install and run your first lab. `setup.sh` does not install on Rocky Linux, see [Install on Rocky Linux 10](#install-on-rocky-linux-10).
 Run `./setup.sh` in a clone you can write to, as a regular user with sudo rights.
@@ -159,7 +159,7 @@ Each new shell needs the venv again. Activate it with `source venv/bin/activate`
 
 #### Install on Rocky Linux 10
 
-On Rocky Linux 10, the direct installation works with Podman only. The playbook is the same. Install Ansible and git with `dnf`. Rocky Linux has no package `ansible`, so install `ansible-core`:
+On Rocky Linux 10, the host installation works with Podman only. The playbook is the same. Install Ansible and git with `dnf`. Rocky Linux has no package `ansible`, so install `ansible-core`:
 
 ```bash
 sudo dnf install -y ansible-core git
@@ -203,7 +203,7 @@ sudo docker run --name containernet -it --rm --privileged --pid='host' --net='ho
 
 ## Get started
 
-Containernet works like Mininet. You describe a lab in a Python script, called a topology script. The `mn` command starts the standard topologies of Mininet without a script. This section assumes a direct installation.
+Containernet works like Mininet. You describe a lab in a Python script, called a topology script. The `mn` command starts the standard topologies of Mininet without a script. This section assumes a [host installation](#option-1-host-installation).
 
 ### Run a basic example
 

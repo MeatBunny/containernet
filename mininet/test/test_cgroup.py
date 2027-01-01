@@ -55,7 +55,7 @@ class testCgroup( unittest.TestCase ):
                 self.leaf( 'h1' )
 
     def testUnmanagedRoot( self ):
-        "A direct installation can run at the real root without a manager."
+        "A host installation can run at the real root without a manager."
         with patch( 'os.path.isdir', return_value=False ), \
              patch.object( cgroup, '_group', return_value=cgroup.ROOT ) as here, \
              patch.object( subprocess, 'Popen', side_effect=AssertionError ):

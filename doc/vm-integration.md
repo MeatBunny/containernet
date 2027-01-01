@@ -39,7 +39,7 @@ filesystem, see [Linux microVMs](#linux-microvms).
 
 ### Prepare a disk
 
-The [beta installation](../README-beta.md#option-1-direct-installation)
+The [beta installation](../README-beta.md#option-1-host-installation)
 installs `qemu-img`, QEMU with OVMF and Cloud Hypervisor with CLOUDHV.fd on
 supported x86-64 hosts. `addVM()` runs Cloud Hypervisor by default.
 Pass `backend='qemu'` to run QEMU directly. Both backends can share

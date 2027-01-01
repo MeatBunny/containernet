@@ -19,7 +19,8 @@ The tests passed with Podman 5.7.0 on Ubuntu 26.04, Podman 5.8.10 on Kali and Po
 
 ## Install
 
-Follow the direct installation in [README-beta.md](../README-beta.md#option-1-direct-installation).
+Follow the host installation in [README-beta.md](../README-beta.md#option-1-host-installation).
+It installs Containernet on the operating system of the machine itself, physical or VM.
 Give the playbook the option `-e containernet_engine=podman`.
 
 Tested.
@@ -49,7 +50,7 @@ A later run of the playbook needs the same option.
 Without the option, the playbook stops with the message "Podman is installed. Run the playbook with -e containernet_engine=podman."
 It does not install Docker over Podman.
 
-Then install Containernet in a venv, as [README-beta.md](../README-beta.md#option-1-direct-installation) shows.
+Then install Containernet in a venv, as [README-beta.md](../README-beta.md#option-1-host-installation) shows.
 
 ## Use
 
@@ -135,7 +136,7 @@ git clone -b 4.x-beta https://github.com/MeatBunny/containernet.git
 sudo ansible-playbook -i "localhost," -c local containernet/ansible/install.yml -e containernet_engine=podman
 ```
 
-Then create the venv and run `pip install`, as [README-beta.md](../README-beta.md#option-1-direct-installation) shows.
+Then create the venv and run `pip install`, as [README-beta.md](../README-beta.md#option-1-host-installation) shows.
 
 On Rocky Linux, the playbook does these steps in place of the steps for Debian:
 

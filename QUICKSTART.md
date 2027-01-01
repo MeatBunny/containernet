@@ -11,7 +11,7 @@ These examples work without nested virtualization.
 ## Install Containernet
 
 Setup installs system packages, Docker CE and Open vSwitch, configures NetworkManager if present and builds the example image.
-If you already have another Docker package or use Podman, read the [installation options](README-beta.md#option-1-direct-installation) first.
+If you already have another Docker package or use Podman, read the [installation options](README-beta.md#option-1-host-installation) first.
 
 ```bash
 git clone -b 4.x-beta https://github.com/MeatBunny/containernet.git

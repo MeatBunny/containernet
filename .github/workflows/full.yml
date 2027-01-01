@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  direct:
+  host:
     strategy:
       fail-fast: false
       matrix:
@@ -32,7 +32,7 @@ jobs:
           - os: ubuntu-26.04
             podman: true
             opt: false
-    uses: ./.github/workflows/direct.yml
+    uses: ./.github/workflows/host.yml
     with:
       os: ${{ matrix.os }}
       podman: ${{ matrix.podman }}
@@ -40,14 +40,14 @@ jobs:
 
   # The second batch of the night starts when each job of the first has ended,
   # also after a failure there, but not after a cancel.
-  direct-opt:
-    needs: direct
+  host-opt:
+    needs: host
     if: ${{ !cancelled() && github.event_name == 'schedule' }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-26.04]
-    uses: ./.github/workflows/direct.yml
+    uses: ./.github/workflows/host.yml
     with:
       os: ${{ matrix.os }}
       opt: true

@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-26.04]
-    uses: ./.github/workflows/direct.yml
+    uses: ./.github/workflows/host.yml
     with:
       os: ${{ matrix.os }}
       fast: true

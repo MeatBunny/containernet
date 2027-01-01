@@ -24,7 +24,7 @@ The tests need root, and they change the network, the firewall and the Docker st
 - GitHub runs the tests when you push a test branch to your own fork. The name of the branch selects them:
   - `test/<name>`: the quick tests, on Ubuntu 24.04 and 26.04 without the slow tests.
   - `test/vm/<name>`: the whole suite in VMs, on each supported system.
-  - `test/full/<name>`: everything, which is both of these and the whole suite directly on GitHub's Ubuntu machines.
+  - `test/full/<name>`: everything, which is both of these and the whole suite with a host installation on GitHub's Ubuntu machines: Containernet is installed on the operating system of the machine itself, not in a VM on it.
 - Once in a new fork, enable the workflows in its Actions tab. "Full tests" and "VM tests" have a schedule, and GitHub disables such workflows in a fork: enable each of them there too. They then also run each night.
 - A push of a `test/...` branch to your fork needs no test before it, because this push starts the tests. `checks/README.md`, "Failed jobs on GitHub", explains a failed job.
 - Before a change goes to `4.x-beta` or into a pull request, the whole suite passes on each supported system: with `make testall` in a throwaway VM of each system, or with a `test/full/<name>` branch on which each job passes. The quick tests alone are not enough. Reuse a passing run when the entire diff since that run consists of documentation edits that leave behavior unchanged. Check affected links, file references, formatting and examples directly. Changes to tested commands, fixtures or documentation that drives a build, install or test still need the full suite.
