@@ -105,4 +105,4 @@ You can also find an alternative/teaching-focused approach for Container-based N
 ## Support and contributions
 
 Use [this fork’s issue tracker](https://github.com/MeatBunny/containernet/issues) for questions and bug reports.
-Before opening a pull request, follow the [testing instructions](README-beta.md#tests) in a disposable VM and read the [contribution guide](README-beta.md#contributing).
+Before opening a pull request, follow the [testing instructions](README-beta.md#tests) in a disposable VM or push a [branch `test/full/<name>`](AGENTS.md#safety-and-tests) to your own fork, and read the [contribution guide](README-beta.md#contributing).

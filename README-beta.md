@@ -922,7 +922,7 @@ Two old names of Mininet still work. `mn --switch ovsk` means `--switch ovs`. `i
 
 ## Tests
 
-The tests need root rights, and they change the network, the firewall and the Docker state of the machine. So run them only in a throwaway VM, after a complete install. Install Containernet with the extra `test`, for example `pip install -e ".[test]"`.
+The tests need root rights, and they change the network, the firewall and the Docker state of the machine. So run them only on a throwaway machine, such as a fresh VM or a GitHub-hosted runner, after a complete install. Install Containernet with the extra `test`, for example `pip install -e ".[test]"`.
 
 The tests start `pytest`, `python` and `mn` by name, so as root they need the `PATH` of your venv. `env PATH="$PATH"` gives it to them. Run the two commands below in the clone, with the venv active.
 
@@ -958,8 +958,10 @@ make testall SUITE=checks PYTEST_ARGS='-k 16-nat-rules'
 
 Contributions are very welcome. Report a problem on the [issue page](https://github.com/MeatBunny/containernet/issues) of this fork, not to the upstream project. Send a change as a pull request to [this fork](https://github.com/MeatBunny/containernet).
 
-Run `make testall` in a throwaway VM on each supported system before pushing.
-See [Tests](#tests). You can reuse a passing run if all changes since then
+Before you open a pull request, the whole suite passes on each supported system:
+in throwaway VMs, or on GitHub with a branch `test/full/<name>` of your own fork.
+See [Tests](#tests) and the [rules for the tests](AGENTS.md#safety-and-tests).
+You can reuse a passing run if all changes since then
 are documentation edits that leave behavior unchanged. Check affected
 links, file references, formatting and examples directly. For example, editing
 the explanation around a tested command needs no rerun. Changing the command

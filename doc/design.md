@@ -136,10 +136,10 @@ The lab also works when the home or work network of the user has no working IPv6
 
 ## Tests in throwaway machines
 
-**Decision.** The tests run in throwaway VMs, never on a developer machine.
-One command, `make testall`, runs the whole suite in one machine. It refuses to run outside of a VM.
+**Decision.** The tests run on throwaway machines, which are fresh VMs or GitHub-hosted runners, never on a developer machine.
+One command, `make testall`, runs the whole suite in one machine. It refuses to run on a machine that is neither a VM nor a GitHub-hosted runner, without the [override](../README-beta.md#tests) for another throwaway machine.
 Each test machine is a fresh system without Containernet. It installs Containernet with the playbook, as [README-beta.md](../README-beta.md) says.
-Before each push, the suite passes on Ubuntu 24.04, Ubuntu 26.04, Debian 13, Kali Linux and Rocky Linux 10.
+Before a change goes to `4.x-beta` or into a pull request, the suite passes on Ubuntu 24.04, Ubuntu 26.04, Debian 13, Kali Linux and Rocky Linux 10.
 A passing run still covers later documentation edits that leave behavior unchanged.
 Some checks read commands from the guides, so changing those commands requires a new run.
 See [Contributing](../README-beta.md#contributing).

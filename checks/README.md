@@ -20,7 +20,7 @@ pytest checks -m 'not slow'            # without the slow checks
 pytest checks -rA                      # the output of each check in the report
 ```
 
-The checks change the system. They install helper packages, pull Docker images and start networks. Run them only in a fresh throwaway VM.
+The checks change the system. They install helper packages, pull Docker images and start networks. Run them only in a fresh throwaway VM or on a GitHub-hosted runner.
 
 ## Run the whole suite in a test VM
 
