@@ -1,4 +1,4 @@
-name: Tests
+name: Quick tests
 
 # A branch test/... tries a change before it goes to 4.x-beta. A branch
 # test/vm/... runs only vm.yml.

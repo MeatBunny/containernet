@@ -1,4 +1,4 @@
-name: Full tests
+name: "Full tests: host installs"
 
 # The whole suite with the slow tests, each night. A schedule runs only on the
 # default branch. A branch test/full/... runs this workflow, tests.yml and vm.yml.

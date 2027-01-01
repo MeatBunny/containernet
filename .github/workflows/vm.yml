@@ -1,4 +1,4 @@
-name: VM tests
+name: "Full tests: VMs"
 
 # The whole suite in a VM of a GitHub machine, for each system of util/test-vm
 # and each install directory. The nightly run is on the default branch only. A

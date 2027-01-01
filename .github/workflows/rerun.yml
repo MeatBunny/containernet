@@ -5,7 +5,7 @@ name: Rerun after a platform or download failure
 # workflow only from the default branch, so the checkout has only our own code.
 on:
   workflow_run:
-    workflows: [Tests, Full tests, VM tests]
+    workflows: [Quick tests, "Full tests: host installs", "Full tests: VMs"]
     types: [completed]
 
 permissions:

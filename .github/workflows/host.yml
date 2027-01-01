@@ -1,4 +1,4 @@
-name: Host installation
+name: "Shared job: host install"
 
 # A host installation: install Containernet on the operating system of the
 # GitHub machine itself, not in a VM on it, and run the tests.
