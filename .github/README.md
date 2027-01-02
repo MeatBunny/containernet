@@ -2,6 +2,12 @@
 
 # Containernet 4.x
 
+[![Quick tests](https://github.com/MeatBunny/containernet/actions/workflows/tests.yml/badge.svg?branch=4.x-beta)](https://github.com/MeatBunny/containernet/actions/workflows/tests.yml)
+[![Full tests: host installs](https://github.com/MeatBunny/containernet/actions/workflows/full.yml/badge.svg?branch=4.x-beta&event=schedule)](https://github.com/MeatBunny/containernet/actions/workflows/full.yml)
+[![Full tests: VMs](https://github.com/MeatBunny/containernet/actions/workflows/vm.yml/badge.svg?branch=4.x-beta&event=schedule)](https://github.com/MeatBunny/containernet/actions/workflows/vm.yml)
+
+The quick tests run on each push to `4.x-beta`, the full tests each night.
+
 Build a network lab on one Linux machine with microVMs, full VMs, routers, containers and Docker Compose services.
 This is the 4.x beta line, a fork of [Containernet](https://github.com/containernet/containernet), which builds on [Mininet](http://mininet.org).
 
